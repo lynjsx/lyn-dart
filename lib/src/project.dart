@@ -499,8 +499,22 @@ class LynProject {
     }
 
     // Register permissions discovered in .lynd sources
-    for (final pk in discoveredPermissions) {
-      sb.writeln('  Permissions.define(${LynJson.quote(pk)});');
+    for (final cf in compiledFiles.values) {
+      final source = _literal(_relPath(cf.file));
+      for (final key in cf.analysis.discoveredPermissions) {
+        sb.writeln('  Permissions.define(${_literal(key)}, source: $source);');
+      }
+    }
+    // What an annotation says about a key wins over a mere use of it in another file
+    for (final cf in compiledFiles.values) {
+      final source = _literal(_relPath(cf.file));
+      for (final p in [
+        for (final c in cf.analysis.components) ...c.permissions,
+        for (final f in cf.analysis.functions) ...f.permissions,
+      ]) {
+        if ('${p.label}${p.group}${p.description}'.isEmpty) continue;
+        sb.writeln('  Permissions.define(${_literal(p.key)}, label: ${_literal(p.label)}, category: ${_literal(p.group)}, description: ${_literal(p.description)}, source: $source);');
+      }
     }
 
     // Register components & JS bundles
@@ -567,7 +581,7 @@ class LynProject {
     }
 
     sb.writeln('  if (cfg.dev) { app.hot(); if (cfg.studio) app.studio(); }');
-    sb.writeln('  if (cfg.admin) { app.admin(allowLoopbackDev: cfg.dev || !Env.isProduction()); }');
+    sb.writeln('  if (cfg.admin && app.adminInstance == null) { app.admin(allowLoopbackDev: cfg.dev || !Env.isProduction()); }');
     sb.writeln('  return app;');
     sb.writeln('}');
 
@@ -619,7 +633,15 @@ Future<void> main(List<String> args, SendPort replyTo) => runLynWorker(args, rep
       'ParamDef(type: ${LynJson.dartQuote(p.type)}, name: ${LynJson.dartQuote(p.name)}, defaultExpr: ${p.defaultExpr == null ? 'null' : LynJson.dartQuote(p.defaultExpr!)}, isNamed: ${p.isNamed}, isOptionalPositional: ${p.isOptionalPositional}, isRequired: ${p.isRequired})').join(', ')}]';
 
   String _emitAdminAnn(AdminAnn a) =>
-      'AdminAnn(group: ${LynJson.quote(a.group)}, label: ${LynJson.quote(a.label)}, view: ${LynJson.quote(a.view)}, description: ${LynJson.quote(a.description)}, ability: ${LynJson.quote(a.ability)}, order: ${a.order}, confirm: ${a.confirm}, submitLabel: ${LynJson.quote(a.submitLabel)})';
+      'AdminAnn(${a.toMap().entries.map((e) => '${e.key}: ${_literal(e.value)}').join(', ')})';
+
+  /// [value], which the analyzer read from an annotation, as Dart code.
+  static String _literal(Object? value) => switch (value) {
+        String() => LynJson.dartQuote(value),
+        List() => 'const [${value.map(_literal).join(', ')}]',
+        Map() => 'const {${value.entries.map((e) => '${_literal(e.key)}: ${_literal(e.value)}').join(', ')}}',
+        _ => '$value',
+      };
 
   /// Writes `.lyn-cache/.dart_tool/package_config.json` resolving `package:lyn_dart` so ANY
   /// standalone `.lynd` directory compiles & runs in `Isolate.spawnUri` with zero extra setup!

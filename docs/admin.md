@@ -24,7 +24,7 @@ void bootstrap(LynApp app) {
 }
 ```
 
-**Use one of the two ways.** With `"admin": true` the settings in the bootstrap file are replaced by the defaults, the `ability` too.
+With both, the settings in the bootstrap file count.
 
 ## Admin functions
 
@@ -83,9 +83,23 @@ the console skip `@Auth` and `@Permission`, because the console has checked its 
 | `confirm` | `false` | Ask before running |
 | `submitLabel` | `'Run'` | Text of the button |
 
-The annotation also takes `icon`, `columns`, `sampleHeaders`, `exportCsv`, `confirmMessage`, `hidden` and `doc`, and there is `@AdminField` for
-the inputs of a form. In 0.8.1 these are read and dropped: `hidden: true` doesn't hide. [Registered items](#items-from-dart-code) have them all,
-except `hidden`.
+| `icon` | by the view | Icon name |
+| `columns` | all | Columns of a table, in order |
+| `sampleHeaders` | none | Columns of the CSV template of an import |
+| `exportCsv` | `true` | Offer a table as CSV |
+| `confirmMessage` | `''` | Text of the question that `confirm` asks |
+| `doc` | `''` | A longer text |
+| `hidden` | `false` | Leave it out of the console. It can still be called by who may use the console |
+
+`@AdminField` describes one input, above the function it belongs to:
+
+```dart
+// ui/api/prices.lynd
+@AdminField('currency', label: 'Currency', options: ['EUR', 'USD'], required: true)
+@AdminField('rate', label: 'Exchange rate', placeholder: '1.08', help: 'Per euro')
+@Admin(group: 'Prices', label: 'Set a rate', view: 'form', confirm: true, confirmMessage: 'Change all prices?')
+Dict setRate(String currency, double rate) => {'currency': currency, 'rate': rate};
+```
 
 ### Views
 
@@ -188,9 +202,6 @@ A Permission Object is a permission key the app knows, with a label and a catego
 | Annotations | `@Permission('orders.view', label: 'See orders', group: 'Orders')` |
 | Checks in `.lynd` files | `isAllowed('orders.edit')` |
 | Dart code | `Permissions.define('orders.refund', label: 'Refund', category: 'Orders')` |
-
-In 0.8.1 labels and groups given in `@Permission` don't reach the console: it shows a label made from the key. Those from
-`Permissions.define` do.
 
 Roles hold permissions, groups hold roles and users, and a user has the sum. Manage them with the calls above or
 [from code](auth-and-middleware.md#permissions). With a database they are stored in tables; without one they are gone after a restart. Anyone

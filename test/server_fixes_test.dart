@@ -389,6 +389,45 @@ void registerServerFixesTests() {
     });
   });
 
+  group('Admin console', () {
+    test('every option of @Admin, @AdminField and @Permission reaches it, and the bootstrap file has the last word', () async {
+      const files = {
+        'bootstrap.dart': """
+import 'package:lyn_dart/lyn_dart.dart';
+void bootstrap(LynApp app) => app.admin(title: 'Back office', allowLoopbackDev: true);
+""",
+        'ui/api/a.lynd': """
+@AdminField('item', label: 'Item name', placeholder: 'It\\'s tea', options: ['a', 'b'], required: true)
+@Admin(group: 'Shop', label: 'Add', view: 'form', icon: 'plus', columns: ['id', 'item'], sampleHeaders: ['item'], exportCsv: false,
+  confirm: true, confirmMessage: 'Sure?', doc: 'Adds one.')
+@Permission('orders.add', label: 'Add orders', group: 'Shop', description: 'New ones', enforce: false)
+Dict add(String item, [int total = 1]) => {};
+@Admin(hidden: true) Dict secret() => {};
+@Admin(view: 'table') @Route('/api/list/{shop}') List<Dict> list(String shop) => [{'shop': shop}];
+""",
+      };
+      await _withApp(files, (app) async {
+        final schema = jsonDecode((await app.get('/_lyn/admin/api/schema', _admin)).body) as Map<String, dynamic>;
+        expect(schema['title'], 'Back office');
+        final items = {for (final i in schema['items'] as List) (i as Map)['name']: i};
+        expect(items.keys.toList()..sort(), ['add', 'list'], 'without the hidden one');
+        final add = items['add'] as Map;
+        for (final MapEntry(:key, :value) in {
+          'icon': 'plus', 'columns': ['id', 'item'], 'sampleHeaders': ['item'], 'exportCsv': false, 'confirmMessage': 'Sure?', 'doc': 'Adds one.',
+        }.entries) {
+          expect(add[key], value, key);
+        }
+        final item = (add['params'] as List).first as Map;
+        expect([item['label'], item['placeholder'], item['options'], item['required']], ['Item name', "It's tea", ['a', 'b'], true]);
+        final listed = await app.send('POST', '/_lyn/admin/api/invoke', headers: _admin, body: '{"id":"ep:list","args":{"shop":"x"}}');
+        expect(jsonDecode(listed.body)['data'], [{'shop': 'x'}]);
+        final rbac = jsonDecode((await app.get('/_lyn/admin/api/rbac', _admin)).body) as Map;
+        final key = (rbac['permissions'] as List).single as Map;
+        expect([key['label'], key['category'], key['description']], ['Add orders', 'Shop', 'New ones']);
+      }, config: {'admin': true});
+    });
+  });
+
   group('Endpoints', () {
     test('parameters get their types from the path, the query, JSON and forms; what does not fit is refused', () async {
       await _withApp({
