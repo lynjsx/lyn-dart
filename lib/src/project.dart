@@ -489,9 +489,20 @@ class LynProject {
       final relBoot = Uri.file(File(config.bootstrap!).absolute.path).toString();
       sb.writeln("import '$relBoot' as app_bootstrap;");
     }
+    final migrations = [
+      if (Directory(config.migrationsDir).existsSync())
+        for (final f in Directory(config.migrationsDir).listSync().whereType<File>())
+          if (f.path.endsWith('.dart') && RegExp(r'\bmigration\s*=').hasMatch(f.readAsStringSync())) f.absolute.path,
+    ]..sort();
+    for (final (i, path) in migrations.indexed) {
+      sb.writeln("import '${Uri.file(path)}' as migration_$i;");
+    }
     sb.writeln();
     sb.writeln('LynApp buildLynApp(LynConfig cfg) {');
     sb.writeln('  final app = LynApp(cfg);');
+    for (var i = 0; i < migrations.length; i++) {
+      sb.writeln('  app.migrations.add(migration_$i.migration);');
+    }
 
     // Instantiate each compiled module class
     for (final cf in compiledFiles.values) {
@@ -812,6 +823,12 @@ Future<void> main(List<String> args, SendPort replyTo) => runLynWorker(args, rep
   Future<LynResponse> handleInWorker(LynRequest req) async {
     if (_worker == null || _worker!.isGone) await startWorker();
     return _worker!.handle(req);
+  }
+
+  /// Runs a command that needs the app, such as `queue:work`, in its worker.
+  Future<int> runTask(List<String> args, {required void Function(String) out, required void Function(String) err}) async {
+    if (_worker == null || _worker!.isGone) await startWorker();
+    return _worker!.task(args, out: out, err: err);
   }
 
   void dispose() {

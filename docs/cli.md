@@ -19,14 +19,16 @@ argument.
 | `lynd lsp` | The [language server](editors.md) |
 | `lynd version`, `lynd help` | |
 
-These exist too, but aren't of use in 0.8.1:
+These start your app without serving it, and work with its database, jobs and tasks. They take `--dir` too:
 
-| Command | Why |
+| Command | Does |
 | --- | --- |
-| `queue:work`, `queue:status`, `queue:failed`, `queue:retry`, `schedule:list`, `schedule:run` | They don't load the app, so they see no jobs or tasks. [Run them in the app](queue-and-schedule.md) |
-| `make:model` | The code it writes doesn't compile. See [Models](database.md#models) |
+| `lynd migrate`, `migrate:status`, `migrate:rollback` | [Migrations](database.md#migrations) |
+| `lynd queue:work [--watch] [--queue NAME]` | Runs the [jobs](queue-and-schedule.md) that are due; with `--watch` it goes on |
+| `lynd queue:status`, `queue:failed`, `queue:retry <id>` | Looks after jobs |
+| `lynd schedule:list`, `schedule:run` | Lists [scheduled tasks](queue-and-schedule.md#schedules), or runs those of this minute |
 
-There is no `migrate` command: migrations run from the bootstrap file.
+`lynd make:model <Name>` writes code that doesn't compile in 0.8.1: see [Models](database.md#models).
 
 ## Serving
 

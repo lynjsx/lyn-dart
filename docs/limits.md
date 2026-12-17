@@ -62,8 +62,6 @@ Sessions are one process's: [Sessions](auth-and-middleware.md#sessions).
 
 ## Jobs, mail, storage
 
-- Jobs are lost at a restart, and one that was waiting blocks its `uniqueKey` (**bug**): [Jobs](queue-and-schedule.md#background-jobs).
-- Nothing tells the page when a job fails (**bug**).
 - Mail has no attachments; more in [Mail](mail.md#where-mail-goes).
 - `Mailer.queue` drops `cc`, `bcc` and `replyTo` (**bug**).
 - Links to files on a local disk need [an endpoint of yours](uploads-and-storage.md#download-links).

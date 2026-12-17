@@ -41,7 +41,8 @@ curl $S/routes
 | `services` | [Microservices](microservices.md) and their addresses |
 | `db/tables` | Table names |
 | `db/rows?table=notes&limit=50&offset=0` | Columns, rows and the total |
-| `queue` | Jobs in memory, with progress, results and errors |
+| `queue` | Jobs, with progress, results and errors |
+| `migrations` | Migrations, and which are applied |
 | `profiler` | The last 200 requests, with their SQL and times |
 | `ui/catalog` | The [UI components](ui-components.md) |
 
@@ -59,10 +60,11 @@ curl -H 'X-Lyn-Studio: 1' -H 'Content-Type: application/json' \
 | `queue/work`, `queue/retry`, `queue/forget` | `{"id": "job_…"}` for the last two |
 | `profiler/clear` | |
 | `impersonation/start`, `impersonation/stop` | `{"user": {"id": 7, "name": "Ada"}}`: the session acts as this user |
+| `migrations/run`, `migrations/rollback` | Like `lynd migrate` and `migrate:rollback` |
 | `ui/add` | `{"name": "Pagination"}` |
 
 Impersonation is for a browser session: send its cookie along. `Auth.isImpersonating` tells whether one is on, and
-`Auth.stopImpersonating()` ends it. The migrations calls have nothing to show, as the app's migrations aren't known to Studio.
+`Auth.stopImpersonating()` ends it.
 
 ## Who can open it
 

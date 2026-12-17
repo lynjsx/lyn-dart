@@ -482,6 +482,57 @@ void registerServerFixesTests() {
     });
   });
 
+  group('Commands that need the app', () {
+    test('migrate, queue:* and schedule:* run in the app of the folder', () async {
+      final dir = Directory.systemTemp.createTempSync('lyn_fixes_');
+      _write(dir, {
+        'bootstrap.dart': """
+import 'package:lyn_dart/lyn_dart.dart';
+void bootstrap(LynApp app) {
+  Db.connect('sqlite:\${app.config.root}/data.sqlite');
+  LynQueue.register('hello', (job) { if (job.payload['fail'] == true) throw StateError('broken'); return 1; });
+  LynSchedule.call('tidy', '* * * * *', () => print('tidied'));
+  if (Schema.hasTable('notes') && !Schema.hasTable('_lyn_jobs')) {
+    LynQueue.dispatch('hello', {});
+    LynQueue.dispatch('hello', {'fail': true}, maxAttempts: 1);
+  }
+}
+""",
+        'ui/pages/index.lynd': 'LynNode Index() { return (<p>x</p>); }',
+      });
+      Future<(int, String)> lynd(List<String> args) async {
+        final res = await Process.run('bin/lynd', [...args, '--dir', dir.path]);
+        return (res.exitCode, '${res.stdout}${res.stderr}');
+      }
+
+      try {
+        for (final name in ['notes', 'tags']) {
+          expect((await lynd(['make:migration', name])).$1, 0);
+        }
+        expectContains((await lynd(['migrate:status'])).$2, 'pending');
+        final (status, migrated) = await lynd(['migrate']);
+        expect(status, 0);
+        expect(RegExp(r'Migrated \d+_(\w+)').allMatches(migrated).map((m) => m.group(1)).toList(), ['notes', 'tags']);
+        expect((await lynd(['migrate'])).$2.trim(), 'Nothing to migrate.');
+
+        expectContains((await lynd(['queue:work'])).$2, 'Processed 2 job(s).');
+        final failed = jsonDecode((await lynd(['queue:failed'])).$2) as List;
+        expect((failed.single as Map)['error'], 'Bad state: broken');
+        expect((await lynd(['queue:retry', (failed.single as Map)['id'] as String])).$1, 0);
+        expect((await lynd(['queue:retry', 'job_none'])).$1, 1);
+        expectContains((await lynd(['schedule:list'])).$2, 'tidy');
+        final (ok, ran) = await lynd(['schedule:run']);
+        expect(ok, 0);
+        expectContains(ran, 'Ran 1 task(s): tidy');
+
+        expectContains((await lynd(['migrate:rollback'])).$2, 'Rolled back');
+        expectContains((await lynd(['migrate:status'])).$2, 'pending');
+      } finally {
+        dir.deleteSync(recursive: true);
+      }
+    });
+  });
+
   group('Admin console', () {
     test('every option of @Admin, @AdminField and @Permission reaches it, and the bootstrap file has the last word', () async {
       const files = {

@@ -6,7 +6,6 @@ A job runs after the answer has been sent, so the visitor doesn't wait. Register
 
 ```dart
 // bootstrap.dart
-import 'dart:async';
 import 'package:lyn_dart/lyn_dart.dart';
 
 void bootstrap(LynApp app) {
@@ -19,17 +18,7 @@ void bootstrap(LynApp app) {
     return {'rows': 120};
   });
   Live.allow('job:*', (request) => true); // see "Who may watch"
-
-  var working = false;
-  Timer.periodic(const Duration(seconds: 1), (_) async {
-    if (working) return;
-    working = true;
-    try {
-      await LynQueue.work();
-    } finally {
-      working = false;
-    }
-  });
+  LynQueue.start();
 }
 ```
 
@@ -55,18 +44,24 @@ LynNode ExportStatus(String id) {
 }
 ```
 
-**The queue must run in the app's own process**, as the timer above does. `lynd queue:work`, `queue:status`, `queue:failed` and
-`queue:retry` start a process that knows neither your jobs nor your handlers, so `queue:work` always prints `Processed 0 job(s).`
+`LynQueue.start()` looks for due jobs every second in the app's own process. `LynQueue.work()` runs those that are due now.
 
-**Jobs don't survive a restart.** They are run from memory. With a database, rows are written to `_lyn_jobs` too, but are never read back
-to be run. A job with a `uniqueKey` that was waiting when the process stopped even blocks that key: the next `dispatch` finds the old row
-and returns its id without running anything. Clear waiting rows when the app starts:
+**With a database, jobs outlive the process.** They are rows in the table `_lyn_jobs`: one that waited when the app stopped runs after the next
+start, and several processes can work on them, each job in one. A job that was running when its process stopped runs again after two minutes
+(`LynQueue.leaseSeconds`), so write handlers that can run twice. Without a database jobs are kept in memory.
 
-```dart
-if (Db.hasConnection && Schema.hasTable('_lyn_jobs')) {
-  Db.table('_lyn_jobs').whereIn('status', ['pending', 'running']).delete();
-}
+### In a process of their own
+
+Heavy jobs are better run beside the web app. Leave `LynQueue.start()` out, and run in the app's folder:
+
+```bash
+lynd queue:work --watch          # goes on until you stop it; --queue mail for one queue only
+lynd queue:work                  # runs what is due, then ends
+# Processed 2 job(s).
 ```
+
+`lynd queue:status` and `queue:failed` print the jobs as JSON, `queue:retry <id>` runs a failed one again. A
+[built app](building-and-deploying.md#commands-in-the-binary) can do the same. A process leaves jobs that it has no handler for to the others.
 
 ### Dispatching
 
@@ -85,17 +80,17 @@ code shares one thread: a job that computes for seconds without `await` holds up
 
 ### Failures
 
-A job that throws is tried again after 2 seconds, then 4. After the last attempt its status is `failed`. `LynQueue.failed()` lists those,
-`LynQueue.retry(id)` runs one again, and `LynQueue.forget(id)` drops it. A job without a handler waits forever and isn't reported.
+A job that throws is tried again after 2 seconds, then 4. After the last attempt its status is `failed`, which is written to the terminal and told
+to the pages that watch it. `LynQueue.failed()` lists those, `LynQueue.retry(id)` runs one again, and `LynQueue.forget(id)` drops it.
 
-A failure sends no live event, so a page that watches the job keeps its last state until it is reloaded. Catch errors in the handler and
-report them with `job.progress(100, 'Failed: …')` if people wait for the result.
+The page gets the text of the exception as `message`, in production only `The job failed`, because such a text can hold a path or SQL. Throw
+`RpcError('The file has no rows')` for a message that the visitor should see.
 
 ### Progress
 
 `job.progress(percent, message)` stores the progress and sends it to the channel `job:<id>`. `jobProgress(id)` is a map with `status`
-(`pending`, `running`, `completed`, `failed`), `progress`, `message`, `result` (what the handler returned) and `ownerId`, or `null` for an
-unknown job. The status stays `pending` until the first `job.progress`.
+(`pending`, `running`, `completed`, `failed`), `progress`, `message`, `result` (what the handler returned, as JSON) and `ownerId`, or `null` for an
+unknown job.
 
 In `live('job:$id', jobProgress(id) ?? <String, dynamic>{})` keep the last part: without it the page tries to call `jobProgress` on the
 server and fails.
@@ -116,7 +111,6 @@ In the page, `LynQueue.isOwner(id, userId)` answers the same question.
 
 ```dart
 // lib/schedule.dart
-import 'dart:async';
 import 'package:lyn_dart/lyn_dart.dart';
 
 void startSchedule() {
@@ -125,19 +119,19 @@ void startSchedule() {
     await Mailer.send(MailMessage()..from('a@example.com')..to('b@example.com')..subject('Report')..text('…'));
   }, withoutOverlapping: true);
   LynSchedule.job('export', '@daily', payload: {'year': 2026});
-
-  Timer.periodic(const Duration(minutes: 1), (_) async {
-    try {
-      await LynSchedule.runDue();
-    } catch (error) {
-      print('schedule: $error');
-    }
-  });
+  LynSchedule.start();
 }
 ```
 
-Call `startSchedule()` from the bootstrap file. Like the queue, this must run in the app: `lynd schedule:run` and `lynd schedule:list`
-don't load your app, so they find no tasks.
+Call `startSchedule()` from the bootstrap file. `LynSchedule.start()` runs the due tasks at the start of every minute in the app's own process.
+
+Or leave it out, and let the system's cron do it:
+
+```text
+* * * * * cd /srv/shop && lynd schedule:run
+```
+
+`lynd schedule:list` shows the tasks.
 
 | Expression | When |
 | --- | --- |
@@ -150,9 +144,9 @@ The fields are minute, hour, day of the month, month and weekday (0 and 7 are Su
 (`*/10`). Names like `mon` aren't known. When both the day of the month and the weekday are given, both must match, unlike in cron. Times
 are the server's local time.
 
-`runDue` runs each task whose minute it is, one after another. Call it once a minute. If a task throws, the ones after it in that minute
-don't run, so catch errors inside tasks. `withoutOverlapping: true` skips a task that is still running; with several processes also call
-`LynSchedule.setLockDirectory(path)`.
+Tasks of the same minute run one after another. One that throws doesn't keep the others from running: the error is written to the terminal and
+kept in `LynSchedule.lastErrors`, and `lynd schedule:run` ends with status 1. `withoutOverlapping: true` skips a task that is still running; with
+several processes also call `LynSchedule.setLockDirectory(path)`.
 
 `LynSchedule.call(name, expression, function)` runs a function, `job(name, expression)` dispatches a job, and
 `command('pg_dump', ['shop'], expression)` starts a program.

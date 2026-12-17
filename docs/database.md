@@ -179,12 +179,45 @@ Columns don't allow `null` unless you add `.nullable()`. `Schema.create` does no
 
 ## Migrations
 
-A migration has a name, an `up` and a `down`. `Migrator(list).run()` applies the ones that haven't run, in the order of the list, each
-in a transaction, and returns their names. `rollback()` undoes the last batch; `status()` lists them. Applied names are kept in the
-table `_lyn_migrations`.
+A migration has a name, an `up` and a `down`. Make one, and change what it does:
 
-Run them in the bootstrap file, as above. The command line has no `migrate`. `lynd make:migration create_orders` writes a file with a
-`Migration` into `migrations/`: import it and add it to your list.
+```bash
+lynd make:migration create_orders
+# Created migration -> /app/migrations/1797533855974_create_orders.dart
+lynd migrate
+# Migrated 1797533855974_create_orders
+```
+
+```dart
+// migrations/1797533855974_create_orders.dart
+import 'package:lyn_dart/lyn_dart.dart';
+
+final migration = Migration(
+  name: '1797533855974_create_orders',
+  up: () {
+    Schema.create('customer_orders', (t) {
+      t.id();
+      t.string('code', 20).unique();
+      t.timestamps();
+    });
+  },
+  down: () {
+    Schema.dropIfExists('customer_orders');
+  },
+);
+```
+
+| Command | Does |
+| --- | --- |
+| `lynd migrate` | Applies the ones that haven't run, in the order of their file names, each in a transaction |
+| `lynd migrate:status` | Lists them as `applied` or `pending` |
+| `lynd migrate:rollback` | Undoes the last batch |
+
+The commands start your app, so the bootstrap file must be able to run before the tables exist. Applied names are kept in the table
+`_lyn_migrations`. Every file in `migrations/` with a `final migration = …` counts.
+
+In code, the same list is `app.migrations`: `Migrator(app.migrations).run()` in the bootstrap file applies them at every start. You can also keep
+them in a list of your own, as at the top of this page; `app.migrations.addAll(migrations)` makes it known to the commands.
 
 Add new migrations to the end, and don't change one that has run somewhere.
 

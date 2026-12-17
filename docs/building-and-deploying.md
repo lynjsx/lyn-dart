@@ -104,6 +104,28 @@ shop.example.com {
 
 `GET /_lyn/health` answers `{"ok":true,"status":"ok"}` for monitoring.
 
+## Commands in the binary
+
+The server has no `lynd`, so let the binary run the [commands that need the app](cli.md), such as `migrate` and `queue:work`:
+
+```dart
+// bin/shop.dart
+import 'dart:io';
+import 'package:lyn_dart/lyn_dart.dart';
+import '../.lyn-cache/gen/b1/lyn_bundle.dart';
+
+Future<void> main(List<String> args) async {
+  final app = buildLynApp(LynConfig.load(Directory.current.path));
+  if (args.isNotEmpty) exit(await runAppTask(app, args, out: print, err: stderr.writeln));
+  await app.listen(port: int.parse(Env.get('PORT', '8080')!));
+}
+```
+
+```bash
+./server migrate
+./server queue:work --watch
+```
+
 ## What production mode changes
 
 `APP_ENV=production` (or `LYN_ENV`, which wins when both are set; `prod` works too):
@@ -123,7 +145,7 @@ A changed stylesheet is thus seen after an hour at most, unless its URL changes 
 
 Sessions, the cache, live events, waiting jobs and rate limits are in the memory of the process.
 
-- A restart signs everyone out, unless sessions are [kept in files](auth-and-middleware.md#sessions), and drops waiting jobs.
+- A restart signs everyone out, unless sessions are [kept in files](auth-and-middleware.md#sessions), and drops jobs that wait in memory ([with a database](queue-and-schedule.md) they stay).
 - Run one process. It uses one processor core. With several, visitors must always reach the same one, and live updates reach only the
   pages of the process where the change was made.
 

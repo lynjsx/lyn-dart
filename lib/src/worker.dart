@@ -8,6 +8,7 @@ import 'dart:io';
 import 'dart:isolate';
 import 'dart:typed_data';
 import 'auth/session.dart';
+import 'cli/app_tasks.dart';
 import 'config/env.dart';
 import 'http/app.dart';
 import 'http/request.dart';
@@ -33,7 +34,17 @@ Future<void> runLynWorker(List<String> args, SendPort replyTo, LynApp Function(L
   final inbox = ReceivePort();
   replyTo.send(inbox.sendPort);
   await for (final msg in inbox) {
-    if (msg is Map && msg['op'] == 'http') unawaited(_answer(app, msg));
+    if (msg is! Map) continue;
+    if (msg['op'] == 'http') unawaited(_answer(app, msg));
+    if (msg['op'] == 'task') {
+      final reply = msg['reply'] as SendPort;
+      unawaited(runAppTask(
+        app,
+        (msg['args'] as List).cast<String>(),
+        out: (line) => reply.send(['out', line]),
+        err: (line) => reply.send(['err', line]),
+      ).then(reply.send));
+    }
   }
 }
 
@@ -157,6 +168,22 @@ class WorkerHost {
       bodyBytes: res['bodyBytes'] as Uint8List,
       stream: stop == null ? null : _stream(messages, reply, stop),
     );
+  }
+
+  /// Runs a command in the app: see [runAppTask].
+  Future<int> task(List<String> args, {required void Function(String) out, required void Function(String) err}) async {
+    final reply = ReceivePort();
+    _waiting.add(reply);
+    _port.send({'op': 'task', 'reply': reply.sendPort, 'args': args});
+    await for (final msg in reply) {
+      if (msg is int) {
+        _close(reply);
+        return msg;
+      }
+      final line = (msg as List)[1] as String;
+      msg[0] == 'out' ? out(line) : err(line);
+    }
+    return 1;
   }
 
   Stream<List<int>> _stream(StreamIterator<dynamic> messages, ReceivePort reply, SendPort stop) {

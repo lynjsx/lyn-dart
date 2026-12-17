@@ -95,33 +95,8 @@ class LynCli {
           final installed = UiKit.installBundleJson(File(rest.first).readAsStringSync(), dir);
           stdoutSink.writeln('Installed bundle -> $installed');
           return 0;
-        case 'queue:work':
-          final processed = await LynQueue.work(queue: _opt(rest, '--queue'));
-          stdoutSink.writeln('Processed $processed job(s).');
-          return 0;
-        case 'queue:status':
-          stdoutSink.writeln(const JsonEncoder.withIndent('  ').convert(LynQueue.stats()));
-          return 0;
-        case 'queue:failed':
-          stdoutSink.writeln(const JsonEncoder.withIndent('  ').convert(LynQueue.failed()));
-          return 0;
-        case 'queue:retry':
-          if (rest.isEmpty) {
-            stderrSink.writeln('Usage: lynd queue:retry <jobId>');
-            return 1;
-          }
-          final ok = LynQueue.retry(rest.first);
-          stdoutSink.writeln(ok ? 'Retried ${rest.first}.' : 'Failed job not found.');
-          return ok ? 0 : 1;
-        case 'schedule:list':
-          for (final t in LynSchedule.list()) {
-            stdoutSink.writeln('  ${t.cron.expression.padRight(16)} ${t.name}');
-          }
-          return 0;
-        case 'schedule:run':
-          final ran = await LynSchedule.runDue();
-          stdoutSink.writeln('Ran ${ran.length} scheduled task(s): ${ran.join(', ')}');
-          return 0;
+        case final task when appTasks.contains(task):
+          return await _cmdAppTask(args, stdoutSink, stderrSink);
         case 'split:plan':
           return _cmdSplitPlan(rest, stdoutSink);
         case 'service:keygen':
@@ -383,6 +358,26 @@ LynNode HomePage() {
     return 0;
   }
 
+  /// Starts the app, without serving it, and runs the command in it.
+  static Future<int> _cmdAppTask(List<String> args, StringSink out, StringSink err) async {
+    final project = LynProject(LynConfig.load(_opt(args, '--dir') ?? Directory.current.path, dev: false));
+    final report = project.compileAll();
+    if (!report.ok) {
+      for (final d in report.diagnostics) {
+        err.writeln('${d['file']}:${d['line']}:${d['column']}: ${d['message']}');
+      }
+      return 1;
+    }
+    try {
+      return await project.runTask(args, out: out.writeln, err: err.writeln);
+    } on DartErrors catch (e) {
+      err.writeln(e);
+      return 1;
+    } finally {
+      project.dispose();
+    }
+  }
+
   static int _cmdSplitPlan(List<String> args, StringSink out) {
     final dir = _opt(args, '--dir') ?? Directory.current.path;
     final replicas = int.tryParse(_opt(args, '--replicas') ?? '1') ?? 1;
@@ -533,8 +528,10 @@ Commands:
   make:migration <name>                Generate a database migration
   ui:list | ui:add | ui:crud           Manage pre-built zero-JS UI Kit components
   ui:export | ui:install               Export / install portable component JSON bundles
-  queue:work|status|failed|retry       Manage durable background job queues
-  schedule:list | schedule:run         List or run due scheduled cron tasks
+  migrate [:status | :rollback]        Apply the migrations of the app, list them, or undo the last batch
+  queue:work [--watch] [--queue NAME]  Run the jobs that are due; with --watch, go on until stopped
+  queue:status | failed | retry <id>   Look after background jobs
+  schedule:list | schedule:run         List scheduled tasks, or run those that are due now
   split:plan [--replicas N]            Print microservice --split topology plan
   service:keygen [name]                Generate Ed25519 signing/public key pair
   lsp                                  Start built-in LSP 3.17 stdio language server

@@ -15,6 +15,7 @@ import '../core/context.dart';
 import '../core/errors.dart';
 import '../core/page.dart';
 import '../db/db.dart';
+import '../db/schema.dart';
 import '../dev/error_page.dart';
 import '../dev/hmr.dart';
 import '../dev/profiler.dart';
@@ -40,6 +41,9 @@ class LynApp {
   final ServerRegistry rpc = ServerRegistry();
   final Profiler profiler = Profiler();
   final List<LynMiddleware> _middlewares = [];
+
+  /// What `lynd migrate` applies, in this order: the files of `migrations/`, and those the bootstrap file adds.
+  final List<Migration> migrations = [];
   final Map<String, PageHandler> _components = {};
   final Map<String, LayoutRenderer> _layouts = {};
   final Map<String, String> _componentJs = {};
@@ -98,6 +102,7 @@ class LynApp {
       router: router,
       rpcRegistry: rpc,
       profiler: profiler,
+      migrator: migrations.isEmpty ? null : Migrator(migrations),
       guard: guard,
       allowedHosts: allowedHosts,
       globalMiddlewareNames: () => _middlewares.map((m) => m.runtimeType.toString()).toList(),

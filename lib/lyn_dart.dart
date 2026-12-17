@@ -75,6 +75,7 @@ export 'src/dev/profiler.dart';
 export 'src/dev/studio.dart';
 export 'src/integration/shelf_adapter.dart';
 export 'src/lsp/lsp_server.dart';
+export 'src/cli/app_tasks.dart';
 export 'src/project.dart';
 export 'src/worker.dart';
 export 'src/testing/app_tester.dart';

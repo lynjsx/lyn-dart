@@ -12,6 +12,7 @@ lynd serve --port 8080                         # serves the current folder; anot
 lynd check                                     # markup errors only
 dart analyze .lyn-cache/gen/b1                 # Dart errors, in the code that `lynd check` or `lynd build` wrote
 lynd list                                      # pages, endpoints, server functions
+lynd migrate                                   # also migrate:status, migrate:rollback, queue:work, schedule:run
 lynd build                                     # writes .lyn-cache/gen/b1/lyn_bundle.dart (buildLynApp) for tests and a binary
 ```
 
@@ -58,8 +59,8 @@ LynNode Index() {                               // the page is the component nam
 - **Server functions** can't be called from a function inside a component; call them in the handler itself.
 - **Endpoints**: `@Route('/api/x/{id}', methods: ['POST'])` with typed parameters by name (`int id`, `{int page = 1}`, `List<String> tag`), `UploadedFile? file`, or `LynRequest req` (`jsonMap()`, `query`, `routeParams`, `formFields`, `files`, `clientIp`). Return a map or list, or `LynResponse.json/text/bytes/redirect`. Throw `RpcError('message', 404)`.
 - **Errors**: `validate()` throws 422; `fieldErrors(err)` reads it in the browser.
-- **Database**: `Db.connect('sqlite:/abs/path')`, `Db.table('x').where('id', id).first()` (or `where('n', '>', 5)`), `insertGetId`, `update`, `paginate`, `Schema.create`, `Migrator([...]).run()` in the bootstrap file, `Db.transaction(() { … })`, or `await Db.transactionAsync(() async { … })`.
-- **Jobs and schedules** run inside the app: a `Timer.periodic` in the bootstrap file calls `LynQueue.work()` and `LynSchedule.runDue()`. They are in memory.
+- **Database**: `Db.connect('sqlite:/abs/path')`, `Db.table('x').where('id', id).first()` (or `where('n', '>', 5)`), `insertGetId`, `update`, `paginate`, `Schema.create`, migrations in `migrations/` with `lynd migrate`, `Db.transaction(() { … })`, or `await Db.transactionAsync(() async { … })`.
+- **Jobs and schedules**: `LynQueue.register('name', (job) async {...})`, `LynSchedule.call('name', '0 8 * * *', fn)`, `LynQueue.start()` and `LynSchedule.start()` in the bootstrap file, or `lynd queue:work --watch` and `lynd schedule:run`. With a database jobs outlive the process.
 
 ## Security
 
