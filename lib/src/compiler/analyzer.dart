@@ -199,6 +199,7 @@ class CompDef {
   final String name;
   final List<ParamDef> params;
   final String body;
+  final int bodyLine;
   final List<String> stmts;
   final List<int> stmtLines;
   final int line;
@@ -229,6 +230,7 @@ class CompDef {
     required this.name,
     required this.params,
     required this.body,
+    this.bodyLine = 1,
     required this.stmts,
     required this.stmtLines,
     required this.line,
@@ -480,6 +482,7 @@ class Analyzer {
             name: name,
             params: params,
             body: body,
+            bodyLine: bodyLine,
             stmts: stmtsWithLines.map((e) => e.$1).toList(),
             stmtLines: stmtsWithLines.map((e) => e.$2).toList(),
             line: line,

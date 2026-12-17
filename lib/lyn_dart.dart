@@ -12,10 +12,10 @@ export 'src/core/page.dart';
 
 // Compiler
 export 'src/compiler/analyzer.dart';
+export 'src/compiler/component_compiler.dart';
 export 'src/compiler/dart_emitter.dart';
 export 'src/compiler/dart_to_js.dart';
 export 'src/compiler/file_compiler.dart';
-export 'src/compiler/js_emitter.dart';
 export 'src/compiler/jsx_ast.dart';
 export 'src/compiler/jsx_parser.dart';
 

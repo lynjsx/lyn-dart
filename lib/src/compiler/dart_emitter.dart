@@ -3,86 +3,8 @@ library;
 
 import '../core/json_util.dart';
 import 'analyzer.dart';
+import 'component_compiler.dart';
 import 'jsx_ast.dart';
-
-class EventBind {
-  final int el;
-  final String event;
-  final String code;
-  const EventBind(this.el, this.event, this.code);
-}
-
-class TextBind {
-  final int slot;
-  final String code;
-  const TextBind(this.slot, this.code);
-}
-
-class AttrBind {
-  final int el;
-  final String attr;
-  final String code;
-  const AttrBind(this.el, this.attr, this.code);
-}
-
-class BlockBind {
-  final int slot;
-  final String code;
-  const BlockBind(this.slot, this.code);
-}
-
-class BindingPlan {
-  final CompDef comp;
-  final Set<String> stateVars = {};
-  final Map<String, String> derivedVars = {};
-  final Set<String> propVars = {};
-  final Map<String, int> callVars = {};
-  final Map<String, (int, String)> destructuredCallVars = {};
-  final List<EventBind> events = [];
-  final List<TextBind> texts = [];
-  final List<AttrBind> attrs = [];
-  final List<BlockBind> blocks = [];
-  int elSeq = 0;
-  int textSeq = 0;
-  int blockSeq = 0;
-  bool rootTagged = false;
-
-  static const List<String> _callSlotNames = [
-    'data', 'status', 'error', 'loading', 'progress',
-  ];
-
-  BindingPlan(this.comp) {
-    for (final p in comp.params) {
-      propVars.add(p.name);
-    }
-    for (final sv in comp.stateVars) {
-      stateVars.add(sv.name);
-    }
-    for (final cv in comp.contextVars) {
-      stateVars.add(cv.name);
-    }
-    for (final lv in comp.liveVars) {
-      stateVars.add(lv.name);
-    }
-    for (var i = 0; i < comp.callSpecs.length; i++) {
-      final cs = comp.callSpecs[i];
-      if (cs.destructuredVars.isNotEmpty) {
-        cs.destructuredVars.forEach((slot, vn) {
-          destructuredCallVars[vn] = (i, slot);
-          if (slot != 'run') stateVars.add(vn);
-        });
-      } else {
-        callVars[cs.varName] = i;
-        for (final slot in _callSlotNames) {
-          stateVars.add('${cs.varName}_$slot');
-        }
-      }
-    }
-    for (final dv in comp.derivedVars) {
-      derivedVars[dv.name] = dv.exprCode;
-    }
-  }
-}
 
 class LineMark {
   final int genLine;
@@ -94,13 +16,13 @@ class LineMark {
 class DartEmitResult {
   final String className;
   final String dartCode;
-  final Map<String, BindingPlan> plans;
+  final Map<String, CompiledComponent> components;
   final List<LineMark> lineMarks;
 
   const DartEmitResult({
     required this.className,
     required this.dartCode,
-    required this.plans,
+    required this.components,
     required this.lineMarks,
   });
 }
@@ -112,7 +34,12 @@ class DartEmitter {
   int _scannedUpTo = 0;
   int _scannedLine = 1;
 
-  DartEmitter(this._analysis, this._className);
+  final Set<String> _serverFns;
+  final Map<String, CompiledComponent> _components = {};
+
+  /// [serverFns]: the functions of other files, which handlers can call too.
+  DartEmitter(this._analysis, this._className, {Set<String> serverFns = const {}})
+      : _serverFns = {..._analysis.functions.map((f) => f.name), ...serverFns};
 
   int _genLine(StringBuffer sb) {
     final s = sb.toString();
@@ -181,12 +108,9 @@ class DartEmitter {
       sb.writeln();
     }
 
-    final plans = <String, BindingPlan>{};
     for (final comp in _analysis.components) {
-      final plan = BindingPlan(comp);
-      _emitComponent(sb, comp, plan);
+      _emitComponent(sb, comp);
       _mark(sb, 0, false);
-      plans[comp.name] = plan;
       sb.writeln();
     }
 
@@ -213,14 +137,14 @@ class DartEmitter {
     return DartEmitResult(
       className: _className,
       dartCode: sb.toString(),
-      plans: plans,
+      components: _components,
       lineMarks: List.of(_marks),
     );
   }
 
   void _emitFunction(StringBuffer sb, FnDef fn) {
     final paramsStr = _formatParams(fn.params);
-    final body = _replaceStaticJsx(fn.body);
+    final body = replaceStaticJsx(fn.body);
     _mark(sb, fn.line, false);
     final asyncKw = fn.isAsync ? ' async' : '';
     final ret = fn.isAsync && !fn.returnType.startsWith('Future')
@@ -232,14 +156,9 @@ class DartEmitter {
     sb.writeln('  }');
   }
 
-  void _emitComponent(StringBuffer sb, CompDef comp, BindingPlan plan) {
-    final interactive = comp.isInteractive;
-    final reactive = <String>{
-      ...plan.stateVars,
-      ...plan.derivedVars.keys,
-      ...plan.callVars.keys,
-      ...plan.destructuredCallVars.keys,
-    };
+  void _emitComponent(StringBuffer sb, CompDef comp) {
+    final compiled = ComponentCompiler(_analysis, comp, _serverFns, this).compile();
+    _components[comp.name] = compiled;
 
     _mark(sb, comp.line, false);
     sb.writeln('  LynNode ${comp.name}([Map<String, dynamic>? __props]) {');
@@ -263,201 +182,33 @@ class DartEmitter {
         continue;
       }
       final defExpr = p.defaultExpr ?? _defaultForType(p.type);
-      sb.writeln(
-        '    final ${p.type == 'dynamic' ? 'dynamic' : p.type} ${p.name} = prop<${p.type == 'dynamic' ? 'dynamic' : p.type}>(__p, ${LynJson.quote(p.name)}, $defExpr);',
-      );
+      sb.writeln('    final ${p.type} ${p.name} = prop<${p.type}>(__p, ${LynJson.quote(p.name)}, $defExpr);');
     }
-
-    if (interactive) {
-      sb.writeln('    final __ctx = ComponentContext.current;');
-      sb.writeln("    final __lynId = __ctx?.nextIslandId() ?? 'i1';");
-      sb.writeln('    final __lynState = <String, dynamic>{};');
-      sb.writeln('    final __lynLive = <String, dynamic>{};');
-      sb.writeln('    final __lynCapture = <String, dynamic>{};');
+    for (final line in compiled.before) {
+      sb.writeln('    $line');
     }
-
-    final stateMap = {for (final s in comp.stateVars) s.name: s};
-    final ctxMap = {for (final c in comp.contextVars) c.name: c};
-    final liveMap = {for (final l in comp.liveVars) l.name: l};
-    final callMap = {for (final c in comp.callSpecs) c.varName: c};
-
-    for (var i = 0; i < comp.stmts.length; i++) {
-      final st = comp.stmts[i].trim();
-      final sLine = i < comp.stmtLines.length ? comp.stmtLines[i] : comp.line;
-      if (st.isEmpty) continue;
-
-      _mark(sb, sLine, true);
-
-      // Destructured record `final (data, status, error, loading, run, progress) = call(...)`
-      final recMatch = RegExp(
-        r'^(?:final|var)\s*\(([^)]+)\)\s*=\s*call\s*\(([\s\S]*)\)\s*;?$',
-      ).firstMatch(st);
-      if (recMatch != null) {
-        final names = recMatch.group(1)!.split(',').map((e) => e.trim()).toList();
-        final slots = ['data', 'status', 'error', 'loading', 'run', 'progress'];
-        CallSpec? matchedSpec;
-        for (final cs in comp.callSpecs) {
-          if (cs.line == sLine ||
-              (names.isNotEmpty && cs.destructuredVars['data'] == names[0])) {
-            matchedSpec = cs;
-            break;
-          }
-        }
-        final initData = matchedSpec?.options['initial'] ?? 'null';
-        final defaults = [
-          initData,
-          "'idle'",
-          'null',
-          'false',
-          '([dynamic _a, dynamic _b]) => null',
-          '0',
-        ];
-        for (var j = 0; j < names.length && j < slots.length; j++) {
-          final vn = names[j];
-          if (vn.isEmpty || vn == '_') continue;
-          sb.writeln('    dynamic $vn = ${defaults[j]};');
-          if (interactive && slots[j] != 'run') {
-            sb.writeln('    __lynState[${LynJson.quote(vn)}] = $vn;');
-          }
-        }
-        continue;
-      }
-
-      final varMatch = _matchDecl(st);
-      if (varMatch != null) {
-        final (vType, vName, rhs) = varMatch;
-        final declPrefix = _cleanVarDeclType(vType);
-
-        if (stateMap.containsKey(vName)) {
-          final sv = stateMap[vName]!;
-          sb.writeln('    $declPrefix $vName = ${sv.initCode};');
-          if (interactive) {
-            sb.writeln('    __lynState[${LynJson.quote(vName)}] = $vName;');
-          }
-          continue;
-        }
-
-        if (ctxMap.containsKey(vName)) {
-          final cv = ctxMap[vName]!;
-          sb.writeln(
-            '    $declPrefix $vName = Context.use(${cv.keyCode}, ${cv.defaultCode}, ${LynJson.quote(comp.name)});',
-          );
-          if (interactive) {
-            sb.writeln('    __lynState[${LynJson.quote(vName)}] = $vName;');
-          }
-          continue;
-        }
-
-        if (liveMap.containsKey(vName)) {
-          final lv = liveMap[vName]!;
-          final rpcCall = RegExp(r'^([a-z_][A-Za-z0-9_]*)\s*\(([\s\S]*)\)$')
-              .firstMatch(lv.initCode.trim());
-          final rpcName = rpcCall?.group(1);
-          final rpcArgs = rpcCall != null && rpcCall.group(2)!.trim().isNotEmpty
-              ? '[${rpcCall.group(2)!.trim()}]'
-              : 'const []';
-
-          if (lv.channelCode != null) {
-            sb.writeln('    $declPrefix $vName = ${lv.initCode};');
-            if (interactive) {
-              sb.writeln('    __lynState[${LynJson.quote(vName)}] = $vName;');
-              sb.writeln(
-                '    __lynLive[${LynJson.quote(vName)}] = <String, dynamic>{\'channel\': ${lv.channelCode}, \'cursor\': Live.latestCursor()${rpcName != null ? ", 'rpc': ${LynJson.quote(rpcName)}, 'args': $rpcArgs" : ''}};',
-              );
-            }
-          } else {
-            // 1-arg auto-tracked live(listOrders())
-            sb.writeln('    final __liveRes_$vName = Live.trackReads(() => ${lv.initCode});');
-            sb.writeln('    $declPrefix $vName = __liveRes_$vName.\$1;');
-            if (interactive) {
-              sb.writeln('    __lynState[${LynJson.quote(vName)}] = $vName;');
-              sb.writeln(
-                '    if (__liveRes_$vName.\$2.isNotEmpty) __lynLive[${LynJson.quote(vName)}] = <String, dynamic>{\'channels\': __liveRes_$vName.\$2, \'cursor\': Live.latestCursor()${rpcName != null ? ", 'rpc': ${LynJson.quote(rpcName)}, 'args': $rpcArgs" : ''}};',
-              );
-            }
-          }
-          continue;
-        }
-
-        if (callMap.containsKey(vName)) {
-          sb.writeln('    final $vName = LynCallHandle();');
-          if (interactive) {
-            sb.writeln("    __lynState['${vName}_data'] = null;");
-            sb.writeln("    __lynState['${vName}_status'] = 'idle';");
-            sb.writeln("    __lynState['${vName}_error'] = null;");
-            sb.writeln("    __lynState['${vName}_loading'] = false;");
-            sb.writeln("    __lynState['${vName}_progress'] = 0;");
-          }
-          continue;
-        }
-      }
-
-      // Return statement with JSX
-      if (st.startsWith('return ') || st.startsWith('return(')) {
-        var retExpr = st.substring(6).trim();
-        if (retExpr.endsWith(';')) {
-          retExpr = retExpr.substring(0, retExpr.length - 1).trim();
-        }
-        final renderedExpr = _replaceJsxInReturn(retExpr, comp, plan, reactive);
-        if (interactive) {
-          // Capture props and minimal server locals (finding #14)
-          for (final p in comp.params) {
-            sb.writeln('    __lynCapture[${LynJson.quote(p.name)}] = ${p.name};');
-          }
-          for (final sl in comp.serverLocals) {
-            if (comp.wholeReads.contains(sl)) {
-              sb.writeln('    __lynCapture[${LynJson.quote(sl)}] = $sl;');
-            } else if (comp.minimalReads.containsKey(sl)) {
-              final keysList = comp.minimalReads[sl]!
-                  .map((k) => LynJson.quote(k))
-                  .join(', ');
-              sb.writeln(
-                '    __lynCapture[${LynJson.quote(sl)}] = ComponentContext.projectKeys($sl, const [$keysList]);',
-              );
-            }
-          }
-          sb.writeln('    final __out = $renderedExpr;');
-          sb.writeln(
-            '    __ctx?.registerIsland(id: __lynId, component: ${LynJson.quote(comp.name)}, state: __lynState, props: __lynCapture, live: __lynLive, modules: __metaModules(${LynJson.quote(comp.name)}), dartHelpers: __metaDart(${LynJson.quote(comp.name)}));',
-          );
-          sb.writeln('    return __out;');
-        } else {
-          sb.writeln('    return $renderedExpr;');
-        }
-        continue;
-      }
-
-      // Any other statement (local helpers, derived vars, server locals, Page.title, etc.)
-      final replaced = _replaceStaticJsx(st);
-      sb.writeln('    $replaced${replaced.endsWith(';') || replaced.endsWith('}') ? '' : ';'}');
-    }
-
+    _mark(sb, comp.bodyLine, true);
+    sb.writeln('    ${compiled.body}');
+    _mark(sb, 0, false);
     sb.writeln('  }');
   }
 
-  String _replaceStaticJsx(String code) => code.replaceAllMapped(
-        RegExp(r'__lyn_jsx__\((\d+)\)'),
-        (m) => _emitStaticNode(_analysis.jsxNodes[int.parse(m.group(1)!)]),
+  /// [code] with its markup as calls that render it. What is written in place of markup has the lines of the markup.
+  String replaceStaticJsx(String code) => code.replaceAllMapped(
+        RegExp(r'__lyn_jsx__\((\d+)\)(\n*)'),
+        (m) => withLines(staticNode(_analysis.jsxNodes[int.parse(m.group(1)!)]), m.group(2)!),
       );
 
-  String _replaceJsxInReturn(
-    String code,
-    CompDef comp,
-    BindingPlan plan,
-    Set<String> reactive,
-  ) =>
-      code.replaceAllMapped(
-        RegExp(r'__lyn_jsx__\((\d+)\)'),
-        (m) => _emitComponentNode(
-          _analysis.jsxNodes[int.parse(m.group(1)!)],
-          comp,
-          plan,
-          reactive,
-          isRoot: !plan.rootTagged,
-        ),
-      );
+  /// [code], and of the [newlines] after what it stands for those it doesn't have itself.
+  static String withLines(String code, String newlines) {
+    final own = '\n'.allMatches(code).length;
+    return own >= newlines.length ? code : code + newlines.substring(own);
+  }
 
-  static String _decodeJsxEntities(String s) => s
+  /// The code of a JsxExpr or JsxAttr, when the component changed it.
+  final Map<Object, String> edited = Map.identity();
+
+  static String decodeEntities(String s) => s
       .replaceAll('&lt;', '<')
       .replaceAll('&gt;', '>')
       .replaceAll('&quot;', '"')
@@ -472,211 +223,57 @@ class DartEmitter {
       .replaceAll('&copy;', '©')
       .replaceAll('&amp;', '&');
 
-  String _emitStaticNode(JsxNode node) {
-    if (node is JsxText) {
-      return 'LynNode(${LynJson.dartQuote(HtmlEscape.escapeText(_decodeJsxEntities(node.text)))})';
-    }
-    if (node is JsxExpr) {
-      return _replaceStaticJsx(node.code);
-    }
+  /// Markup the server renders, without what makes it alive.
+  String staticNode(JsxNode node) {
+    if (node is JsxText) return textNode(node);
+    if (node is JsxExpr) return replaceStaticJsx(edited[node] ?? node.code);
     final el = node as JsxElement;
-    if (el.isFragment) {
-      final kids = el.children.map(_emitStaticNode).join(', ');
-      return 'Html.fragment([$kids])';
-    }
-    if (el.isComponent) {
-      return _emitComponentCall(el, isStatic: true);
-    }
-
-    final permAttr = el.attr('permission');
-    final attrEntries = <String>[];
-    for (final a in el.attrs) {
-      if (a.name == 'permission' || a.isEvent) continue;
-      if (a.isBoolShorthand) {
-        attrEntries.add('${LynJson.quote(a.name)}: true');
-      } else if (a.isExpr) {
-        attrEntries.add('${LynJson.quote(a.name)}: ${_replaceStaticJsx(a.value ?? 'null')}');
-      } else {
-        attrEntries.add('${LynJson.dartQuote(a.name)}: ${LynJson.dartQuote(_decodeJsxEntities(a.value ?? ''))}');
-      }
-    }
-    final attrsMap = '<String, dynamic>{${attrEntries.join(', ')}}';
-    final kids = el.children.map(_emitStaticNode).join(', ');
-    final call = 'Html.element(${LynJson.quote(el.tag)}, $attrsMap, [$kids])';
-
-    if (permAttr != null && permAttr.value != null) {
-      final permExpr = permAttr.isExpr
-          ? _replaceStaticJsx(permAttr.value!)
-          : LynJson.quote(permAttr.value!);
-      return '(isAllowed($permExpr) ? $call : LynNode.empty)';
-    }
-    return call;
+    if (el.isFragment) return 'Html.fragment([${el.children.map(staticNode).join(', ')}])';
+    if (el.isComponent) return componentCall(el, staticNode);
+    final attrs = [
+      for (final a in el.attrs)
+        if (a.name != 'permission' && !a.isEvent) attrEntry(a),
+    ];
+    return ifAllowed(
+        el, 'Html.element(${LynJson.quote(el.tag)}, <String, dynamic>{${attrs.join(', ')}}, [${el.children.map(staticNode).join(', ')}])');
   }
 
-  String _emitComponentNode(
-    JsxNode node,
-    CompDef comp,
-    BindingPlan plan,
-    Set<String> reactive, {
-    bool isRoot = false,
-  }) {
-    if (node is JsxText) {
-      return 'LynNode(${LynJson.dartQuote(HtmlEscape.escapeText(_decodeJsxEntities(node.text)))})';
-    }
-    if (node is JsxExpr) {
-      final code = node.code;
-      final isReactive = comp.isInteractive &&
-          (_refsAny(code, reactive) || code.contains('Page.path'));
-      if (!isReactive) {
-        return _replaceStaticJsx(code);
-      }
-      final hasJsx = RegExp(r'__lyn_jsx__\(\d+\)').hasMatch(code);
-      if (hasJsx || _looksLikeListOrBlock(code)) {
-        final slot = plan.blockSeq++;
-        plan.blocks.add(BlockBind(slot, code));
-        final ssr = _replaceStaticJsx(code);
-        return 'Html.fragment([LynNode(\'<!--pe:b:$slot-->\'), $ssr, LynNode(\'<!--/pe:b:$slot-->\')])';
-      }
-      final slot = plan.textSeq++;
-      plan.texts.add(TextBind(slot, code));
-      final ssr = _replaceStaticJsx(code);
-      return 'Html.fragment([LynNode(\'<!--pe:t:$slot-->\'), $ssr])';
-    }
+  String textNode(JsxText node) => 'LynNode(${LynJson.dartQuote(HtmlEscape.escapeText(decodeEntities(node.text)))})';
 
-    final el = node as JsxElement;
-    if (el.isFragment) {
-      final kids = el.children
-          .map((c) => _emitComponentNode(c, comp, plan, reactive))
-          .join(', ');
-      if (isRoot && comp.isInteractive) {
-        plan.rootTagged = true;
-        return "Html.element('div', <String, dynamic>{'style': 'display:contents', 'data-pe-id': __lynId, 'data-pe-comp': ${LynJson.quote(comp.name)}}, [$kids])";
-      }
-      return 'Html.fragment([$kids])';
-    }
-
-    if (el.isComponent) {
-      return _emitComponentCall(el, isStatic: false);
-    }
-
-    final permAttr = el.attr('permission');
-    final attrEntries = <String>[];
-    var needsElId = false;
-    var elId = -1;
-
-    int ensureElId() {
-      if (!needsElId) {
-        needsElId = true;
-        elId = plan.elSeq++;
-      }
-      return elId;
-    }
-
-    if (isRoot && comp.isInteractive) {
-      plan.rootTagged = true;
-      attrEntries.add("'data-pe-id': __lynId");
-      attrEntries.add("'data-pe-comp': ${LynJson.quote(comp.name)}");
-    }
-
-    for (final a in el.attrs) {
-      if (a.name == 'permission') continue; // Stripped from SSR HTML!
-      if (a.isEvent && a.isExpr) {
-        final id = ensureElId();
-        plan.events.add(EventBind(id, a.eventName, a.value ?? ''));
-        continue;
-      }
-      if (a.isBoolShorthand) {
-        attrEntries.add('${LynJson.quote(a.name)}: true');
-      } else if (a.isExpr) {
-        final code = a.value ?? 'null';
-        if (comp.isInteractive &&
-            (_refsAny(code, reactive) || code.contains('Page.path'))) {
-          final id = ensureElId();
-          plan.attrs.add(AttrBind(id, a.name, code));
-        }
-        attrEntries.add('${LynJson.quote(a.name)}: ${_replaceStaticJsx(code)}');
-      } else {
-        attrEntries.add('${LynJson.dartQuote(a.name)}: ${LynJson.dartQuote(_decodeJsxEntities(a.value ?? ''))}');
-      }
-    }
-
-    if (needsElId) {
-      attrEntries.add("'data-pe-e': '$elId'");
-    }
-
-    final attrsMap = '<String, dynamic>{${attrEntries.join(', ')}}';
-    final kids = el.children
-        .map((c) => _emitComponentNode(c, comp, plan, reactive))
-        .join(', ');
-    final call = 'Html.element(${LynJson.quote(el.tag)}, $attrsMap, [$kids])';
-
-    if (permAttr != null && permAttr.value != null) {
-      final permExpr = permAttr.isExpr
-          ? _replaceStaticJsx(permAttr.value!)
-          : LynJson.quote(permAttr.value!);
-      return '(isAllowed($permExpr) ? $call : LynNode.empty)';
-    }
-    return call;
-  }
-
-  String _emitComponentCall(JsxElement el, {required bool isStatic}) {
-    final permAttr = el.attr('permission');
+  String componentCall(JsxElement el, String Function(JsxNode) child) {
     final propsParts = <String>[];
     for (final a in el.attrs) {
       if (a.name == 'permission' || a.name == 'key') continue;
       if (a.isBoolShorthand) {
         propsParts.add('${LynJson.quote(a.name)}: true');
       } else if (a.isExpr) {
-        propsParts.add('${LynJson.quote(a.name)}: ${_replaceStaticJsx(a.value ?? 'null')}');
+        propsParts.add('${LynJson.quote(a.name)}: ${attrCode(a)}');
       } else {
-        propsParts.add('${LynJson.quote(a.name)}: ${LynJson.quote(a.value ?? '')}');
+        propsParts.add('${LynJson.quote(a.name)}: ${LynJson.dartQuote(a.value ?? '')}');
       }
     }
     if (el.children.isNotEmpty) {
-      final kids = el.children.map(_emitStaticNode).join(', ');
-      propsParts.add("'children': Html.fragment([$kids])");
+      propsParts.add("'children': Html.fragment([${el.children.map(child).join(', ')}])");
     }
-    final call =
-        'renderComponent(${LynJson.quote(el.tag)}, <String, dynamic>{${propsParts.join(', ')}})';
-    if (permAttr != null && permAttr.value != null) {
-      final permExpr = permAttr.isExpr
-          ? _replaceStaticJsx(permAttr.value!)
-          : LynJson.quote(permAttr.value!);
-      return '(isAllowed($permExpr) ? $call : LynNode.empty)';
-    }
-    return call;
+    return ifAllowed(el, 'renderComponent(${LynJson.quote(el.tag)}, <String, dynamic>{${propsParts.join(', ')}})');
   }
 
-  static bool _looksLikeListOrBlock(String code) =>
-      RegExp(r'\b(map|filter|where|range|slice|chunk|flatten)\s*\(').hasMatch(code) ||
-      code.contains('?');
+  /// The Dart of an attribute's `{...}`.
+  String attrCode(JsxAttr a) => replaceStaticJsx(edited[a] ?? a.value ?? 'null');
 
-  static bool _refsAny(String code, Set<String> vars) {
-    for (final m in RegExp(r'\b([A-Za-z_][A-Za-z0-9_]*)\b').allMatches(code)) {
-      if (vars.contains(m.group(1))) return true;
-    }
-    return false;
+  /// `"class": "card"`: an attribute as the server writes it.
+  String attrEntry(JsxAttr a) {
+    if (a.isBoolShorthand) return '${LynJson.quote(a.name)}: true';
+    if (a.isExpr) return '${LynJson.quote(a.name)}: ${attrCode(a)}';
+    return '${LynJson.dartQuote(a.name)}: ${LynJson.dartQuote(decodeEntities(a.value ?? ''))}';
   }
 
-  static (String, String, String)? _matchDecl(String st) {
-    var clean = st.trim();
-    if (clean.endsWith(';')) clean = clean.substring(0, clean.length - 1).trim();
-    final m = RegExp(
-      r'^(final|var|late\s+final|late\s+var|(?:final\s+)?[A-Za-z_][A-Za-z0-9_.<>?,\s]*?)\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*([\s\S]+)$',
-    ).firstMatch(clean);
-    if (m == null) return null;
-    final t = m.group(1)!.trim();
-    if (const {'return', 'if', 'else', 'for', 'while', 'switch'}.contains(t)) {
-      return null;
-    }
-    return (t, m.group(2)!.trim(), m.group(3)!.trim());
-  }
-
-  static String _cleanVarDeclType(String raw) {
-    final t = raw.trim();
-    if (t == 'final' || t == 'var') return 'var';
-    if (t.startsWith('final ')) return t.substring(6).trim();
-    return t;
+  /// [call], which renders [el], only for who has its permission="...".
+  String ifAllowed(JsxElement el, String call) {
+    final permission = el.attr('permission');
+    if (permission == null || permission.value == null) return call;
+    final key = permission.isExpr ? attrCode(permission) : LynJson.quote(permission.value!);
+    return '(isAllowed($key) ? $call : LynNode.empty)';
   }
 
   static String _formatParams(List<ParamDef> params) {

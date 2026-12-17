@@ -77,6 +77,10 @@ class ComponentContext {
     this.dartHelpers.addAll(dartHelpers);
   }
 
+  /// Whether the page gets something: [yes] when the server decided a condition as true, [no] when as false. A condition
+  /// that wasn't asked, or failed, gives only what both have.
+  static bool when(bool? decided, bool yes, bool no) => decided == null ? yes && no : (decided ? yes : no);
+
   /// Minimal state projection (finding #14): projects a server map or list of maps
   /// down to only the specific keys that browser handlers/bindings actually read.
   static dynamic projectKeys(dynamic value, List<String> keys) {
