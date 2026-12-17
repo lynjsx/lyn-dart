@@ -62,8 +62,7 @@ Sessions are one process's: [Sessions](auth-and-middleware.md#sessions).
 
 ## Jobs, mail, storage
 
-- Mail has no attachments; more in [Mail](mail.md#where-mail-goes).
-- `Mailer.queue` drops `cc`, `bcc` and `replyTo` (**bug**).
+- Mail has no attachments, and SMTP servers must offer `AUTH PLAIN`: [Mail](mail.md#where-mail-goes).
 - Links to files on a local disk need [an endpoint of yours](uploads-and-storage.md#download-links).
 
 ## Tools

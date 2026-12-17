@@ -482,6 +482,56 @@ void registerServerFixesTests() {
     });
   });
 
+  group('Mail', () {
+    MailMessage message() => MailMessage()
+      ..from('shop@example.com', 'Tea, Inc')
+      ..replyTo('help@example.com')
+      ..to('a@example.com', 'Zoë')
+      ..cc('b@example.com')
+      ..bcc('c@example.com')
+      ..header('X-Tag', 'spring')
+      ..subject('Grüße aus dem Teeladen, mit vielen Worten und noch einigen mehr')
+      ..html('<p>${'x' * 3000}</p>');
+
+    test('a queued message arrives as it was, also in a process that only works on the queue', () async {
+      LynQueue.reset();
+      Mailer.queue(message());
+      LynQueue.register('_lyn_mail_send', (_) => throw StateError('the old handler'));
+      LynApp(); // as the app in that process
+      final box = Mailer.fake();
+      expect(await LynQueue.work(), 1);
+      expect(box.messages.single.toMap(), message().toMap());
+      Mailer.reset();
+      LynQueue.reset();
+    });
+
+    test('the HTTP services get every address, and SMTP a message that old servers read', () async {
+      final sent = <String, String>{};
+      OutboundHttp.fake((method, url, headers, body) {
+        sent[url.contains('resend') ? 'resend' : url.contains('postmark') ? 'postmark' : 'mailgun'] = utf8.decode(body).replaceAll('%40', '@');
+        return OutboundResponse(status: 200, headers: const {}, bodyBytes: Uint8List(0));
+      });
+      try {
+        for (final driver in ['resend', 'postmark', 'mailgun']) {
+          await HttpApiMailTransport(driver: driver, apiKey: 'k', domain: 'example.com').send(message());
+          for (final part in ['b@example.com', 'c@example.com', 'help@example.com', 'spring']) {
+            expectContains(sent[driver]!, part, driver);
+          }
+        }
+      } finally {
+        OutboundHttp.fake(null);
+      }
+      final mime = message().toMime();
+      expectNotContains(mime, 'c@example.com');
+      expectTrue(mime.codeUnits.every((c) => c < 128));
+      expectTrue(mime.split('\r\n').every((l) => l.length <= 78), 'long lines');
+      expectTrue(RegExp(r'^Date: \w{3}, \d\d \w{3} \d{4} [\d:]{8} \+0000\r$', multiLine: true).hasMatch(mime), 'Date');
+      expectTrue(RegExp(r'^Message-ID: <\w+@example.com>\r$', multiLine: true).hasMatch(mime), 'Message-ID');
+      final subject = RegExp(r'=\?UTF-8\?B\?([^?]+)\?=').allMatches(mime.split('Date:').first.split('Subject:').last);
+      expect(subject.map((m) => utf8.decode(base64.decode(m.group(1)!))).join(), message().subjectLine);
+    });
+  });
+
   group('Commands that need the app', () {
     test('migrate, queue:* and schedule:* run in the app of the folder', () async {
       final dir = Directory.systemTemp.createTempSync('lyn_fixes_');

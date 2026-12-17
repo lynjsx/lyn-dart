@@ -21,6 +21,7 @@ import '../dev/hmr.dart';
 import '../dev/profiler.dart';
 import '../dev/studio.dart';
 import '../live/live.dart';
+import '../mail/mail.dart';
 import '../queue/queue.dart';
 import '../runtime/browser_runtime.dart';
 import '../runtime/component_context.dart';
@@ -69,6 +70,7 @@ class LynApp {
     Permissions.wireHooks();
     Live.wireHooks();
     LynQueue.wireHooks();
+    Mailer.registerJob();
   }
 
   /// Registers a global middleware (if it is [SecurityHeaders], replaces the default instance — H-05).

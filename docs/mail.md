@@ -64,16 +64,10 @@ void bootstrap(LynApp app) {
 
 A failure throws a `StateError` with the server's answer, such as `SMTP expected 250, got: 550 No such user`.
 
-Known gaps in 0.8.1:
-
-- The HTTP APIs get `from`, `to`, `subject` and the bodies. `cc`, `bcc`, `replyTo` and extra headers are left out.
-- Over SMTP, messages have no `Date` or `Message-ID`, a subject with letters outside ASCII is sent unencoded, and long bodies are one
-  long line, which some servers refuse. For HTML mail prefer an HTTP API.
-
 ## Sending later
 
-`Mailer.queue(message)` puts the message in the [job queue](queue-and-schedule.md), so the visitor doesn't wait. Something must run the
-queue. It keeps `from`, `to`, the subject and the bodies; names, `cc`, `bcc`, `replyTo` and headers are lost.
+`Mailer.queue(message)` puts the message in the [job queue](queue-and-schedule.md), so the visitor doesn't wait. It is sent by whatever runs the
+queue, with the transport of that process: `LynQueue.start()` in the app, or `lynd queue:work --watch`.
 
 ## In tests
 
