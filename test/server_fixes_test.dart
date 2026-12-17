@@ -389,6 +389,89 @@ void registerServerFixesTests() {
     });
   });
 
+  group('lynd serve', () {
+    test('an error in Dart code, or in the bootstrap file, ends the command with the line of the source', () async {
+      for (final (files, line) in [
+        ({'ui/pages/index.lynd': "LynNode Index() {\n  int n = 'x';\n  return (<p>{n}</p>);\n}"}, 'ui/pages/index.lynd:2:1: '),
+        ({'bootstrap.dart': "import 'package:lyn_dart/lyn_dart.dart';\nvoid bootstrap(LynApp app) { throw StateError('no database'); }",
+          'ui/pages/index.lynd': 'LynNode Index() { return (<p>x</p>); }'}, 'no database'),
+      ]) {
+        final dir = Directory.systemTemp.createTempSync('lyn_fixes_');
+        _write(dir, files);
+        final served = await _Served.start(dir, 8776);
+        try {
+          expect(await served.process.exitCode.timeout(const Duration(seconds: 30)), 1);
+          await served.until(line, seconds: 1);
+        } finally {
+          await served.stop();
+          dir.deleteSync(recursive: true);
+        }
+      }
+    });
+
+    test('requests run side by side, a stream arrives event by event, and an uncaught error does not stop the app', () async {
+      final dir = Directory.systemTemp.createTempSync('lyn_fixes_');
+      _write(dir, {
+        'bootstrap.dart': """
+import 'dart:async';
+import 'package:lyn_dart/lyn_dart.dart';
+void bootstrap(LynApp app) {
+  Live.allow('news');
+  Timer(const Duration(milliseconds: 10), () => throw StateError('in a timer'));
+}
+""",
+        'ui/api/a.lynd': """
+@Route('/api/slow') Future<Dict> slow() async { await Future.delayed(const Duration(seconds: 3)); return {}; }
+@Route('/api/fast') Dict fast() => {'ok': true};
+@Route('/api/say') Dict say() { Live.publish('news', {'n': 1}); return {}; }
+""",
+      });
+      final served = await _Served.start(dir, 8776);
+      try {
+        await served.until('running at');
+        await served.until('in a timer');
+        final watch = Stopwatch()..start();
+        final slow = served.get('/api/slow');
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        expect((await served.get('/api/fast')).$1, 200);
+        expectTrue(watch.elapsedMilliseconds < 2500, 'waited for the slow request');
+        expect((await slow).$1, 200);
+
+        final events = StreamIterator((await served.open('/_lyn/live?channels=news&stream=1')).transform(utf8.decoder));
+        await events.moveNext();
+        for (var i = 0; i < 2; i++) {
+          await served.get('/api/say');
+          expectTrue(await events.moveNext().timeout(const Duration(seconds: 3)));
+          expectContains(events.current, '"channel":"news"');
+        }
+        await events.cancel();
+      } finally {
+        await served.stop();
+        dir.deleteSync(recursive: true);
+      }
+    });
+
+    test('a server that listens by itself streams too', () async {
+      final events = StreamController<String>();
+      final app = LynApp()..registerEndpoint('/events', 'events', (r) => LynResponse.sse(events.stream));
+      final server = await app.listen(port: 8777);
+      final client = HttpClient();
+      try {
+        final res = await (await client.getUrl(Uri.parse('http://127.0.0.1:${server.port}/events'))).close();
+        final got = StreamIterator(res.transform(utf8.decoder));
+        await got.moveNext();
+        events.add('data: 1\n\n');
+        expectTrue(await got.moveNext().timeout(const Duration(seconds: 3)));
+        expect(got.current, 'data: 1\n\n');
+        await events.close();
+        expect(await got.moveNext(), false);
+      } finally {
+        client.close(force: true);
+        await app.close();
+      }
+    });
+  });
+
   group('Service nodes', () {
     const app = {
       'ui/pages/index.lynd': """
@@ -433,6 +516,50 @@ LynNode Index() { var r = state(null); return (<button onClick={() { r = charge(
       }
     });
   });
+}
+
+/// `lynd serve` in a process of its own.
+class _Served {
+  final Process process;
+  final int port;
+  final StringBuffer output = StringBuffer();
+  final HttpClient client = HttpClient();
+  _Served._(this.process, this.port);
+
+  static Future<_Served> start(Directory dir, int port, {List<String> args = const [], Map<String, String> env = const {}}) async {
+    final served = _Served._(
+      await Process.start('bin/lynd', ['serve', '--dir', dir.path, '--port', '$port', ...args], environment: env),
+      port,
+    );
+    served.process.stdout.transform(utf8.decoder).listen(served.output.write);
+    served.process.stderr.transform(utf8.decoder).listen(served.output.write);
+    return served;
+  }
+
+  Future<void> until(String text, {int seconds = 20}) async {
+    for (var i = 0; i < seconds * 20; i++) {
+      if ('$output'.contains(text)) return;
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+    throw TestFailure('never saw "$text" in:\n$output');
+  }
+
+  Future<HttpClientResponse> open(String path, [Map<String, String> headers = const {}]) async {
+    final req = await client.getUrl(Uri.parse('http://127.0.0.1:$port$path'));
+    headers.forEach(req.headers.set);
+    return req.close();
+  }
+
+  Future<(int, String)> get(String path, [Map<String, String> headers = const {}]) async {
+    final res = await open(path, headers);
+    return (res.statusCode, await utf8.decodeStream(res));
+  }
+
+  Future<void> stop() async {
+    client.close(force: true);
+    process.kill();
+    await process.exitCode;
+  }
 }
 
 class _User extends Model {

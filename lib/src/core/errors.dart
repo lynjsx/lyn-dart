@@ -26,6 +26,15 @@ class CompileError implements Exception {
       };
 }
 
+/// What the Dart compiler found in an app, at the lines of the files it was written in.
+class DartErrors implements Exception {
+  final List<CompileError> errors;
+  const DartErrors(this.errors);
+
+  @override
+  String toString() => errors.join('\n');
+}
+
 class RpcError implements Exception {
   final String message;
   final int status;

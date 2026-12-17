@@ -135,7 +135,7 @@ LynResponse setTheme() =>
 | `LynResponse.text(…)`, `LynResponse.html(…)` | Text, HTML |
 | `LynResponse.bytes(data, contentType:)` | Bytes |
 | `LynResponse.redirect(path, status: 302)` | A redirect within the app; `external: true` allows another site |
-| `LynResponse.sse(stream)` | Server-sent events. Doesn't stream in this version: see [Limits](limits.md#streams) |
+| `LynResponse.sse(stream)` | Server-sent events: a `Stream<String>` of texts like `'data: 1\n\n'`. A comment every 15 seconds keeps the connection open |
 
 `LynCookie` is `HttpOnly` and `SameSite=Lax` unless you say otherwise. Set `secure: true` in production. A header with a line break is
 refused with an `ArgumentError`.

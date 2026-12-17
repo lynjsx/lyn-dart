@@ -75,6 +75,7 @@ export 'src/dev/studio.dart';
 export 'src/integration/shelf_adapter.dart';
 export 'src/lsp/lsp_server.dart';
 export 'src/project.dart';
+export 'src/worker.dart';
 export 'src/testing/app_tester.dart';
 export 'src/testing/browser_session.dart';
 export 'src/ui/uikit.dart';

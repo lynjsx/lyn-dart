@@ -118,6 +118,17 @@ Use it on a page that has a `live()` value.
   asks. After a restart or hot reload, reload the page.
 - `Live.useRedis(...)` and `Live.useMercure(...)` also send each event to Redis or a Mercure hub, for programs of your own. Pages don't
   listen to them.
-- The stream of server-sent events, `GET /_lyn/live?channels=chat&stream=1`, doesn't deliver events one by one
-  (see [Limits](limits.md#streams)). Other programs can ask `GET /_lyn/live?channels=chat&since=<cursor>`, which answers
-  `{"cursor": 7, "events": [{"id": 7, "channel": "chat", "payload": {…}, "at": "…"}]}`.
+
+## For other programs
+
+`GET /_lyn/live?channels=chat&since=<cursor>` answers
+`{"cursor": 7, "events": [{"id": 7, "channel": "chat", "payload": {…}, "at": "…"}]}`. With `&stream=1` it is a stream of server-sent events, each
+sent as it happens:
+
+```bash
+curl -N 'http://127.0.0.1:8080/_lyn/live?channels=chat&stream=1'
+# :
+#
+# id: 8
+# data: {"id":8,"channel":"chat","payload":{"text":"Hello"},"at":"2026-12-18T09:30:00.000Z"}
+```

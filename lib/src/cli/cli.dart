@@ -5,7 +5,7 @@ library;
 
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
+import 'dart:io' hide HttpException;
 import '../../lyn_dart.dart';
 
 class LynCli {
@@ -322,7 +322,16 @@ LynNode HomePage() {
       return 1;
     }
 
-    await project.startWorker();
+    try {
+      await project.startWorker();
+    } on DartErrors catch (e) {
+      err.writeln(e);
+      err.writeln('Found ${e.errors.length} error(s).');
+      return 1;
+    } on WorkerStartException catch (e) {
+      err.writeln('The app failed while starting: $e\n${e.stack}');
+      return 1;
+    }
     final server = await HttpServer.bind(host, port);
     out.writeln('Lyn Dart dev server running at http://$host:$port');
     if (cfg.studio && !Env.isProduction()) {
@@ -346,14 +355,21 @@ LynNode HomePage() {
       });
     }
 
-    await for (final httpReq in server) {
+    Future<void> answer(HttpRequest httpReq) async {
       try {
         final lynReq = await LynRequest.fromHttpRequest(httpReq);
         final lynRes = await project.handleInWorker(lynReq);
         await lynRes.writeTo(httpReq.response);
+      } on HttpException catch (e) {
+        await LynResponse.json({'ok': false, 'error': e.message}, status: e.status).writeTo(httpReq.response);
       } catch (e, st) {
         await DevErrorPage.render(e, st, dev: cfg.dev).writeTo(httpReq.response);
       }
+    }
+
+    // Side by side: one that waits for something doesn't hold up the others
+    await for (final httpReq in server) {
+      unawaited(answer(httpReq).catchError((Object e) => err.writeln('Could not answer ${httpReq.uri.path}: $e')));
     }
     watcher?.cancel();
     project.dispose();

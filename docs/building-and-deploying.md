@@ -1,7 +1,7 @@
 # Building and Deploying
 
 For production, make one program of the app: `lynd build` turns the `.lynd` files into Dart, and `dart compile exe` turns that into a
-binary. It starts at once, needs no Dart SDK, and handles requests side by side, while `lynd serve` takes them one at a time.
+binary. It starts at once and needs no Dart SDK.
 
 ## The entry file
 
@@ -127,5 +127,5 @@ Sessions, the cache, live events, waiting jobs and rate limits are in the memory
 - Run one process. It uses one processor core. With several, visitors must always reach the same one, and live updates reach only the
   pages of the process where the change was made.
 
-`APP_ENV=production lynd serve` also works, for a small site or a trial. It needs the Dart SDK and the repository on the server, compiles at
-the start, and answers one request at a time: while one waits two seconds for another service, all others wait too.
+`APP_ENV=production lynd serve` also works, for a small site or a trial. It needs the Dart SDK and the repository on the server, and compiles at
+the start.

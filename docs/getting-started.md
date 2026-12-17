@@ -46,8 +46,7 @@ Open `http://127.0.0.1:8080/`. `lynd serve` serves the app in the **current fold
 lynd serve --dir examples/kanban --port 8764
 ```
 
-`lynd serve examples/kanban` doesn't do that: the name is ignored and the current folder is served. In a folder without `.lynd`
-files the command then prints `Error: Null check operator used on a null value` and hangs without opening the port.
+`lynd serve examples/kanban` doesn't do that: the name is ignored and the current folder is served.
 
 ## The first page
 

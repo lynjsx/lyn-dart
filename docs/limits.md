@@ -27,13 +27,11 @@ What version 0.8.1 doesn't do, or does differently than you may expect. Known er
 - With `"navigation": "spa"`, an interactive page reached through a link has no state (**bug**): [Navigation](pages.md#navigation).
 - The open page doesn't update when a file changes (**bug**), and a reload of the app signs everyone out:
   [Hot Reloading](hot-reloading.md).
-- `lynd serve` watches `.lynd` files only, and handles one request at a time.
-- `lynd serve <folder>` ignores the folder. When the app can't start, the command hangs (**bug**): [Command Line](cli.md#serving).
+- `lynd serve <folder>` ignores the folder: [Command Line](cli.md#serving).
 
 ## Streams
 
-Server-sent events don't work (**bug**): `lynd serve` sends an empty body, and a built app holds the data back until 8 KB have gathered or
-the stream ends. There are no WebSockets. [Live updates](live.md) ask the server from time to time instead.
+Server-sent events work; there are no WebSockets. [Live updates](live.md) don't use a stream: they ask the server from time to time.
 
 ## What isn't safe yet
 

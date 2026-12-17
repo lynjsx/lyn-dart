@@ -57,10 +57,13 @@ class LynSourceMap {
 
   static SourceMapEntry? lookup(String key) => _byKey[key];
 
+  /// The entry of a generated file, given its path.
+  static SourceMapEntry? forFile(String path) => _byKey[path.split(RegExp(r'[/\\]')).last];
+
   /// Attempts to map a Dart stack trace back to the first matching `.lynd` source location.
   static MappedFrame? mapStackTrace(StackTrace trace) {
     final lines = trace.toString().split('\n');
-    final frameRe = RegExp(r'#\d+\s+([^\s(]+).*?\(([^:()]+):(\d+)(?::\d+)?\)');
+    final frameRe = RegExp(r'#\d+\s+([^\s(]+).*?\((?:file://)?([^()]+?):(\d+)(?::\d+)?\)');
     for (final raw in lines) {
       final m = frameRe.firstMatch(raw);
       if (m == null) continue;

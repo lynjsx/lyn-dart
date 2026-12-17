@@ -5,8 +5,7 @@ library;
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:isolate';
-import 'dart:typed_data';
+import 'dart:isolate' show IsolateSpawnException;
 import 'auth/permissions.dart';
 import 'compiler/analyzer.dart';
 import 'compiler/file_compiler.dart';
@@ -19,6 +18,7 @@ import 'http/request.dart';
 import 'http/response.dart';
 import 'runtime/browser_runtime.dart';
 import 'runtime/source_map.dart';
+import 'worker.dart';
 
 class DiscoveredPage {
   final String pattern;
@@ -71,9 +71,7 @@ class LynProject {
   /// The service this process is a node of (`lynd serve --service billing`): its worker then accepts signed calls only.
   String? serviceName;
   String? lastBundlePath;
-  Isolate? _workerIsolate;
-  SendPort? _workerPort;
-  ReceivePort? _controlPort;
+  WorkerHost? _worker;
 
   LynProject(this.config);
 
@@ -573,61 +571,12 @@ class LynProject {
     File(bundlePath).writeAsStringSync(sb.toString(), flush: true);
 
     // Generate `lyn_worker.dart` entrypoint for Isolate.spawnUri hot reload
-    final workerCode = '''
-// ignore_for_file: unused_import
-import 'dart:convert';
+    const workerCode = '''
 import 'dart:isolate';
-import 'dart:typed_data';
 import 'package:lyn_dart/lyn_dart.dart';
 import 'lyn_bundle.dart';
 
-Future<void> main(List<String> args, SendPort replyTo) async {
-  final cfgMap = jsonDecode(args[0]) as Map<String, dynamic>;
-  if (cfgMap['distDir'] is String && (cfgMap['distDir'] as String).isNotEmpty) {
-    BrowserRuntime.setDistDir(cfgMap['distDir'] as String);
-  }
-  final cfg = LynConfig.load(
-    cfgMap['root'] as String,
-    dev: cfgMap['dev'] as bool?,
-    admin: cfgMap['admin'] as bool?,
-    studio: cfgMap['studio'] as bool?,
-  );
-  if (cfgMap['service'] is String) Mesh.setSelfName(cfgMap['service'] as String);
-  final app = buildLynApp(cfg);
-  final inbox = ReceivePort();
-  replyTo.send(inbox.sendPort);
-
-  await for (final msg in inbox) {
-    if (msg is! Map) continue;
-    final SendPort out = msg['reply'] as SendPort;
-    final String op = msg['op'] as String;
-    try {
-      if (op == 'http') {
-        final rawBody = msg['body'] is Uint8List
-            ? msg['body'] as Uint8List
-            : Uint8List.fromList((msg['body'] as List).cast<int>());
-        final req = LynRequest(
-          method: msg['method'] as String,
-          rawUri: msg['rawUri'] as String,
-          headers: Map<String, String>.from(msg['headers'] as Map),
-          rawBody: rawBody,
-          remoteAddr: msg['remoteAddr'] as String? ?? '127.0.0.1',
-          isSecure: msg['isSecure'] as bool? ?? false,
-        );
-        final res = await app.handle(req);
-        out.send({
-          'ok': true,
-          'status': res.status,
-          'headers': res.headers,
-          'setCookies': res.setCookies,
-          'bodyBytes': res.bodyBytes,
-        });
-      }
-    } catch (e, st) {
-      out.send({'ok': false, 'error': e.toString(), 'stack': st.toString()});
-    }
-  }
-}
+Future<void> main(List<String> args, SendPort replyTo) => runLynWorker(args, replyTo, buildLynApp);
 ''';
     File('${genDir.path}/lyn_worker.dart').writeAsStringSync(workerCode, flush: true);
     _ensureCachePackageConfig();
@@ -725,33 +674,44 @@ Future<void> main(List<String> args, SendPort replyTo) async {
         );
       }
     }
+    if (lastBundlePath == null) {
+      throw WorkerStartException('There are no .lynd files in ${config.uiDir}.', StackTrace.empty);
+    }
     final workerUri = Uri.file(
       '${File(lastBundlePath!).parent.path}/lyn_worker.dart',
     );
     final pkgCfgUri = Uri.file('${config.cacheDir}/.dart_tool/package_config.json');
-    final readyPort = ReceivePort();
-    final cfgArg = jsonEncode({
+    final next = await _compiled(() => WorkerHost.start(workerUri, packageConfig: pkgCfgUri, options: {
       'root': config.root,
       'dev': config.dev,
       'admin': config.admin,
       'studio': config.studio,
       if (serviceName != null) 'service': serviceName,
       if (BrowserRuntime.resolveDistDir() != null) 'distDir': BrowserRuntime.resolveDistDir(),
-    });
+    }));
+    final old = _worker;
+    _worker = next;
+    if (old != null) unawaited(old.retire(grace: const Duration(seconds: 10)));
+  }
 
-    final iso = await Isolate.spawnUri(
-      workerUri,
-      [cfgArg],
-      readyPort.sendPort,
-      packageConfig: pkgCfgUri,
-    );
-    final sendPort = await readyPort.first as SendPort;
-    readyPort.close();
+  /// Turns the Dart compiler's errors, which name generated files, into errors at the lines of the app's own.
+  static Future<T> _compiled<T>(Future<T> Function() start) async {
+    try {
+      return await start();
+    } on IsolateSpawnException catch (e) {
+      final text = e.message.replaceFirst('Unable to spawn isolate: ', '');
+      final found = [
+        for (final m in RegExp(r'^(?:file://)?(.+?):(\d+):(\d+): Error: (.*)$', multiLine: true).allMatches(text))
+          _atSource(m.group(4)!, m.group(1)!, int.parse(m.group(2)!), int.parse(m.group(3)!)),
+      ];
+      throw DartErrors(found.isEmpty ? [CompileError(text, '<project>')] : found);
+    }
+  }
 
-    final oldIso = _workerIsolate;
-    _workerIsolate = iso;
-    _workerPort = sendPort;
-    oldIso?.kill(priority: Isolate.immediate);
+  static CompileError _atSource(String message, String file, int line, int column) {
+    final entry = LynSourceMap.forFile(file);
+    final source = entry?.sourceLine(line) ?? 0;
+    return source > 0 ? CompileError(message, entry!.sourceFile, source, 1) : CompileError(message, file, line, column);
   }
 
   /// Checks mtimes of `.lynd` files and hot-swaps the worker Isolate if any changed!
@@ -777,39 +737,13 @@ Future<void> main(List<String> args, SendPort replyTo) async {
 
   /// Forwards a [LynRequest] to the live compiled `.lynd` worker Isolate and returns its [LynResponse].
   Future<LynResponse> handleInWorker(LynRequest req) async {
-    if (_workerPort == null) await startWorker();
-    final reply = ReceivePort();
-    _workerPort!.send({
-      'op': 'http',
-      'reply': reply.sendPort,
-      'method': req.method,
-      'rawUri': req.rawUri,
-      'headers': req.headers,
-      'body': req.rawBody,
-      'remoteAddr': req.remoteAddr,
-      'isSecure': req.isSecure,
-    });
-    final res = await reply.first as Map;
-    reply.close();
-    if (res['ok'] != true) {
-      return LynResponse.text('Worker error: ${res['error']}', status: 500);
-    }
-    return LynResponse(
-      status: res['status'] as int,
-      headers: Map<String, String>.from(res['headers'] as Map),
-      setCookies: (res['setCookies'] as List).cast<String>(),
-      bodyBytes: res['bodyBytes'] is Uint8List
-          ? res['bodyBytes'] as Uint8List
-          : Uint8List.fromList((res['bodyBytes'] as List).cast<int>()),
-    );
+    if (_worker == null || _worker!.isGone) await startWorker();
+    return _worker!.handle(req);
   }
 
   void dispose() {
-    _workerIsolate?.kill(priority: Isolate.immediate);
-    _workerIsolate = null;
-    _workerPort = null;
-    _controlPort?.close();
-    _controlPort = null;
+    _worker?.retire();
+    _worker = null;
   }
 
   String _relPath(String abs) {
