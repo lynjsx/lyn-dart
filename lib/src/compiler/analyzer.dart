@@ -205,6 +205,9 @@ class CompDef {
   bool isInteractive = false;
   bool usesServer = false;
 
+  /// Whether some visitors don't get to see it.
+  bool get isGuarded => auth != null || permissions.any((p) => p.enforce);
+
   CompDef({
     required this.name,
     required this.params,

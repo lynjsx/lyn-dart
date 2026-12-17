@@ -53,6 +53,23 @@ class JsxElement extends JsxNode {
 
   bool get isFragment => tag.isEmpty;
 
+  static const _asksComponent = 'component';
+
+  /// What the server asks before it renders the element: its `permission="..."`, and whether a component with a guard of its
+  /// own ([guarded]) lets the visitor in. Without that, what stands inside isn't rendered either.
+  Iterable<JsxAttr> conditions(Set<String> guarded) => [
+        for (final a in attrs) if (a.name == 'permission') a,
+        if (isComponent && guarded.contains(tag)) _gate,
+      ];
+  JsxAttr get _gate => _gates[this] ??= JsxAttr(name: _asksComponent, value: tag, line: line, col: col);
+  static final Expando<JsxAttr> _gates = Expando();
+
+  /// The condition as Dart.
+  static String conditionCode(JsxAttr a) {
+    if (a.name == _asksComponent) return "mayRender('${a.value}')";
+    return a.isExpr ? 'isAllowed(${a.value})' : "isAllowed(r'''${a.value}''')";
+  }
+
   bool get isComponent =>
       tag.isNotEmpty &&
       tag.codeUnitAt(0) >= 65 &&

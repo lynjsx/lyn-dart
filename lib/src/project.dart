@@ -118,6 +118,7 @@ class LynProject {
 
     // Pass 1: discover all project-wide top-level function names so cross-file RPC calls compile cleanly
     final projectServerFns = <String>{};
+    final guardedComponents = <String>{};
     final allRawSources = <String, String>{};
     for (final absPath in paths) {
       final f = File(absPath);
@@ -130,6 +131,7 @@ class LynProject {
             projectServerFns.add(fn.name);
           }
         }
+        guardedComponents.addAll(pre.components.where((c) => c.isGuarded).map((c) => c.name));
       } catch (_) {}
     }
 
@@ -143,6 +145,7 @@ class LynProject {
           file: absPath,
           className: cls,
           extraServerFns: projectServerFns,
+          guardedComponents: guardedComponents,
         );
         compiledFiles[absPath] = cf;
         hashes.add(cf.hash);
@@ -544,7 +547,7 @@ class LynProject {
       for (final comp in cf.analysis.components) {
         final js = cf.jsComponents[comp.name] ?? '';
         sb.writeln(
-          '  app.registerComponent(${LynJson.dartQuote(comp.name)}, (props, req) => m_${cf.className}.${comp.name}(props), js: ${LynJson.dartQuote(js)}, auth: ${_authCode(comp.auth)});',
+          '  app.registerComponent(${LynJson.dartQuote(comp.name)}, (props, req) => m_${cf.className}.${comp.name}(props), js: ${LynJson.dartQuote(js)}, auth: ${_authCode(comp.auth)}, permissions: ${_permissionsCode(comp.permissions)});',
         );
       }
     }

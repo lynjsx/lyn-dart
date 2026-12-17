@@ -113,7 +113,7 @@ class ComponentCompiler {
         if (_fileVar.firstMatch(d) case final m?) m[1]!,
     ];
     try {
-      _flow = Flow(comp, _analysis.jsxNodes, _analysis.file, _serverFns, fileVars);
+      _flow = Flow(comp, _analysis.jsxNodes, _analysis.file, _serverFns, fileVars, guarded: _dart.guarded);
     } on CompileError {
       if (comp.isInteractive) rethrow;
       return CompiledComponent(const [], _dart.replaceStaticJsx(comp.body));
@@ -452,9 +452,8 @@ class ComponentCompiler {
       }
       if (n is! JsxElement) return;
       var inside = at;
-      final permission = n.attr('permission');
-      if (permission != null) {
-        inside = at.copy(reach: _flow.bdd.and(at.reach, _flow.truth(_flow.permission(permission), at.scope)));
+      for (final c in n.conditions(_flow.guarded)) {
+        inside = at.copy(reach: _flow.bdd.and(inside.reach, _flow.truth(_flow.condition(c), at.scope)));
       }
       if (!n.isComponent && !n.isFragment) {
         int element() {
@@ -713,10 +712,11 @@ class ComponentCompiler {
         void walk(JsxNode n) {
           if (n is JsxExpr) out.write(_askExpr(_flow.code(n), scope, forced));
           if (n is! JsxElement) return;
+          for (final c in n.conditions(_flow.guarded)) {
+            out.write(_askExpr(_flow.condition(c), scope, forced));
+          }
           for (final a in n.attrs) {
-            if (a.name == 'permission') {
-              out.write(_askExpr(_flow.permission(a), scope, forced));
-            } else if (a.isExpr) {
+            if (a.isExpr && a.name != 'permission') {
               final c = _flow.code(a);
               out.write(a.isEvent ? _askInFunction([c], scope.inHandler(0)) : _askExpr(c, scope, forced));
             }

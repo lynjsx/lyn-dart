@@ -37,9 +37,13 @@ class DartEmitter {
   final Set<String> _serverFns;
   final Map<String, CompiledComponent> _components = {};
 
-  /// [serverFns]: the functions of other files, which handlers can call too.
-  DartEmitter(this._analysis, this._className, {Set<String> serverFns = const {}})
-      : _serverFns = {..._analysis.functions.map((f) => f.name), ...serverFns};
+  /// The components of the project with @Auth or @Permission.
+  final Set<String> guarded;
+
+  /// [serverFns]: the functions of other files, which handlers can call too. [guarded]: the guarded components there.
+  DartEmitter(this._analysis, this._className, {Set<String> serverFns = const {}, Set<String> guarded = const {}})
+      : _serverFns = {..._analysis.functions.map((f) => f.name), ...serverFns},
+        guarded = {...guarded, ..._analysis.components.where((c) => c.isGuarded).map((c) => c.name)};
 
   int _genLine(StringBuffer sb) {
     final s = sb.toString();
@@ -268,9 +272,13 @@ class DartEmitter {
     return '${LynJson.dartQuote(a.name)}: ${LynJson.dartQuote(decodeEntities(a.value ?? ''))}';
   }
 
-  /// [call], which renders [el], only for who has its permission="...".
+  /// [call], which renders [el], only for who has its permission="...", and may see it if it is a component with a guard.
+  /// Such a component renders what it shows to others without what stands inside it.
   String ifAllowed(JsxElement el, String call) {
     final permission = el.attr('permission');
+    if (el.isComponent && guarded.contains(el.tag)) {
+      call = "(mayRender('${el.tag}') ? $call : renderComponent('${el.tag}'))";
+    }
     if (permission == null || permission.value == null) return call;
     final key = permission.isExpr ? attrCode(permission) : LynJson.quote(permission.value!);
     return '(isAllowed($key) ? $call : LynNode.empty)';

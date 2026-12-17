@@ -45,6 +45,7 @@ class FileCompiler {
     String file = '<eval>',
     String? className,
     Set<String> extraServerFns = const {},
+    Set<String> guardedComponents = const {},
   }) {
     final hash = sha1Hex(source);
     final cls = (className != null && className.trim().isNotEmpty)
@@ -52,7 +53,7 @@ class FileCompiler {
         : 'LynCompiled_${sha1Hex('$file\u0000$hash').substring(0, 12)}';
 
     final analysis = Analyzer(source, file).analyze();
-    final emitted = DartEmitter(analysis, cls, serverFns: extraServerFns).emit();
+    final emitted = DartEmitter(analysis, cls, serverFns: extraServerFns, guarded: guardedComponents).emit();
     final meta = emitted.components.map((name, c) => MapEntry(name, c.meta));
 
     final metaBlock = _emitMetaMethods(meta);

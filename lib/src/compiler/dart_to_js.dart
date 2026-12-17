@@ -1543,7 +1543,7 @@ class DartToJs {
 
     final permission = el.attr('permission');
     if (permission == null) return build(a);
-    final e = flow.permission(permission);
+    final e = flow.condition(permission);
     return '(${cond(e, a)} ? ${_in(a, _truth(e, a), build)} : null)';
   }
 

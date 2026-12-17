@@ -20,6 +20,8 @@ class IslandRecord {
   final Map<String, dynamic> props;
   final Map<String, dynamic> live;
   final Map<String, dynamic> calls;
+  final Iterable<String> modules;
+  final Iterable<String> dartHelpers;
 
   /// What the browser starts the island with, as JSON that is safe inside markup (H-27).
   String stateScript() {
@@ -39,6 +41,8 @@ class IslandRecord {
     required this.props,
     this.live = const {},
     this.calls = const {},
+    this.modules = const [],
+    this.dartHelpers = const [],
   });
 }
 
@@ -46,11 +50,11 @@ class ComponentContext {
   static final Object _zoneKey = Object();
 
   final ComponentRenderer? componentLookup;
+
+  /// Whether the visitor passes the guards of a component.
+  final bool Function(String name)? mayRender;
   final Map<String, String> componentJsMap;
   final List<IslandRecord> islands = [];
-  final SplayTreeSet<String> modules = SplayTreeSet<String>();
-  final SplayTreeSet<String> dartHelpers = SplayTreeSet<String>();
-  final LinkedHashSet<String> usedComponents = LinkedHashSet<String>();
   int _islandSeq = 0;
 
   /// The title of a page that sets none.
@@ -59,6 +63,7 @@ class ComponentContext {
   ComponentContext({
     this.defaultTitle = 'Lyn Dart App',
     this.componentLookup,
+    this.mayRender,
     this.componentJsMap = const {},
   });
 
@@ -118,10 +123,9 @@ class ComponentContext {
       props: props,
       live: live,
       calls: calls,
+      modules: modules,
+      dartHelpers: dartHelpers,
     ));
-    usedComponents.add(component);
-    this.modules.addAll(modules);
-    this.dartHelpers.addAll(dartHelpers);
   }
 
   /// Whether the page gets something: [yes] when the server decided a condition as true, [no] when as false. A condition
@@ -176,9 +180,25 @@ class ComponentContext {
     }
   }
 
-  String renderComponentJs() {
+  /// The runtime and the code for [html]: only for what is in it, so that markup which was rendered and then left out leaves
+  /// nothing behind.
+  String scriptsFor(String html, {String assetBase = '/_lyn/assets', bool dev = false, bool spa = false, String? nonce}) {
+    final shown = islands.where((i) => html.contains('data-pe-state="${Html.escape(i.id)}"')).toList();
+    return BrowserRuntime.runtimeTags(
+      modules: SplayTreeSet.of(shown.expand((i) => i.modules)),
+      usedDart: SplayTreeSet.of(shown.expand((i) => i.dartHelpers)),
+      compJs: _componentJs({for (final i in shown) i.component}),
+      assetBase: assetBase,
+      dev: dev,
+      spa: spa,
+      hasIslands: shown.isNotEmpty,
+      nonce: nonce,
+    );
+  }
+
+  String _componentJs(Set<String> names) {
     final sb = StringBuffer();
-    for (final comp in usedComponents) {
+    for (final comp in names) {
       final js = componentJsMap[comp];
       if (js != null && js.isNotEmpty) {
         sb.write(js);
@@ -206,7 +226,6 @@ class ComponentContext {
     final title = page.titleValue.isNotEmpty ? page.titleValue : defaultTitle;
     final spa = navigation == 'spa';
     final ver = version.isNotEmpty ? version : BrowserRuntime.version();
-    final hasIslands = islands.isNotEmpty;
 
     final head = StringBuffer();
     head.writeln('  <meta charset="utf-8">');
@@ -238,16 +257,7 @@ class ComponentContext {
       head.writeln('  $raw');
     }
 
-    final scripts = BrowserRuntime.runtimeTags(
-      modules: modules,
-      usedDart: dartHelpers,
-      compJs: renderComponentJs(),
-      assetBase: assetBase,
-      dev: dev,
-      spa: spa,
-      hasIslands: hasIslands,
-      nonce: nonce,
-    );
+    final scripts = scriptsFor(bodyHtml, assetBase: assetBase, dev: dev, spa: spa, nonce: nonce);
 
     final wrappedBody = layouts.isEmpty && spa
         ? '<lyn-slot data-pe-slot="">$bodyHtml</lyn-slot>'

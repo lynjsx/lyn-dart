@@ -246,6 +246,9 @@ class Flow {
   final List<JsxNode> jsx;
   final String file;
   final Set<String> serverFns;
+
+  /// The components with @Auth or @Permission.
+  final Set<String> guarded;
   final Bdd bdd = Bdd();
   late final Src src = Src(comp.body, comp.bodyLine);
   late final List<Stmt> body;
@@ -269,7 +272,7 @@ class Flow {
   int _moments = 0;
   bool hasEvents = false;
 
-  Flow(this.comp, this.jsx, this.file, this.serverFns, Iterable<String> fileVars) {
+  Flow(this.comp, this.jsx, this.file, this.serverFns, Iterable<String> fileVars, {this.guarded = const {}}) {
     body = _parsed(src.line, () => DartParser.statements(src));
     _findMutated();
     final env = <String, Bind>{};
@@ -326,35 +329,13 @@ class Flow {
         return DartParser.expression(src);
       });
 
-  /// The condition of `permission="..."`: the same as isAllowed(...).
-  Expr permission(JsxAttr attr) => _permissions[attr] ??= () {
-        final line = attr.line;
-        if (attr.isExpr) return _parse('isAllowed(${attr.value})', line);
-        return _parse("isAllowed(r'''${attr.value}''')", line);
-      }();
-  final Map<JsxAttr, Expr> _permissions = Map.identity();
+  /// One of [JsxElement.conditions].
+  Expr condition(JsxAttr attr) => _conditions[attr] ??= _parse(JsxElement.conditionCode(attr), attr.line);
+  final Map<JsxAttr, Expr> _conditions = Map.identity();
 
   Val _val(VK kind, String name, int line) => Val(++_ids, kind, name, ++_seq, line);
 
   // --- what code reads -----------------------------------------------------------------------------------------------
-
-  /// The codes of an element: (attribute or null, its code)
-  Iterable<(JsxAttr?, Expr)> codesOf(JsxNode node) sync* {
-    if (node is JsxExpr) {
-      yield (null, code(node));
-    } else if (node is JsxElement) {
-      for (final a in node.attrs) {
-        if (a.name == 'permission') {
-          yield (a, permission(a));
-        } else if (a.isExpr) {
-          yield (a, code(a));
-        }
-      }
-      for (final c in node.children) {
-        yield* codesOf(c);
-      }
-    }
-  }
 
   Reads reads(Node e, Env env, [Set<String> bound = const {}]) {
     final out = Reads();

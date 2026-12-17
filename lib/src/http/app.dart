@@ -48,7 +48,7 @@ class LynApp {
   final Map<String, PageHandler> _components = {};
   final Map<String, LayoutRenderer> _layouts = {};
   final Map<String, String> _componentJs = {};
-  final Map<String, AuthAnn> _componentAuth = {};
+  final Map<String, (AuthAnn?, List<PermissionAnn>)> _componentGuards = {};
 
   bool _securityHeadersEnabled = true;
   bool _hasCustomSecurityHeaders = false;
@@ -143,9 +143,9 @@ class LynApp {
     return this;
   }
 
-  void registerComponent(String name, PageHandler handler, {String js = '', AuthAnn? auth}) {
+  void registerComponent(String name, PageHandler handler, {String js = '', AuthAnn? auth, List<PermissionAnn> permissions = const []}) {
     _components[name] = handler;
-    if (auth != null) _componentAuth[name] = auth;
+    if (auth != null || permissions.isNotEmpty) _componentGuards[name] = (auth, permissions);
     if (js.isNotEmpty) _componentJs[name] = js;
   }
 
@@ -165,7 +165,8 @@ class LynApp {
     List<LynMiddleware> middlewares = const [],
     List<AuthAnn> layoutAuth = const [],
   }) {
-    registerComponent(componentName, handler, js: js, auth: auth);
+    // Its guards as a component are its own, without those of the layouts
+    if (!_components.containsKey(componentName)) registerComponent(componentName, handler, js: js, auth: auth, permissions: permissions);
     router.addPage(
       pattern,
       componentName,
@@ -433,9 +434,13 @@ class LynApp {
             final ctx = ComponentContext(
               defaultTitle: config.title,
               componentJsMap: _componentJs,
+              mayRender: (name) {
+                final (auth, permissions) = _componentGuards[name] ?? (null, const <PermissionAnn>[]);
+                return (auth == null || _authorized(auth)) && permissions.every((p) => !p.enforce || Permissions.allowed(p.key));
+              },
               componentLookup: (name, props) {
                 final fn = _components[name];
-                final auth = _componentAuth[name];
+                final auth = _componentGuards[name]?.$1;
                 if (fn == null || (auth != null && !_authorized(auth))) return LynNode.empty;
                 final out = fn(props, r);
                 return out is LynNode ? out : LynNode.empty;

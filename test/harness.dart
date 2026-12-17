@@ -2,6 +2,7 @@
 library;
 
 import 'dart:async';
+import 'dart:io';
 
 class _TestEntry {
   final String name;
@@ -116,7 +117,9 @@ class TestFailure implements Exception {
 Future<(int passed, int failed)> runRegisteredTests() async {
   var passed = 0;
   var failed = 0;
-  final entries = List<_TestEntry>.from(_queue);
+  // TEST_NAME='Admin' dart run test/run_all.dart runs those with this in their name
+  final only = Platform.environment['TEST_NAME'] ?? '';
+  final entries = _queue.where((t) => t.name.contains(only)).toList();
   _queue.clear();
 
   for (final t in entries) {

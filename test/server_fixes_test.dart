@@ -1151,6 +1151,62 @@ final migration = Migration(name: '1_tags', up: () => Schema.create('tags', (t) 
       expect((await t.get('/api/me')).json(), {'name': null, 'boss': false});
     });
   });
+
+  group('Components that refuse', () {
+    test('what stands inside them is not rendered, and nothing of it is in the page', () async {
+      const files = {
+        'bootstrap.dart': '''
+import 'package:lyn_dart/lyn_dart.dart';
+void bootstrap(LynApp app) => Auth.defineGate('boss', (user, args) => user['role'] == 'boss');
+''',
+        'ui/components/all.lynd': '''
+@Permission('secret.see', fallback: '<p>No access</p>') LynNode Vault({LynNode children = LynNode.empty}) { return (<section>{children}</section>); }
+@Auth() LynNode Members({LynNode children = LynNode.empty}) { return (<section>{children}</section>); }
+@Auth('boss') LynNode Bosses({LynNode children = LynNode.empty, String note = ''}) { return (<section>{children}</section>); }
+LynNode Box({LynNode children = LynNode.empty}) { return (<div>{children}</div>); }
+List<String> asked = [];
+String secret(String from) { asked.add(from); return 'STATE-' + from; }
+LynNode Inner({String mark = ''}) { Page.head('<meta name="m" content="HEAD">'); var v = state(secret(mark)); return (<button onClick={() { v = 'CODE'; }}>{v}</button>); }
+''',
+        'ui/pages/index.lynd': '''
+LynNode Index() { return (<main><Vault><Box><Inner mark="A" /></Box></Vault><Members><Inner mark="B" /></Members><Bosses note={secret('N')}><Inner mark="C" /></Bosses>
+  <Box permission="secret.see"><Inner mark="D" /></Box></main>); }
+''',
+        'ui/pages/own.lynd': '''
+LynNode Own() { var n = state(0); final rows = [{'id': 1, 'name': secret('R')}]; final name = secret('S');
+  return (<main><b onClick={() { n++; }}>{n}</b><Vault><button onClick={() { n = name.length; }}>{n > 0 ? rows[0]['name'] : ''}</button></Vault></main>); }
+''',
+        'ui/api/a.lynd': '''
+@Route('/api/in') Dict signIn(String role) { Auth.login({'id': role, 'role': role, 'permissions': role == 'boss' ? ['secret.*'] : []}); return {}; }
+@Route('/api/asked') List<String> askedFor() { final out = [...asked]; asked.clear(); return out; }
+''',
+      };
+      await _withApp(files, (app) async {
+        Future<List<dynamic>> asked() async => jsonDecode((await app.get('/api/asked')).body) as List;
+        final guest = (await app.get('/')).body;
+        expectContains(guest, 'No access');
+        for (final part in ['STATE', 'CODE', 'HEAD', 'data-pe-state', '__lyn.register']) {
+          expectNotContains(guest, part);
+        }
+        expect(await asked(), [], 'it is not even rendered');
+
+        final own = (await app.get('/own')).body;
+        expectNotContains(own, 'STATE');
+        await app.get('/api/in?role=member');
+        final member = (await app.get('/')).body;
+        expectContains(member, 'STATE-B');
+        for (final mark in ['A', 'C', 'D', 'N']) {
+          expectNotContains(member, 'STATE-$mark');
+        }
+        await app.get('/api/in?role=boss');
+        final boss = (await app.get('/')).body;
+        for (final mark in ['A', 'B', 'C', 'D']) {
+          expectContains(boss, 'STATE-$mark');
+        }
+        expectContains((await app.get('/own')).body, '"STATE-R"');
+      });
+    });
+  });
 }
 
 /// `lynd serve` in a process of its own.

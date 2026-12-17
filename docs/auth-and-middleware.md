@@ -143,6 +143,7 @@ LynNode Settings() {
 To send visitors to a sign-in page instead of a bare 401, redirect in the page as `Account` does.
 
 - Guards check calls from outside. A page that calls `refund(1)` while it renders isn't checked.
+- What stands inside a component that refuses isn't rendered, and nothing of it is in the page: `<Vault><Salaries /></Vault>` is safe.
 - Every function that a handler calls can be called by anyone. A button that isn't shown protects nothing.
 - The guards of a **layout** hold for every page inside it, and for the 404 page if it is the outermost one. Keep the sign-in page out of such a
   layout's folder.
