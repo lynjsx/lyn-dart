@@ -5,26 +5,18 @@ production.
 
 ## The page
 
-In 0.8.1 the page has two problems:
-
-- Started from your app's folder, `lynd serve` can't find the page's file and shows only the heading "Lyn Dart Studio". Start it from the
-  `lyn-dart` folder instead:
-
-  ```bash
-  cd lyn-dart
-  lynd serve --dir ../hello
-  ```
-
-- Several screens expect other data than this version sends:
-
-| Screen | State |
+| Screen | Shows |
 | --- | --- |
-| Profiler | Works. The status is always shown as 200 |
-| Queue, Diagnostics, Impersonation | Open, with parts missing |
-| Overview | Counts are `undefined`; the folder and the environment are right |
-| Routes, Database, Middleware, UI Kit | Don't open, or are empty |
+| Overview | Counts of components, pages, endpoints, functions and tables, and the app's environment variables with secrets masked |
+| Routes | Pages, endpoints and server functions with their guards. A playground calls a server function with the session of your browser, guards included. [Microservices](microservices.md) have a list of their own |
+| Auth & Middleware | Accounts of the `users` table to [act as](#acting-as-a-user), and which route has which guard |
+| Database | Tables and their rows, an SQL runner, and [migrations](database.md#migrations) to run and roll back |
+| Database, Queue & Jobs | Waiting, delayed and failed jobs, with progress and errors. Work the ready ones, retry or forget the failed ones |
+| UI Kit | [Components](ui-components.md) to add to the app, a page made from a table, and components as JSON, to bring to another app |
+| Profiler | The last 200 requests: status, time, user, parameters, headers, SQL statements, and the exception behind an error |
+| Diagnostics | Compiles the app as `lynd check` does |
 
-The data behind it is complete. Until the page is fixed, ask for it directly.
+Adding a component or a page writes files into your app. The profiler and the counts start afresh when a change of the code restarts the app.
 
 ## The API
 
@@ -35,15 +27,17 @@ curl $S/routes
 
 | `GET` | Gives |
 | --- | --- |
-| `overview` | Versions, counts, and the app's environment variables with secrets masked |
+| `overview` | Versions, counts, and the environment variables |
 | `routes` | Pages, endpoints and server functions, with parameters and guards |
-| `middlewares` | Global middleware, and the guards of each endpoint and function |
+| `middlewares` | Guards that come with Lyn, and those of each page, endpoint and function |
 | `services` | [Microservices](microservices.md) and their addresses |
-| `db/tables` | Table names |
+| `db/tables` | Tables with their columns and the number of rows |
 | `db/rows?table=notes&limit=50&offset=0` | Columns, rows and the total |
-| `queue` | Jobs, with progress, results and errors |
+| `queue` | Numbers, waiting jobs, failed jobs, and progress |
 | `migrations` | Migrations, and which are applied |
-| `profiler` | The last 200 requests, with their SQL and times |
+| `profiler` | The recorded requests |
+| `impersonation` | Who is signed in, and the accounts |
+| `diagnostics` | Problems in the `.lynd` files |
 | `ui/catalog` | The [UI components](ui-components.md) |
 
 Calls that change something are `POST`, with JSON and the header `X-Lyn-Studio: 1`:
@@ -57,14 +51,19 @@ curl -H 'X-Lyn-Studio: 1' -H 'Content-Type: application/json' \
 | `POST` | Body |
 | --- | --- |
 | `db/query` | `{"sql": "…"}`. For a statement that writes, add `"allowWrite": true` |
-| `queue/work`, `queue/retry`, `queue/forget` | `{"id": "job_…"}` for the last two |
+| `queue/work` | |
+| `queue/retry`, `queue/forget` | `{"id": "job_…"}`, or `{"all": true}` |
 | `profiler/clear` | |
-| `impersonation/start`, `impersonation/stop` | `{"user": {"id": 7, "name": "Ada"}}`: the session acts as this user |
+| `impersonation/start`, `impersonation/stop` | `{"id": 7}`, or `{"user": {"id": 7, "name": "Ada"}}` for a user who isn't in the table |
 | `migrations/run`, `migrations/rollback` | Like `lynd migrate` and `migrate:rollback` |
-| `ui/add` | `{"name": "Pagination"}` |
+| `ui/add` | `{"name": "Pagination"}`. `"force": true` replaces an existing file, also in the next ones |
+| `ui/crud` | `{"model": "users", "fields": "name, email", "auth": true}`: a page for a table |
+| `ui/export`, `ui/install` | `{"file": "ui/components/Card.lynd"}`, `{"bundle": {…}}` |
 
-Impersonation is for a browser session: send its cookie along. `Auth.isImpersonating` tells whether one is on, and
-`Auth.stopImpersonating()` ends it.
+## Acting as a user
+
+Under Auth & Middleware, choose an account to see the app as that user, in the same browser. The list comes from the `users` table. Over the
+API, send the cookie of the session along. `Auth.isImpersonating` tells whether a session does this, and `Auth.stopImpersonating()` ends it.
 
 ## Who can open it
 

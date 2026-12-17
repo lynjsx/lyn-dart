@@ -96,6 +96,9 @@ class Env {
     caseSensitive: false,
   );
 
+  /// Whether a value by this name is one to keep out of sight.
+  static bool isSecretName(String name) => _secretKeyRe.hasMatch(name);
+
   /// Redacted environment view for Lyn Studio Overview.
   static Map<String, String> maskedMap() {
     final out = <String, String>{};

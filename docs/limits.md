@@ -67,8 +67,7 @@ Sessions are one process's: [Sessions](auth-and-middleware.md#sessions).
 
 ## Tools
 
-- The admin console's pages don't work (**bug**), and most screens of Studio don't (**bug**). Their APIs do:
-  [Admin Console](admin.md#the-api), [Studio](studio.md#the-api).
+- The admin console's pages don't work (**bug**). Its API does: [Admin Console](admin.md#the-api).
 - `AppTester.actingAs` and `BrowserSession` don't work (**bug**): [Testing](testing.md).
 - The VS Code extension has no language server client: [Editors](editors.md#vs-code).
 

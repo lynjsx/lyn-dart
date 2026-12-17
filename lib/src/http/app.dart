@@ -110,6 +110,7 @@ class LynApp {
       globalMiddlewareNames: () => _middlewares.map((m) => m.runtimeType.toString()).toList(),
       diagnosticsProvider: diagnosticsProvider,
       impersonationUsersProvider: impersonationUsersProvider,
+      componentCounts: () => (_components.length, _componentJs.length),
     );
     return this;
   }
@@ -238,11 +239,12 @@ class LynApp {
 
   /// Main HTTP request handler (used both by live `HttpServer` and offline `AppTester`).
   Future<LynResponse> handle(LynRequest request) async {
-    final sw = Stopwatch()..start();
-    final capturedQueries = (_studio != null && !request.path.startsWith(LynStudio.prefix))
-        ? profiler.startCapture()
-        : null;
+    const quiet = ['/_lyn/studio', '/_lyn/hmr', '/_lyn/assets/', '/_lyn/live', '/_lyn/health'];
+    if (_studio == null || quiet.any(request.path.startsWith)) return _handle(request);
+    return profiler.record(request, () => _handle(request));
+  }
 
+  Future<LynResponse> _handle(LynRequest request) async {
     try {
       // H-01: `/_lyn/hmr` and `/_lyn/studio` run BEFORE global middleware (so CORS never covers them!)
       if (_hmr != null && request.path == '/_lyn/hmr') {
@@ -283,23 +285,14 @@ class LynApp {
 
       return res;
     } catch (e, st) {
+      Profiler.noteError(e);
       return DevErrorPage.render(e, st, dev: config.dev);
-    } finally {
-      sw.stop();
-      if (capturedQueries != null) {
-        profiler.finishCapture(
-          method: request.method,
-          path: request.path,
-          status: 200,
-          durationMs: sw.elapsedMicroseconds / 1000.0,
-          queries: capturedQueries,
-        );
-      }
     }
   }
 
   Future<LynResponse> _dispatchCore(LynRequest request) async {
     final path = request.path;
+    if (_studio != null) Profiler.noteUser(Auth.user(), impersonating: Auth.isImpersonating);
 
     // 0. Versionless health endpoint (H-04: never exposes Dart runtime version)
     if (path == '/_lyn/health') {
@@ -368,6 +361,7 @@ class LynApp {
     // 7. JSON / Multipart Endpoints
     final (epMatch, allowedMethods) = router.matchEndpoint(path, request.method);
     if (epMatch != null) {
+      Profiler.noteRoute('endpoint', epMatch.route.pattern, epMatch.route.name, epMatch.params);
       return router.dispatchEndpoint(epMatch, request);
     }
     if (allowedMethods.isNotEmpty) {
@@ -402,6 +396,7 @@ class LynApp {
     LynRequest request, {
     int defaultStatus = 200,
   }) async {
+    Profiler.noteRoute('page', route.pattern, route.componentName, params);
     final req = request.withRouteParams(params);
     return MiddlewarePipeline(route.middlewares).run(req, (r) async {
       for (final auth in [...route.layoutAuth, if (route.auth != null) route.auth!]) {

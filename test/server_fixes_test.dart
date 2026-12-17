@@ -901,6 +901,98 @@ LynNode Index() { var r = state(null); return (<button onClick={() { r = charge(
       }
     });
   });
+
+  group('Studio', () {
+    const app = {
+      'bootstrap.dart': '''
+import 'package:lyn_dart/lyn_dart.dart';
+void bootstrap(LynApp app) {
+  Db.connect('sqlite:\${app.config.root}/s.sqlite');
+  Schema.create('users', (t) { t.id(); t.string('name'); t.string('role'); });
+  if (Db.table('users').count() == 0) Db.table('users').insert({'name': 'Ada', 'role': 'boss'});
+  LynQueue.register('bad', (j) => throw StateError('broken'));
+  LynQueue.register('good', (j) => {'rows': 3});
+  if (LynQueue.stats()['total'] == 0) { LynQueue.dispatch('bad', {}, maxAttempts: 1); LynQueue.dispatch('good', {}); }
+}
+''',
+      'migrations/1_tags.dart': '''
+import 'package:lyn_dart/lyn_dart.dart';
+final migration = Migration(name: '1_tags', up: () => Schema.create('tags', (t) { t.id(); }), down: () => Schema.dropIfExists('tags'));
+''',
+      'ui/pages/index.lynd': "LynNode Home() { int n = 0; return (<button onClick={() { n = add(n); }}>{n}</button>); }",
+      'ui/pages/team/[id].lynd': "@Auth('boss') LynNode Team(String id) { return (<p>{id}</p>); }",
+      'ui/api/app.lynd': '''
+@Route('/api/crash') Dict crash() => throw StateError('kaput');
+@Route('/api/me') Dict me() => {'name': Auth.user()?['name']};
+@RateLimit(max: 5, perSeconds: 60) int add(int a, {int b = 1}) => a + b;
+''',
+    };
+    const post = {'x-lyn-studio': '1', 'content-type': 'application/json'};
+
+    test('its API answers in the shapes that its page reads', () async {
+      await _withApp(app, dev: true, (app) async {
+        Future<dynamic> api(String path, [Map<String, dynamic>? body]) async {
+          final res = body == null
+              ? await app.get('/_lyn/studio/api/$path')
+              : await app.send('POST', '/_lyn/studio/api/$path', headers: post, body: jsonEncode(body));
+          return jsonDecode(res.body);
+        }
+
+        final page = (await app.get('/_lyn/studio')).body;
+        expect(page.contains('function switchTab') && !page.contains('__LYN_STUDIO__'), true);
+
+        final overview = await api('overview');
+        expect([overview['pagesCount'], overview['endpointsCount'], overview['serverFunctionsCount']], [2, 2, 1]);
+        expect([overview['componentsCount'], overview['interactiveComponentsCount'], overview['dbDriver']], [2, 1, 'sqlite']);
+
+        final routes = await api('routes');
+        expect(routes['pages'].firstWhere((p) => p['component'] == 'Team'),
+            {'path': '/team/[id]', 'component': 'Team', 'attributes': ["@Auth('boss')"]});
+        expect(routes['serverFunctions'].single['attributes'], ['@RateLimit(5 in 60s)']);
+        expect(routes['serverFunctions'].single['params'].first['name'], 'a');
+
+        final users = (await api('db/tables'))['tables'].firstWhere((t) => t['name'] == 'users');
+        expect([users['rows'], for (final c in users['columns']) c['name']], [1, 'id', 'name', 'role']);
+        expect((await api('db/rows?table=users'))['items'].single['name'], 'Ada');
+
+        expect((await api('migrations'))['migrations'].single['status'], 'pending');
+        await api('migrations/run', {});
+        expect((await api('migrations'))['migrations'].single['status'], 'ran');
+
+        expect((await api('queue/work', {}))['processed'], 2);
+        final queue = await api('queue');
+        expect([queue['failed'].single['name'], queue['stats']['failed']], ['bad', 1]);
+        expect((await api('queue/retry', {'id': queue['failed'].single['id']}))['retried'], 1);
+
+        await api('impersonation/start', {'id': 1});
+        expect(jsonDecode((await app.get('/api/me')).body), {'name': 'Ada'});
+        await api('impersonation/stop', {});
+        expect(jsonDecode((await app.get('/api/me')).body), {'name': null});
+
+        expect((await api('diagnostics'))['ok'], true);
+        File('${app.dir.path}/ui/bad.lynd').writeAsStringSync('LynNode Bad() => (<p>');
+        final problems = (await api('diagnostics'))['problems'];
+        expect(problems.first['file'], 'ui/bad.lynd');
+
+        expect((await api('ui/crud', {'model': 'users'}))['path'], 'ui/pages/users.lynd');
+        expect((await api('ui/crud', {'model': 'users'}))['ok'], false, 'an existing file is kept');
+      });
+    });
+
+    test('the profiler keeps the status, the handler, the user and the error, and no secrets', () async {
+      await _withApp(app, dev: true, (app) async {
+        await app.get('/api/crash?token=abc123');
+        await app.get('/team/7');
+        await app.get('/nope');
+        final raw = (await app.get('/_lyn/studio/api/profiler')).body;
+        expect(raw.contains('abc123'), false);
+        final entries = jsonDecode(raw)['entries'] as List;
+        expect([for (final e in entries) e['status']], [404, 401, 500]);
+        expect(entries.last['error'], 'Bad state: kaput');
+        expect(entries.last['route']['handler'], 'crash');
+      });
+    });
+  });
 }
 
 /// `lynd serve` in a process of its own.

@@ -10,6 +10,7 @@ import '../compiler/analyzer.dart';
 import '../config/env.dart';
 import '../core/errors.dart';
 import '../core/json_util.dart';
+import '../dev/profiler.dart';
 import '../http/middleware.dart';
 import '../http/request.dart';
 import '../http/response.dart';
@@ -240,6 +241,7 @@ class ServerRegistry {
     dynamic rawArgs,
     LynRequest request,
   ) async {
+    Profiler.noteRoute('rpc', '/_lyn/rpc', fnName);
     final entry = _functions[fnName];
     if (entry == null) {
       return {'ok': false, 'status': 404, 'error': 'Unknown server function "$fnName"'};
@@ -362,6 +364,7 @@ class ServerRegistry {
     } on HttpException catch (e) {
       return {'ok': false, 'status': e.status, 'error': e.message};
     } catch (e) {
+      Profiler.noteError(e);
       return {
         'ok': false,
         'status': 500,
