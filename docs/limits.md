@@ -25,8 +25,6 @@ What version 0.8.1 doesn't do, or does differently than you may expect. Known er
 ## Navigation and reloading
 
 - With `"navigation": "spa"`, an interactive page reached through a link has no state (**bug**): [Navigation](pages.md#navigation).
-- The open page doesn't update when a file changes (**bug**), and a reload of the app signs everyone out:
-  [Hot Reloading](hot-reloading.md).
 - `lynd serve <folder>` ignores the folder: [Command Line](cli.md#serving).
 
 ## Streams
@@ -39,7 +37,7 @@ Follow [the list in Security](security.md#check-these-first) until these are fix
 
 - More of a row than the markup reads may reach the page: [Components](components.md#static-and-interactive).
 
-Sessions are in memory only.
+Sessions are one process's: [Sessions](auth-and-middleware.md#sessions).
 
 ## Requests
 

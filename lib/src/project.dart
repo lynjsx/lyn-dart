@@ -14,9 +14,15 @@ import 'config/env.dart';
 import 'core/crypto.dart';
 import 'core/errors.dart';
 import 'core/json_util.dart';
+import 'dev/error_page.dart';
+import 'dev/hmr.dart';
+import 'dev/profiler.dart';
+import 'dev/studio.dart';
 import 'http/request.dart';
 import 'http/response.dart';
+import 'http/router.dart';
 import 'runtime/browser_runtime.dart';
+import 'runtime/server_registry.dart';
 import 'runtime/source_map.dart';
 import 'worker.dart';
 
@@ -55,9 +61,8 @@ class CheckReport {
 class LynProject {
   static int _buildSeq = 0;
 
-  final LynConfig config;
+  LynConfig config;
   final Map<String, CompiledFile> compiledFiles = {};
-  final Map<String, int> _fileMtimes = {};
   final List<DiscoveredPage> pages = [];
   final Map<String, (String, CompDef)> components = {}; // compName -> (className, CompDef)
   final Map<String, (String, CompDef)> layouts = {}; // layoutKey -> (className, CompDef)
@@ -94,8 +99,8 @@ class LynProject {
   /// Compiles all `.lynd` files into `.lyn-cache/gen/` and discovers pages, layouts, endpoints,
   /// RPCs, `@Admin` handlers, and RBAC Permission Objects.
   CheckReport compileAll({bool writeToCache = true}) {
+    if (_running.isEmpty) _running = _sources();
     compiledFiles.clear();
-    _fileMtimes.clear();
     pages.clear();
     components.clear();
     layouts.clear();
@@ -116,7 +121,6 @@ class LynProject {
     final allRawSources = <String, String>{};
     for (final absPath in paths) {
       final f = File(absPath);
-      _fileMtimes[absPath] = f.lastModifiedSync().microsecondsSinceEpoch;
       final src = f.readAsStringSync();
       allRawSources[absPath] = src;
       try {
@@ -445,7 +449,10 @@ class LynProject {
   /// Writes compiled `.dart` modules + `lyn_bundle.dart` + `lyn_worker.dart` + `package_config.json`.
   String _writeGeneratedBundle(int buildId) {
     final genDir = Directory('${config.cacheDir}/gen/b$buildId');
-    if (!genDir.existsSync()) genDir.createSync(recursive: true);
+    if (genDir.existsSync()) genDir.deleteSync(recursive: true); // (of an earlier run)
+    genDir.createSync(recursive: true);
+    final outdated = Directory('${config.cacheDir}/gen/b${buildId - 3}');
+    if (buildId > 3 && outdated.existsSync()) outdated.deleteSync(recursive: true);
 
     final modFiles = <String>[];
     for (final cf in compiledFiles.values) {
@@ -714,25 +721,74 @@ Future<void> main(List<String> args, SendPort replyTo) => runLynWorker(args, rep
     return source > 0 ? CompileError(message, entry!.sourceFile, source, 1) : CompileError(message, file, line, column);
   }
 
-  /// Checks mtimes of `.lynd` files and hot-swaps the worker Isolate if any changed!
+  /// The files whose change makes another app: .lynd files, Dart code of the app, and its configuration.
+  Map<String, int> _sources() {
+    final files = [
+      ...discoverLyndFiles().map(File.new),
+      if (config.bootstrap != null) File(config.bootstrap!),
+      for (final name in const ['lyn.json', '.env']) File('${config.root}${Platform.pathSeparator}$name'),
+      for (final dir in ['${config.root}${Platform.pathSeparator}lib', config.migrationsDir])
+        if (Directory(dir).existsSync())
+          ...Directory(dir).listSync(recursive: true, followLinks: false).whereType<File>().where((f) => f.path.endsWith('.dart')),
+    ];
+    return {
+      for (final f in files)
+        if (f.existsSync()) f.absolute.path: f.lastModifiedSync().microsecondsSinceEpoch,
+    };
+  }
+
+  /// What the running app is made of, or of what it couldn't be made.
+  Map<String, int> _running = const {};
+
+  /// Why the last change isn't running. Pages show it instead of the old app, until it is fixed.
+  Object? failure;
+
+  /// Compiles and starts the app again when one of its files changed. Completes with whether one did; see [failure].
   Future<bool> reloadIfChanged() async {
-    final paths = discoverLyndFiles();
-    var changed = paths.length != _fileMtimes.length;
-    if (!changed) {
-      for (final p in paths) {
-        final mt = File(p).lastModifiedSync().microsecondsSinceEpoch;
-        if (_fileMtimes[p] != mt) {
-          changed = true;
-          break;
-        }
+    final now = _sources();
+    if (_running.isEmpty) _running = now;
+    final changed = [
+      for (final path in {...now.keys, ..._running.keys})
+        if (now[path] != _running[path]) _relPath(path),
+    ];
+    if (changed.isEmpty) return false;
+    _running = now;
+    try {
+      if (changed.contains('lyn.json')) {
+        config = LynConfig.load(config.root, dev: config.dev, admin: config.admin ? true : null, studio: config.studio);
       }
-    }
-    if (!changed) return false;
-    final rep = compileAll();
-    if (rep.ok) {
+      final report = compileAll();
+      if (!report.ok) {
+        throw DartErrors([
+          for (final d in report.diagnostics)
+            CompileError('${d['message']}', '${d['file']}', d['line'] as int, d['column'] as int),
+        ]);
+      }
       await startWorker();
+      failure = null;
+    } catch (e) {
+      failure = e;
     }
+    _hmr?.setCode(_codeVersion, changed);
     return true;
+  }
+
+  String get _codeVersion =>
+      sha1Hex('${failure ?? ''}|${_running.entries.map((e) => '${e.key}:${e.value}').join('|')}').substring(0, 12);
+
+  HmrManager? _hmr;
+
+  /// Answers a request as `lynd serve` does: hot reloading's own URL and the error of the last change here, all else in the app.
+  Future<LynResponse> handle(LynRequest req) async {
+    if (config.dev && req.path == '/_lyn/hmr') {
+      final tools = LynStudio(config: config, router: LynRouter(), rpcRegistry: ServerRegistry(), profiler: Profiler());
+      final hmr = _hmr ??= HmrManager(uiDir: config.uiDir, publicDir: config.publicDir, codeVersion: _codeVersion);
+      return tools.refuseRequest(req) ?? hmr.handleRequest(req);
+    }
+    if (failure != null && req.method == 'GET' && (req.header('accept') ?? '').contains('text/html') && !req.path.startsWith('/_lyn/')) {
+      return DevErrorPage.render(failure!, StackTrace.empty, dev: config.dev);
+    }
+    return handleInWorker(req);
   }
 
   /// Forwards a [LynRequest] to the live compiled `.lynd` worker Isolate and returns its [LynResponse].
@@ -742,6 +798,7 @@ Future<void> main(List<String> args, SendPort replyTo) => runLynWorker(args, rep
   }
 
   void dispose() {
+    _hmr?.dispose();
     _worker?.retire();
     _worker = null;
   }

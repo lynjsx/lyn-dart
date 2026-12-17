@@ -123,7 +123,7 @@ A changed stylesheet is thus seen after an hour at most, unless its URL changes 
 
 Sessions, the cache, live events, waiting jobs and rate limits are in the memory of the process.
 
-- A restart signs everyone out and drops waiting jobs.
+- A restart signs everyone out, unless sessions are [kept in files](auth-and-middleware.md#sessions), and drops waiting jobs.
 - Run one process. It uses one processor core. With several, visitors must always reach the same one, and live updates reach only the
   pages of the process where the change was made.
 

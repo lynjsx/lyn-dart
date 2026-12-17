@@ -227,9 +227,10 @@ final notice = Session.getFlash('notice');
 print([filter, notice]);
 ```
 
-The session is in the server's memory, so it ends with the process, and with every [hot reload](hot-reloading.md). It lasts two hours
-from the sign-in, or from the last time something was stored in it; set `Session.maxLifetimeSeconds` in the bootstrap file for another
-time. There is no store for several processes: send a visitor's requests to the same one, or use tokens. The cookie `lyn_session` is `HttpOnly` and `SameSite=Lax`, and `Secure` over HTTPS and in production. Signing
+The session is in the server's memory. To keep it when the app is restarted, call `Session.useDirectory('/srv/app/sessions')` in the bootstrap
+file: sessions are then written to files as well, as JSON. (`lynd serve` does so in development.) Sessions aren't shared between processes: send a
+visitor's requests to the same one, or use tokens. A session lasts two hours from the sign-in, or from the last time something was stored in it;
+set `Session.maxLifetimeSeconds` for another time. The cookie `lyn_session` is `HttpOnly` and `SameSite=Lax`, and `Secure` over HTTPS and in production. Signing
 in changes the session's id.
 
 ## Tokens

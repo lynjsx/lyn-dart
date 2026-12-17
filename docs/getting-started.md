@@ -146,7 +146,7 @@ void bootstrap(LynApp app) {
 Name it in `lyn.json` (`"bootstrap": "bootstrap.dart"`). `app.config.root` is the app's folder: use it for paths, so the app works
 from any working directory. `bootstrap` can't be `async`.
 
-Changing this file, or a file in `lib/`, needs a restart of `lynd serve` (see [Hot Reloading](hot-reloading.md)).
+Changing this file, or a file in `lib/`, starts the app again, like a change in a `.lynd` file (see [Hot Reloading](hot-reloading.md)).
 
 ## Environment variables
 

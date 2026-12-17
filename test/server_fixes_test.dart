@@ -451,6 +451,69 @@ void bootstrap(LynApp app) {
       }
     });
 
+    test('pages hear of a change once the app runs it, of an error with its place, and sessions live on', () async {
+      final dir = Directory.systemTemp.createTempSync('lyn_fixes_');
+      String page(String text, [String more = '']) => "import '../../../lib/a.dart';\nLynNode Index() {\n$more\n  return (<p>$text {word()}</p>);\n}";
+      _write(dir, {
+        'bootstrap.dart': "import 'package:lyn_dart/lyn_dart.dart';\nvoid bootstrap(LynApp app) {}",
+        'lib/a.dart': "String word() => 'one';",
+        'public/app.css': 'p{}',
+        'ui/api/a.lynd': "@Route('/api/in') Dict signIn() { Auth.login({'id': 7}); return {}; }\n@Route('/api/me') Dict me() => {'user': Auth.user()};",
+        'ui/pages/index.lynd': page('first'),
+      });
+      void edit(String path, String code) => File('${dir.path}/$path').writeAsStringSync(code);
+      final served = await _Served.start(dir, 8776);
+      const html = {'accept': 'text/html'};
+      try {
+        await served.until('running at');
+        final cookie = (await served.open('/api/in')).headers['set-cookie']!.single.split(';').first;
+        final events = StreamIterator((await served.open('/_lyn/hmr', {'accept': 'text/event-stream'})).transform(utf8.decoder));
+        Future<Map<String, dynamic>> next() async {
+          while (await events.moveNext().timeout(const Duration(seconds: 20))) {
+            final data = RegExp(r'^data: (.*)$', multiLine: true).firstMatch(events.current);
+            if (data != null) return jsonDecode(data.group(1)!) as Map<String, dynamic>;
+          }
+          throw const TestFailure('the stream ended');
+        }
+
+        final first = await next();
+        edit('ui/pages/index.lynd', page('second'));
+        final second = await next();
+        expectTrue(second['code'] != first['code']);
+        expect(second['changed'], ['ui/pages/index.lynd']);
+        expectContains((await served.get('/', html)).$2, 'second one');
+
+        edit('lib/a.dart', "String word() => 'two';");
+        await next();
+        expectContains((await served.get('/', html)).$2, 'second two');
+
+        for (final (code, message) in [
+          (page('x').replaceAll('</p>', '</b>'), 'index.lynd:4:'),
+          (page('x', "  int n = 'x';"), "index.lynd:3:1: A value of type 'String'"),
+        ]) {
+          edit('ui/pages/index.lynd', code);
+          await next();
+          final (status, body) = await served.get('/', html);
+          expect(status, 500);
+          expectContains(body.replaceAll('&#039;', "'"), message);
+          expect((await served.get('/api/me')).$1, 200, 'the app before the error goes on');
+          await served.until(message, seconds: 1);
+        }
+        edit('ui/pages/index.lynd', page('third'));
+        await next();
+        expectContains((await served.get('/', html)).$2, 'third two');
+
+        edit('public/app.css', 'p{color:red}');
+        final css = await next();
+        expectTrue(css['css'] != first['css']);
+        expect((await served.get('/api/me', {'cookie': cookie})).$2, '{"user":{"id":7}}');
+        await events.cancel();
+      } finally {
+        await served.stop();
+        dir.deleteSync(recursive: true);
+      }
+    });
+
     test('a server that listens by itself streams too', () async {
       final events = StreamController<String>();
       final app = LynApp()..registerEndpoint('/events', 'events', (r) => LynResponse.sse(events.stream));

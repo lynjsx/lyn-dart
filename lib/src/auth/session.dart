@@ -3,6 +3,8 @@
 library;
 
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 import '../config/env.dart';
 import '../core/crypto.dart';
 import '../http/request.dart';
@@ -27,6 +29,62 @@ class Session {
 
   static final Map<String, SessionData> _store = {};
   static int maxLifetimeSeconds = 7200; // 2 hours
+  static Directory? _directory;
+
+  /// Keeps sessions in files under [path] as well, so they outlive the process. They are still one process's: it reads a file
+  /// only for a session it doesn't know. Values that JSON can't hold are kept in memory only. Null turns it off.
+  static void useDirectory(String? path) {
+    _directory = path == null ? null : Directory(path);
+    final dir = _directory;
+    if (dir == null) return;
+    if (!dir.existsSync()) {
+      dir.createSync(recursive: true);
+      if (!Platform.isWindows) Process.runSync('chmod', ['700', dir.path]);
+    }
+    final cutoff = DateTime.now().subtract(Duration(seconds: maxLifetimeSeconds));
+    for (final f in dir.listSync().whereType<File>()) {
+      if (f.path.endsWith('.session') && f.lastModifiedSync().isBefore(cutoff)) f.deleteSync();
+    }
+  }
+
+  // (the name doesn't give the id away)
+  static File? _file(String id) => _directory == null ? null : File('${_directory!.path}/${sha256Hex(id)}.session');
+
+  static void _save(SessionData sess) {
+    final file = _file(sess.id);
+    if (file == null) return;
+    final data = <String, dynamic>{};
+    sess.data.forEach((key, value) {
+      try {
+        data[key] = jsonDecode(jsonEncode(value));
+      } on JsonUnsupportedObjectError {
+        // in memory only
+      }
+    });
+    final tmp = File('${file.path}.${randomHex(4)}')..writeAsStringSync(jsonEncode(data), flush: true);
+    tmp.renameSync(file.path);
+  }
+
+  static SessionData? _load(String id) {
+    final file = _file(id);
+    if (file == null || !file.existsSync()) return null;
+    if (DateTime.now().difference(file.lastModifiedSync()).inSeconds > maxLifetimeSeconds) {
+      file.deleteSync();
+      return null;
+    }
+    try {
+      return _store[id] = SessionData(id, jsonDecode(file.readAsStringSync()) as Map<String, dynamic>);
+    } on FormatException {
+      return null;
+    }
+  }
+
+  static void _remove(String id) {
+    _store.remove(id);
+    final file = _file(id);
+    if (file != null && file.existsSync()) file.deleteSync();
+  }
+
   static SessionData? _fallback;
 
   static SessionData get current =>
@@ -48,7 +106,7 @@ class Session {
     final rawId = request.cookie(cookieName);
     SessionData? existing;
     if (rawId != null && _validId(rawId)) {
-      existing = _store[rawId];
+      existing = _store[rawId] ?? _load(rawId);
       if (existing != null) {
         existing.lastAccess = DateTime.now().toUtc();
       }
@@ -67,7 +125,7 @@ class Session {
     final response = await runZoned(fn, zoneValues: {_zoneKey: sess});
 
     if (sess.destroyed) {
-      _store.remove(sess.id);
+      _remove(sess.id);
       return response.withCookie(LynCookie(
         name: cookieName,
         value: '',
@@ -81,6 +139,7 @@ class Session {
     if (sess.dirty || !isNew || sess.data.isNotEmpty) {
       _store[sess.id] = sess;
       if (isNew || sess.dirty) {
+        _save(sess);
         sess.dirty = false;
         return response.withCookie(LynCookie(
           name: cookieName,
@@ -175,8 +234,7 @@ class Session {
 
   /// Rotates session ID and CSRF token (called on login to prevent session fixation — H-11).
   static void regenerate() {
-    final oldId = current.id;
-    _store.remove(oldId);
+    _remove(current.id);
     current.id = randomHex(24);
     current.data[_csrfKey] = randomHex(32);
     current.dirty = true;
@@ -185,7 +243,7 @@ class Session {
 
   /// Destroys session server-side and marks cookie for expiration (called on logout — H-11).
   static void invalidate() {
-    _store.remove(current.id);
+    _remove(current.id);
     current.data.clear();
     current.destroyed = true;
     current.dirty = true;
@@ -193,6 +251,7 @@ class Session {
 
   static void reset() {
     _store.clear();
+    _directory = null;
     _fallback = null;
   }
 }

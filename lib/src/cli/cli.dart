@@ -343,14 +343,21 @@ LynNode HomePage() {
 
     // Background HMR watcher
     Timer? watcher;
+    var reloading = false;
     if (cfg.dev) {
       watcher = Timer.periodic(const Duration(milliseconds: 500), (_) async {
         try {
+          if (reloading) return;
+          reloading = true;
           if (await project.reloadIfChanged()) {
-            out.writeln('[HMR] Recompiled and hot-swapped worker isolate.');
+            project.failure == null
+                ? out.writeln('[HMR] The app was compiled again and now runs.')
+                : err.writeln('${project.failure}\n[HMR] The change has an error. The app before it goes on.');
           }
         } catch (e) {
-          err.writeln('[HMR] Compile error: $e');
+          err.writeln('[HMR] $e');
+        } finally {
+          reloading = false;
         }
       });
     }
@@ -358,7 +365,7 @@ LynNode HomePage() {
     Future<void> answer(HttpRequest httpReq) async {
       try {
         final lynReq = await LynRequest.fromHttpRequest(httpReq);
-        final lynRes = await project.handleInWorker(lynReq);
+        final lynRes = await project.handle(lynReq);
         await lynRes.writeTo(httpReq.response);
       } on HttpException catch (e) {
         await LynResponse.json({'ok': false, 'error': e.message}, status: e.status).writeTo(httpReq.response);

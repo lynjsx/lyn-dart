@@ -8,7 +8,7 @@ argument.
 | Command | Does |
 | --- | --- |
 | `lynd new <name> [--minimal\|--api\|--saas]` | Makes an app. See [below](#new-apps) |
-| `lynd serve [--dir DIR] [--port 8080] [--host 127.0.0.1] [--admin] [--service NAME]` | Runs the app and compiles it again when a `.lynd` file changes |
+| `lynd serve [--dir DIR] [--port 8080] [--host 127.0.0.1] [--admin] [--service NAME]` | Runs the app and [compiles it again](hot-reloading.md) when a file changes |
 | `lynd check [dir]` | Finds mistakes in markup |
 | `lynd build [dir]` | Writes the app as Dart code, for [a binary](building-and-deploying.md) and [tests](testing.md). `lynd compile` is the same |
 | `lynd list [dir]` | Shows pages, endpoints, server functions and permissions |

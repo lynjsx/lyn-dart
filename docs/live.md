@@ -115,7 +115,7 @@ Use it on a page that has a `live()` value.
 ## Limits
 
 - Events are kept in the memory of the process, the last 2000. With several processes a page only hears of changes made in the one it
-  asks. After a restart or hot reload, reload the page.
+  asks.
 - `Live.useRedis(...)` and `Live.useMercure(...)` also send each event to Redis or a Mercure hub, for programs of your own. Pages don't
   listen to them.
 

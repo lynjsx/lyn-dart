@@ -1,46 +1,48 @@
 # Hot Reloading
 
-`lynd serve` watches the `.lynd` files under `ui/`. When one changes, it compiles the app again and puts the new version in place,
-usually within a second or two. Then reload the page in the browser.
+`lynd serve` watches your app. Save a file, and after a second or two the app runs again with the change and the open pages show it: they keep
+their state, the values of `context()` and the scroll position.
+
+| Change | What happens |
+| --- | --- |
+| `.lynd` files, `bootstrap.dart`, Dart files in `lib/` and `migrations/`, `lyn.json`, `.env` | The app is compiled and started again, and open pages are updated in place |
+| Stylesheets in `public/` | Only the stylesheets are loaded again |
+| Other files in `public/` | Served at once. Reload the page |
 
 ```text
 $ lynd serve
 Lyn Dart dev server running at http://127.0.0.1:8080
   Lyn Studio:    http://127.0.0.1:8080/_lyn/studio
-[HMR] Recompiled and hot-swapped worker isolate.
+[HMR] The app was compiled again and now runs.
 ```
 
-## What to expect in 0.8.1
+The app starts afresh each time: the bootstrap file runs again, and what was only in memory is gone, such as the memory cache, live events, rate
+limits and a `sqlite::memory:` database. Timers of the old app stop. **Sessions are kept** in `.lyn-cache/sessions`, so you stay signed in, also
+when you restart `lynd serve`; values that aren't JSON are lost.
 
-| Change | What happens |
-| --- | --- |
-| A `.lynd` file | The server uses it after a moment. **The open page doesn't update by itself**: reload it |
-| `bootstrap.dart`, or a file in `lib/` | Nothing. Restart `lynd serve` (or save a `.lynd` file, which loads them too) |
-| `lyn.json`, `.env` | Restart |
-| A file in `public/` | Served at once. Reload the page |
-
-Each reload starts the app afresh: the bootstrap file runs again, and what was in memory is gone. That includes **sessions (you are signed
-out)**, the memory cache, waiting jobs, live events, rate limits and a `sqlite::memory:` database. Timers of the old version stop.
-
-The browser script for updating in place, with state kept, is on the page, but it waits for a stream of changes that `lynd serve` doesn't
-send.
+An island keeps its state when the new page has the same component at the same place, and the value has the same kind (a list stays a list).
 
 ## Errors
 
-While a file has an error, the last version that worked stays up. Which message you get depends on the error:
+A change with an error doesn't replace the running app. The page shows the message over its content, and the terminal has it too, with the line
+in your file:
 
-| Error | What you see |
-| --- | --- |
-| A Dart error, such as a wrong type | `[HMR] Compile error: …` in the terminal, with the line of the generated file |
-| An error in markup | Only `[HMR] Recompiled and hot-swapped worker isolate.`, as if it had worked. If a change doesn't show up, run `lynd check` |
-| An exception while a page renders | A 500 page in the browser with the message and the stack trace |
+```text
+/app/ui/pages/index.lynd:4:1: A value of type 'String' can't be assigned to a variable of type 'int'.
+[HMR] The change has an error. The app before it goes on.
+```
 
-For the line in your file, open the generated file that the message names. It is in `.lyn-cache/gen/`, its first line names the `.lynd`
-file, and the code is nearly the same as yours.
+Save the fix, and the message goes away. Server functions and endpoints still answer from the app before the change.
 
-When the app has an error at the start, `lynd serve` prints it and doesn't open the port. For a Dart error it doesn't exit either: stop it
-with Ctrl+C.
+When the app has an error at the start, `lynd serve` prints it and ends with status 1.
 
-## In production
+An exception while a page renders is shown as a page with the stack trace.
 
-With `APP_ENV=production` nothing is watched, and `/_lyn/hmr` is a 404.
+## In the browser
+
+Pages listen to `/_lyn/hmr`, a stream of server-sent events, or ask it twice a second when a proxy in between doesn't pass streams on.
+`__lyn.hmrMode()` in the console says `push` or `poll`. After an update, `document` gets the event `lyn:hot`.
+
+The address answers this computer only. With `APP_ENV=production` nothing is watched, and it is a 404. An app that listens by itself
+([Building](building-and-deploying.md)) can call `app.hot()` in development, which updates stylesheets; its code changes only when you start it
+again.

@@ -7,6 +7,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 import 'dart:typed_data';
+import 'auth/session.dart';
 import 'config/env.dart';
 import 'http/app.dart';
 import 'http/request.dart';
@@ -26,6 +27,8 @@ Future<void> runLynWorker(List<String> args, SendPort replyTo, LynApp Function(L
     studio: options['studio'] as bool?,
   );
   if (options['service'] is String) Mesh.setSelfName(options['service'] as String);
+  // Signed in people stay so when the app is compiled again
+  if (config.dev) Session.useDirectory('${config.cacheDir}/sessions');
   final app = build(config);
   final inbox = ReceivePort();
   replyTo.send(inbox.sendPort);
