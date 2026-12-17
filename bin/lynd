@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+set -euo pipefail
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+DART_BIN="${DART_BIN:-$(command -v dart || echo /opt/homebrew/bin/dart)}"
+export LYN_DART_HOME="$ROOT_DIR"
+exec "$DART_BIN" run "$ROOT_DIR/bin/lynd.dart" "$@"

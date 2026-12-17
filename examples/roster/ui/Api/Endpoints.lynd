@@ -1,0 +1,150 @@
+/// ShiftGrid HTTP API Endpoints (/api/health, /api/holidays, /api/roster/forecast, /api/payroll/{jobId}/download).
+import 'dart:io';
+
+@Route('/api/health')
+LynResponse roster_api_health(LynRequest req) {
+  ensureRosterBoot();
+  return LynResponse.json({
+    'ok': true,
+    'app': 'ShiftGrid',
+    'employees': Db.table('employees').count(),
+    'shifts': Db.table('shifts').count(),
+  });
+}
+
+@Route('/api/holidays')
+LynResponse roster_api_holidays(LynRequest req) {
+  ensureRosterBoot();
+  final rawYear = int.tryParse(req.query['year'] ?? '') ?? 0;
+  final y = rawYear > 2000 && rawYear < 2100 ? rawYear : DateTime.now().year;
+  final country = (req.query['country'] ?? 'US').trim();
+  return LynResponse.json(rosterHolidaysFor(y, country.isEmpty ? 'US' : country));
+}
+
+@Route('/api/roster/forecast')
+LynResponse roster_api_forecast(LynRequest req) {
+  ensureRosterBoot();
+  final week = req.query['week'] ?? '';
+  final monday = rosterMondayOf(week);
+  final days = rosterWeekDays(monday);
+  final sunday = days.last['date'].toString();
+
+  final depts = Db.table('departments').orderBy('id', 'asc').get();
+  final emps = <int, Map<String, dynamic>>{};
+  for (final e in Db.table('employees').get()) {
+    emps[(e['id'] as num).toInt()] = e;
+  }
+  final shifts = Db.table('shifts')
+      .where('work_date', '>=', monday)
+      .where('work_date', '<=', sunday)
+      .get();
+
+  var totalTargetPerDay = 0;
+  var totalBudget = 0.0;
+  for (final d in depts) {
+    totalTargetPerDay += (d['min_daily_staff'] as num?)?.toInt() ?? 0;
+    totalBudget += (d['weekly_budget'] as num?)?.toDouble() ?? 0.0;
+  }
+
+  final byDay = <String, Map<String, dynamic>>{};
+  for (final d in days) {
+    final iso = d['date'].toString();
+    byDay[iso] = {
+      'date': iso,
+      'dow': d['dow'],
+      'assigned': 0,
+      'open': 0,
+      'target': totalTargetPerDay,
+    };
+  }
+
+  final empHours = <int, double>{};
+  var openCount = 0;
+  var draftCount = 0;
+  var publishedCount = 0;
+
+  for (final s in shifts) {
+    final wd = s['work_date'].toString();
+    if (s['status'] == 'draft') {
+      draftCount++;
+    } else if (s['status'] == 'published') {
+      publishedCount++;
+    }
+    if (s['employee_id'] == null) {
+      openCount++;
+      if (byDay.containsKey(wd)) {
+        byDay[wd]!['open'] = (byDay[wd]!['open'] as int) + 1;
+      }
+      continue;
+    }
+    if (byDay.containsKey(wd)) {
+      byDay[wd]!['assigned'] = (byDay[wd]!['assigned'] as int) + 1;
+    }
+    final eid = (s['employee_id'] as num).toInt();
+    empHours[eid] = (empHours[eid] ?? 0.0) +
+        rosterPaidHours(
+          s['start_time'].toString(),
+          s['end_time'].toString(),
+          (s['break_mins'] as num?)?.toInt() ?? 0,
+        );
+  }
+
+  var projectedCost = 0.0;
+  var overtimeHours = 0.0;
+  var overtimeEmployees = 0;
+  for (final entry in empHours.entries) {
+    final emp = emps[entry.key];
+    if (emp == null) continue;
+    final hrs = entry.value;
+    final cap = (emp['max_hours_week'] as num?)?.toDouble() ?? 40.0;
+    final rate = (emp['hourly_rate'] as num?)?.toDouble() ?? 28.0;
+    final reg = hrs < cap ? hrs : cap;
+    final ot = hrs > cap ? (hrs - cap) : 0.0;
+    if (ot > 0.0) {
+      overtimeEmployees++;
+      overtimeHours += ot;
+    }
+    projectedCost += (reg * rate) + (ot * rate * kOvertimeMultiplier);
+  }
+
+  var understaffedDays = 0;
+  for (final dayStats in byDay.values) {
+    if ((dayStats['assigned'] as int) < (dayStats['target'] as int)) {
+      understaffedDays++;
+    }
+  }
+
+  return LynResponse.json({
+    'week': monday,
+    'weekLabel': rosterWeekRangeLabel(monday),
+    'totalBudget': (totalBudget * 100).round() / 100.0,
+    'projectedCost': (projectedCost * 100).round() / 100.0,
+    'budgetPct': totalBudget > 0 ? ((projectedCost / totalBudget) * 100).round() : 0,
+    'overtimeHours': (overtimeHours * 10).round() / 10.0,
+    'overtimeEmployees': overtimeEmployees,
+    'openCount': openCount,
+    'draftCount': draftCount,
+    'publishedCount': publishedCount,
+    'understaffedDays': understaffedDays,
+    'daily': byDay.values.toList(),
+  });
+}
+
+@Route('/api/payroll/{jobId}/download')
+LynResponse roster_download_payroll(LynRequest req) {
+  ensureRosterBoot();
+  final jobId = req.routeParams['jobId'] ?? '';
+  final me = current_persona()?['id'];
+  final file = File('${rosterExportDir()}/payroll-$jobId.csv');
+  if (me == null || !LynQueue.isOwner(jobId, me) || !file.existsSync()) {
+    return LynResponse.text('Payroll export #$jobId not found.\n', status: 404);
+  }
+  return LynResponse(
+    status: 200,
+    body: file.readAsStringSync(),
+    headers: {
+      'Content-Type': 'text/csv; charset=utf-8',
+      'Content-Disposition': 'attachment; filename="shiftgrid-payroll-$jobId.csv"',
+    },
+  );
+}

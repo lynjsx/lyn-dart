@@ -1,0 +1,33 @@
+/// /products. Optional parameters come from the query string: /products?sort=price&q=tea
+LynNode ProductsIndex([String sort = 'name', String q = '']) {
+  Page.title(q.isEmpty ? 'Products' : 'Products matching $q');
+  final needle = q.toLowerCase();
+  final entries = catalog().entries
+      .where((e) => needle.isEmpty || e.value['name'].toString().toLowerCase().contains(needle))
+      .toList();
+  entries.sort((a, b) => sort == 'price'
+      ? (a.value['price'] as int).compareTo(b.value['price'] as int)
+      : a.value['name'].toString().compareTo(b.value['name'].toString()));
+
+  final byNameHref = q.isEmpty ? '/products' : '/products?q=${urlencode(q)}';
+  final byPriceHref = q.isEmpty ? '/products?sort=price' : '/products?sort=price&q=${urlencode(q)}';
+
+  return (
+    <section>
+      <h1>Products</h1>
+      <div class="tabs">
+        <a href={byNameHref}>By name</a>
+        <a href={byPriceHref}>By price</a>
+      </div>
+      <ul class="products">
+        {entries.map((e) => (
+          <li>
+            <a href={'/products/' + e.key}>{e.value['name']}</a>
+            <span>{money(e.value['price'] as int)}</span>
+          </li>
+        ))}
+      </ul>
+      {entries.isEmpty ? <p>No products match “{q}”.</p> : null}
+    </section>
+  );
+}

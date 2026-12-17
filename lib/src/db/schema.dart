@@ -1,0 +1,347 @@
+/// Multi-dialect Schema Builder (SQLite, MySQL, PostgreSQL, SQL Server) and Migrator.
+library;
+
+import 'db.dart';
+
+class ColumnDef {
+  final String name;
+  final String type;
+  final int? length;
+  bool isNullable = false;
+  bool isPrimary = false;
+  bool isAutoIncrement = false;
+  bool isUnique = false;
+  bool isIndexed = false;
+  bool hasDefault = false;
+  dynamic defaultVal;
+
+  ColumnDef(this.name, this.type, [this.length]);
+
+  ColumnDef nullable() {
+    isNullable = true;
+    return this;
+  }
+
+  ColumnDef unique() {
+    isUnique = true;
+    return this;
+  }
+
+  ColumnDef index() {
+    isIndexed = true;
+    return this;
+  }
+
+  ColumnDef defaultValue(dynamic value) {
+    hasDefault = true;
+    defaultVal = value;
+    return this;
+  }
+}
+
+class TableBlueprint {
+  final String name;
+  final List<ColumnDef> columns = [];
+  final List<List<String>> compositeIndexes = [];
+
+  TableBlueprint(this.name);
+
+  ColumnDef _add(String col, String type, [int? length]) {
+    final c = ColumnDef(col, type, length);
+    columns.add(c);
+    return c;
+  }
+
+  ColumnDef id([String name = 'id']) {
+    final c = _add(name, 'id');
+    c.isPrimary = true;
+    c.isAutoIncrement = true;
+    return c;
+  }
+
+  ColumnDef string(String name, [int length = 255]) => _add(name, 'string', length);
+  ColumnDef text(String name) => _add(name, 'text');
+  ColumnDef integer(String name) => _add(name, 'integer');
+  ColumnDef bigInteger(String name) => _add(name, 'bigInteger');
+  ColumnDef float(String name) => _add(name, 'float');
+  ColumnDef boolean(String name) => _add(name, 'boolean');
+  ColumnDef json(String name) => _add(name, 'json');
+  ColumnDef timestamp(String name) => _add(name, 'timestamp');
+
+  void timestamps() {
+    timestamp('created_at').nullable();
+    timestamp('updated_at').nullable();
+  }
+
+  void softDeletes() {
+    timestamp('deleted_at').nullable();
+  }
+
+  void indexColumns(List<String> cols) => compositeIndexes.add(cols);
+
+  /// Generates CREATE TABLE + index statements tailored to [conn.dialect] (finding #11).
+  List<String> toCreateSql(DbConnection conn) {
+    final qTable = conn.quoteIdentifier(name);
+    final defs = <String>[];
+    final postIndexes = <String>[];
+
+    for (final col in columns) {
+      final qCol = conn.quoteIdentifier(col.name);
+      if (col.type == 'id') {
+        switch (conn.dialect) {
+          case 'mysql':
+            defs.add('$qCol BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY');
+          case 'pgsql':
+            defs.add('$qCol BIGSERIAL PRIMARY KEY');
+          case 'sqlsrv':
+            defs.add('$qCol BIGINT IDENTITY(1,1) PRIMARY KEY');
+          default:
+            defs.add('$qCol INTEGER PRIMARY KEY AUTOINCREMENT');
+        }
+        continue;
+      }
+
+      final sqlType = _sqlType(col, conn.dialect);
+      final parts = <String>[qCol, sqlType];
+      if (!col.isNullable) parts.add('NOT NULL');
+      if (col.hasDefault) parts.add('DEFAULT ${_formatDefault(col.defaultVal)}');
+      if (col.isUnique) parts.add('UNIQUE');
+      defs.add(parts.join(' '));
+
+      if (col.isIndexed) {
+        final idxName = 'idx_${name}_${col.name}';
+        if (conn.dialect == 'mysql') {
+          defs.add('INDEX ${conn.quoteIdentifier(idxName)} ($qCol)');
+        } else if (conn.dialect == 'sqlsrv') {
+          postIndexes.add(
+            'IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = \'$idxName\') CREATE INDEX ${conn.quoteIdentifier(idxName)} ON $qTable ($qCol)',
+          );
+        } else {
+          postIndexes.add(
+            'CREATE INDEX IF NOT EXISTS ${conn.quoteIdentifier(idxName)} ON $qTable ($qCol)',
+          );
+        }
+      }
+    }
+
+    for (final cols in compositeIndexes) {
+      final idxName = 'idx_${name}_${cols.join('_')}';
+      final colSql = cols.map(conn.quoteIdentifier).join(', ');
+      if (conn.dialect == 'mysql') {
+        defs.add('INDEX ${conn.quoteIdentifier(idxName)} ($colSql)');
+      } else {
+        postIndexes.add(
+          'CREATE INDEX IF NOT EXISTS ${conn.quoteIdentifier(idxName)} ON $qTable ($colSql)',
+        );
+      }
+    }
+
+    final createStmt = conn.dialect == 'sqlsrv'
+        ? 'IF OBJECT_ID(\'$name\', \'U\') IS NULL CREATE TABLE $qTable (${defs.join(', ')})'
+        : 'CREATE TABLE IF NOT EXISTS $qTable (${defs.join(', ')})';
+    return [createStmt, ...postIndexes];
+  }
+
+  static String _sqlType(ColumnDef col, String dialect) {
+    switch (col.type) {
+      case 'string':
+        return 'VARCHAR(${col.length ?? 255})';
+      case 'text':
+        return 'TEXT';
+      case 'integer':
+        return 'INTEGER';
+      case 'bigInteger':
+        return 'BIGINT';
+      case 'float':
+        return dialect == 'pgsql' ? 'DOUBLE PRECISION' : 'REAL';
+      case 'boolean':
+        return dialect == 'pgsql' ? 'BOOLEAN' : 'INTEGER';
+      case 'json':
+        return dialect == 'pgsql' ? 'JSONB' : 'TEXT';
+      case 'timestamp':
+        return dialect == 'sqlite' ? 'TEXT' : 'TIMESTAMP';
+      default:
+        return 'TEXT';
+    }
+  }
+
+  static String _formatDefault(dynamic v) {
+    if (v == null) return 'NULL';
+    if (v is bool) return v ? '1' : '0';
+    if (v is num) return v.toString();
+    return "'${v.toString().replaceAll("'", "''")}'";
+  }
+}
+
+class Schema {
+  static void create(
+    String tableName,
+    void Function(TableBlueprint t) build, {
+    String? connName,
+  }) {
+    final conn = Db.connection(connName);
+    final bp = TableBlueprint(tableName);
+    build(bp);
+    for (final sql in bp.toCreateSql(conn)) {
+      conn.execute(sql);
+    }
+  }
+
+  static void dropIfExists(String tableName, {String? connName}) {
+    final conn = Db.connection(connName);
+    conn.execute('DROP TABLE IF EXISTS ${conn.quoteIdentifier(tableName)}');
+  }
+
+  static bool hasTable(String tableName, {String? connName}) {
+    final conn = Db.connection(connName);
+    switch (conn.dialect) {
+      case 'sqlite':
+        final rows = conn.select(
+          "SELECT name FROM sqlite_master WHERE type='table' AND name = ?",
+          [tableName],
+        );
+        return rows.isNotEmpty;
+      case 'pgsql':
+        final rows = conn.select(
+          'SELECT tablename FROM pg_tables WHERE tablename = ?',
+          [tableName],
+        );
+        return rows.isNotEmpty;
+      case 'mysql':
+        final rows = conn.select(
+          'SELECT table_name FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = ?',
+          [tableName],
+        );
+        return rows.isNotEmpty;
+      default:
+        final rows = conn.select(
+          'SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_NAME = ?',
+          [tableName],
+        );
+        return rows.isNotEmpty;
+    }
+  }
+
+  static List<String> tables({String? connName}) {
+    final conn = Db.connection(connName);
+    if (conn.dialect == 'sqlite') {
+      final rows = conn.select(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+      );
+      return rows.map((r) => r['name'].toString()).toList();
+    }
+    final rows = conn.select(
+      'SELECT table_name AS name FROM information_schema.tables ORDER BY table_name',
+    );
+    return rows.map((r) => r['name'].toString()).toList();
+  }
+
+  static List<Map<String, dynamic>> columns(String tableName, {String? connName}) {
+    final conn = Db.connection(connName);
+    if (conn.dialect == 'sqlite') {
+      return conn.select('PRAGMA table_info(${conn.quoteIdentifier(tableName)})');
+    }
+    return conn.select(
+      'SELECT column_name AS name, data_type AS type FROM information_schema.columns WHERE table_name = ?',
+      [tableName],
+    );
+  }
+}
+
+class Migration {
+  final String name;
+  final void Function() up;
+  final void Function() down;
+
+  const Migration({
+    required this.name,
+    required this.up,
+    required this.down,
+  });
+}
+
+class Migrator {
+  static const String tableName = '_lyn_migrations';
+  final List<Migration> migrations;
+  final String? connName;
+
+  Migrator(this.migrations, {this.connName});
+
+  void ensureTable() {
+    Schema.create(tableName, (t) {
+      t.id();
+      t.string('name', 255).unique();
+      t.integer('batch');
+      t.timestamp('applied_at');
+    }, connName: connName);
+  }
+
+  List<String> applied() {
+    ensureTable();
+    return Db.table(tableName, connName)
+        .orderBy('id')
+        .get()
+        .map((r) => r['name'].toString())
+        .toList();
+  }
+
+  List<String> run() {
+    ensureTable();
+    final done = applied().toSet();
+    final maxBatch = Db.table(tableName, connName).max('batch').toInt();
+    final batch = maxBatch + 1;
+    final ran = <String>[];
+
+    for (final m in migrations) {
+      if (done.contains(m.name)) continue;
+      Db.transaction(() {
+        m.up();
+        Db.table(tableName, connName).insert({
+          'name': m.name,
+          'batch': batch,
+          'applied_at': DateTime.now().toUtc().toIso8601String(),
+        });
+      }, connName: connName);
+      ran.add(m.name);
+    }
+    return ran;
+  }
+
+  List<String> rollback() {
+    ensureTable();
+    final lastBatch = Db.table(tableName, connName).max('batch').toInt();
+    if (lastBatch <= 0) return const [];
+    final rows = Db.table(tableName, connName)
+        .where('batch', lastBatch)
+        .orderBy('id', 'DESC')
+        .get();
+    final byName = {for (final m in migrations) m.name: m};
+    final rolled = <String>[];
+    for (final r in rows) {
+      final name = r['name'].toString();
+      final m = byName[name];
+      Db.transaction(() {
+        m?.down();
+        Db.table(tableName, connName).where('name', name).delete();
+      }, connName: connName);
+      rolled.add(name);
+    }
+    return rolled;
+  }
+
+  List<Map<String, dynamic>> status() {
+    ensureTable();
+    final done = {
+      for (final r in Db.table(tableName, connName).get()) r['name'].toString(): r,
+    };
+    return migrations.map((m) {
+      final row = done[m.name];
+      return {
+        'name': m.name,
+        'applied': row != null,
+        'batch': row?['batch'],
+        'applied_at': row?['applied_at'],
+      };
+    }).toList();
+  }
+}

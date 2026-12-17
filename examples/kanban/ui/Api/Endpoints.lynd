@@ -1,0 +1,136 @@
+/// SprintFlow REST Endpoints: Health, Project Metrics, Multipart Attachment Upload/Download & Export Download.
+import 'dart:convert';
+
+@Admin(group: 'Dashboard', label: 'Workspace Health', view: 'stats', description: 'Live database record counts and queue depth', order: 1)
+@Route('/api/health')
+LynResponse kanbanHealth(LynRequest req) {
+  ensureKanbanBoot();
+  return LynResponse.json({
+    'ok': true,
+    'app': 'SprintFlow',
+    'projects': Db.table('projects').count(),
+    'tasks': Db.table('tasks').count(),
+    'users': Db.table('users').count(),
+    'queuePending': LynQueue.stats()['pending'] ?? 0,
+  });
+}
+
+@Admin(group: 'Dashboard', label: 'Project Metrics & WIP', view: 'stats', description: 'Story-point completion, overdue counts, and per-column WIP status', order: 2)
+@Route('/api/projects/metrics')
+LynResponse projectMetrics(LynRequest req) {
+  ensureKanbanBoot();
+  final code = (req.query['project'] ?? 'SFL').trim().toUpperCase();
+  final proj = Db.table('projects').where('code', code).first() ?? Db.table('projects').orderBy('id', 'asc').first();
+  if (proj == null) return LynResponse.json({'error': 'No project found'}, status: 404);
+  final pid = (proj['id'] as num).toInt();
+  final cols = Db.table('columns').where('project_id', pid).orderBy('position', 'asc').get();
+  final doneIds = <int>{};
+  var wipAlerts = 0;
+  final colStats = <Map<String, dynamic>>[];
+  for (final c in cols) {
+    final cid = (c['id'] as num).toInt();
+    if (((c['is_done'] as num?)?.toInt() ?? 0) != 0) doneIds.add(cid);
+    final cnt = Db.table('tasks').where('column_id', cid).count();
+    final wip = (c['wip_limit'] as num?)?.toInt() ?? 0;
+    if (wip > 0 && cnt > wip) wipAlerts++;
+    colStats.add({'id': cid, 'name': c['name'], 'color': c['color'], 'count': cnt, 'wipLimit': wip, 'exceeded': wip > 0 && cnt > wip});
+  }
+  final tasks = Db.table('tasks').where('project_id', pid).get();
+  final now = DateTime.now();
+  final today = '${now.year.toString().padLeft(4, '0')}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
+  var totalPts = 0;
+  var donePts = 0;
+  var openCount = 0;
+  var doneCount = 0;
+  var overdueCount = 0;
+  var unassignedCount = 0;
+  for (final t in tasks) {
+    final pts = (t['story_points'] as num?)?.toInt() ?? 0;
+    totalPts += pts;
+    if (doneIds.contains((t['column_id'] as num).toInt())) {
+      donePts += pts;
+      doneCount++;
+    } else {
+      openCount++;
+      if (t['assignee_id'] == null) unassignedCount++;
+      final due = t['due_date']?.toString() ?? '';
+      if (due.isNotEmpty && due.compareTo(today) < 0) overdueCount++;
+    }
+  }
+  return LynResponse.json({
+    'projectCode': proj['code'],
+    'projectName': proj['name'],
+    'totalTasks': tasks.length,
+    'openTasks': openCount,
+    'doneTasks': doneCount,
+    'totalPoints': totalPts,
+    'donePoints': donePts,
+    'completionPct': totalPts > 0 ? ((donePts / totalPts) * 100).round() : 0,
+    'overdueTasks': overdueCount,
+    'unassignedTasks': unassignedCount,
+    'wipAlerts': wipAlerts,
+    'columns': colStats,
+  });
+}
+
+@Route('/api/tasks/{taskId}/attachments', methods: ['POST'])
+Future<LynResponse> uploadTaskAttachment(LynRequest req) async {
+  ensureKanbanBoot();
+  final user = currentUser();
+  if (user == null) return LynResponse.json({'error': 'Sign in to upload attachments.'}, status: 401);
+  final taskId = int.tryParse(req.routeParams['taskId'] ?? '') ?? 0;
+  final task = Db.table('tasks').where('id', taskId).first();
+  if (task == null) return LynResponse.json({'error': 'Task not found.'}, status: 404);
+  final file = req.files['file'] ?? (req.files.isNotEmpty ? req.files.values.first : null);
+  if (file == null) return LynResponse.json({'error': 'No file uploaded.'}, status: 422);
+  file.validate(maxBytes: 5242880, allowedExtensions: const ['png', 'jpg', 'jpeg', 'gif', 'webp', 'pdf', 'txt', 'md', 'csv', 'json', 'zip']);
+  final storedPath = await file.store('tasks/$taskId');
+  final attId = Db.table('task_attachments').insertGetId({
+    'task_id': taskId, 'user_id': user['id'], 'file_name': file.name,
+    'storage_path': storedPath, 'mime_type': file.mimeType, 'size_bytes': file.size,
+    'created_at': DateTime.now().millisecondsSinceEpoch ~/ 1000,
+  });
+  logKanbanActivity((task['project_id'] as num).toInt(), taskId, user['name'].toString(), 'uploaded_file', 'Attached ${file.name} to ${task['code']}');
+  return LynResponse.json({
+    'id': attId, 'task_id': taskId, 'file_name': file.name,
+    'mime_type': file.mimeType, 'size_bytes': file.size,
+    'download_url': '/api/attachments/$attId/download',
+  }, status: 201);
+}
+
+@Route('/api/attachments/{id}/download')
+Future<LynResponse> downloadAttachment(LynRequest req) async {
+  ensureKanbanBoot();
+  final id = int.tryParse(req.routeParams['id'] ?? '') ?? 0;
+  final att = Db.table('task_attachments').where('id', id).first();
+  if (att == null) return LynResponse.json({'error': 'Attachment not found.'}, status: 404);
+  final bytes = await Storage.disk('local').get(att['storage_path'].toString());
+  if (bytes == null) return LynResponse.json({'error': 'Attachment file missing on disk.'}, status: 404);
+  final safeName = att['file_name'].toString().replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
+  return LynResponse.bytes(
+    bytes,
+    contentType: att['mime_type'].toString(),
+    headers: {'Content-Disposition': 'attachment; filename="$safeName"', 'Cache-Control': 'no-store'},
+  );
+}
+
+@Route('/api/exports/{jobId}/download')
+Future<LynResponse> downloadExport(LynRequest req) async {
+  ensureKanbanBoot();
+  final jobId = req.routeParams['jobId'] ?? '';
+  final prog = LynQueue.jobProgress(jobId);
+  final me = currentUser()?['id']?.toString();
+  if (me == null || !LynQueue.isOwner(jobId, me) || prog == null || prog['status'] != 'completed') {
+    return LynResponse.json({'error': 'Export job is not ready yet.'}, status: 404);
+  }
+  final res = prog['result'] is Map ? prog['result'] as Map : const {};
+  final path = res['storagePath']?.toString() ?? '';
+  final bytes = path.isNotEmpty ? await Storage.disk('local').get(path) : null;
+  if (bytes == null) return LynResponse.json({'error': 'Export file not found.'}, status: 404);
+  final code = (res['projectCode']?.toString() ?? 'project').toLowerCase();
+  return LynResponse.bytes(
+    bytes,
+    contentType: 'text/csv; charset=utf-8',
+    headers: {'Content-Disposition': 'attachment; filename="sprintflow_${code}_export.csv"', 'Cache-Control': 'no-store'},
+  );
+}

@@ -1,0 +1,30 @@
+/// @Route picks the URL instead of the file name. {sku} fills the required parameter sku.
+@Route('/products/{sku}')
+LynNode Product(String sku) {
+  if (sku == 'tea') {
+    Page.redirect('/products/green-tea');
+  }
+  final product = catalog()[sku];
+  if (product == null) {
+    Page.notFound();
+  }
+  Page.title(product['name'].toString());
+  var qty = state(1);
+  var cart = context('cart', <String, dynamic>{});
+
+  return (
+    <article>
+      <h1>{product['name']}</h1>
+      <p>{product['about']}</p>
+      <p>
+        <button onClick={() { qty = max(1, qty - 1); }}>-</button>
+        {qty}
+        <button onClick={() { qty = qty + 1; }}>+</button>
+        {' '}{money(product['price'] as int)} each
+        {' '}<button class="add" onClick={() { cart = withKey(cart, sku, toInt(get(cart, sku, 0)) + qty); }}>Add to cart</button>
+      </p>
+      <p class="in-cart">{toInt(get(cart, sku, 0)) > 0 ? (str(get(cart, sku, 0)) + ' in your cart') : ''}</p>
+      <p><a href="/products">Back to products</a></p>
+    </article>
+  );
+}

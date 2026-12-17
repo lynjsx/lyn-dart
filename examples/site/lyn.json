@@ -1,0 +1,10 @@
+{
+  "title": "Tea shop",
+  "pages": "ui/Pages",
+  "public": "public",
+  "cache": ".lyn-cache",
+  "navigation": "spa",
+  "dev": true,
+  "studio": true,
+  "admin": true
+}

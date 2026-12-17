@@ -1,0 +1,221 @@
+/// Loads prebuilt runtime/dist/*.js & dart.json and emits minimal tree-shaken script tags
+/// for interactive .lynd islands (0 bytes on static pages).
+library;
+
+import 'dart:collection';
+import 'dart:convert';
+import 'dart:io';
+
+class BrowserRuntime {
+  static const List<String> moduleOrder = [
+    'blocks',
+    'components',
+    'context',
+    'server',
+    'live',
+    'call',
+    'nav',
+    'hmr',
+  ];
+
+  static String? _distDir;
+  static Map<String, dynamic>? _manifest;
+  static Map<String, dynamic>? _dartSpec;
+  static final Map<String, String> _assetCache = {};
+
+  static void setDistDir(String? dir) {
+    _distDir = dir;
+    _manifest = null;
+    _dartSpec = null;
+    _assetCache.clear();
+  }
+
+  static String? resolveDistDir() {
+    if (_distDir != null && Directory(_distDir!).existsSync()) {
+      return _distDir;
+    }
+    final candidates = <String>[
+      '${Directory.current.path}${Platform.pathSeparator}runtime${Platform.pathSeparator}dist',
+    ];
+    final home = Platform.environment['LYN_DART_HOME'];
+    if (home != null && home.trim().isNotEmpty) {
+      candidates.add('$home${Platform.pathSeparator}runtime${Platform.pathSeparator}dist');
+    }
+    // Walk up from current script and package root
+    for (final start in [
+      File.fromUri(Platform.script).parent.path,
+      Directory.current.path,
+    ]) {
+      var cur = Directory(start);
+      for (var i = 0; i < 7; i++) {
+        candidates.add(
+          '${cur.path}${Platform.pathSeparator}runtime${Platform.pathSeparator}dist',
+        );
+        final parent = cur.parent;
+        if (parent.path == cur.path) break;
+        cur = parent;
+      }
+    }
+    for (final c in candidates) {
+      if (File('$c${Platform.pathSeparator}lyn.js').existsSync()) {
+        _distDir = c;
+        return c;
+      }
+    }
+    return null;
+  }
+
+  static String? _loadDistFile(String fileName) {
+    final dir = resolveDistDir();
+    if (dir == null) return null;
+    final f = File('$dir${Platform.pathSeparator}$fileName');
+    if (!f.existsSync()) return null;
+    return f.readAsStringSync();
+  }
+
+  static Map<String, dynamic> manifest() {
+    if (_manifest == null) {
+      final raw = _loadDistFile('manifest.json');
+      if (raw != null) {
+        final decoded = jsonDecode(raw);
+        _manifest = decoded is Map<String, dynamic>
+            ? decoded
+            : {'version': 'dev'};
+      } else {
+        _manifest = {'version': 'dev'};
+      }
+    }
+    return _manifest!;
+  }
+
+  static String version() => manifest()['version']?.toString() ?? 'dev';
+
+  static String assetJs(String name) {
+    final clean = name.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '');
+    if (clean.isEmpty) return '';
+    return _assetCache.putIfAbsent(clean, () => _loadDistFile('$clean.js') ?? '');
+  }
+
+  /// Tree-shakes `__pe.dart.*` helpers from `runtime/dist/dart.json` to ship only
+  /// the exact Dart helpers and internal utility functions used by the page.
+  static String emitDartHelpers(Iterable<String>? usedDart) {
+    if (usedDart == null) return '';
+    final initial = usedDart.toList();
+    if (initial.isEmpty) return '';
+
+    if (_dartSpec == null) {
+      final raw = _loadDistFile('dart.json');
+      _dartSpec = raw != null
+          ? (jsonDecode(raw) as Map<String, dynamic>)
+          : <String, dynamic>{};
+    }
+
+    final funcs = (_dartSpec!['functions'] as Map<String, dynamic>?) ?? const {};
+    final helpers = (_dartSpec!['helpers'] as Map<String, dynamic>?) ?? const {};
+    final needs = (_dartSpec!['needs'] as Map<String, dynamic>?) ?? const {};
+
+    final needFn = SplayTreeSet<String>();
+    final needHelper = SplayTreeSet<String>();
+    final queue = Queue<String>.from(initial);
+
+    while (queue.isNotEmpty) {
+      final fn = queue.removeFirst();
+      if (!funcs.containsKey(fn) || !needFn.add(fn)) continue;
+      final deps = needs[fn];
+      if (deps is List) {
+        for (final d in deps) {
+          if (d == null) continue;
+          final ds = d.toString();
+          if (helpers.containsKey(ds)) {
+            needHelper.add(ds);
+          } else if (funcs.containsKey(ds) && !needFn.contains(ds)) {
+            queue.add(ds);
+          }
+        }
+      }
+    }
+    if (needFn.isEmpty) return '';
+
+    final hq = Queue<String>.from(needHelper);
+    final seenH = <String>{};
+    while (hq.isNotEmpty) {
+      final h = hq.removeFirst();
+      if (!seenH.add(h)) continue;
+      final deps = needs[h];
+      if (deps is List) {
+        for (final d in deps) {
+          if (d == null) continue;
+          final ds = d.toString();
+          if (helpers.containsKey(ds) && !seenH.contains(ds)) {
+            needHelper.add(ds);
+            hq.add(ds);
+          }
+        }
+      }
+    }
+
+    final hCode = StringBuffer();
+    for (final h in needHelper) {
+      hCode.writeln(helpers[h]);
+    }
+    final fCodes = [for (final f in needFn) funcs[f]?.toString() ?? ''];
+
+    return '__pe.dart=Object.assign(__pe.dart||{},(({php,global})=>{'
+        '${hCode}const dart={${fCodes.join(',')}};return dart;'
+        '})({php:__pe.php,global:window}));\n';
+  }
+
+  static String escapeScriptBody(String js) => js.replaceAllMapped(
+        RegExp(r'</(script)', caseSensitive: false),
+        (m) => '<\\/${m.group(1)}',
+      );
+
+  /// Emits minimal `<script>` tags (or empty string on static pages without SPA/dev).
+  static String runtimeTags({
+    Iterable<String>? modules,
+    Iterable<String>? usedDart,
+    String compJs = '',
+    String assetBase = '/_lyn/assets',
+    bool dev = false,
+    bool spa = false,
+    bool hasIslands = false,
+    String stateHtml = '',
+    String? nonce,
+  }) {
+    if (!hasIslands && !spa && !dev && compJs.isEmpty) return '';
+
+    final baseUrl = assetBase.endsWith('/')
+        ? assetBase.substring(0, assetBase.length - 1)
+        : assetBase;
+    final v = version();
+    final nonceAttr = nonce != null && nonce.isNotEmpty ? ' nonce="$nonce"' : '';
+    final sb = StringBuffer();
+
+    if (stateHtml.isNotEmpty) {
+      sb.writeln(stateHtml);
+    }
+
+    sb.writeln(
+      '<script src="$baseUrl/lyn.js?v=$v" data-lyn-runtime$nonceAttr></script>',
+    );
+
+    final mods = <String>{...?modules};
+    if (spa || dev) mods.add('nav');
+    if (dev) mods.add('hmr');
+
+    for (final m in moduleOrder) {
+      if (mods.contains(m)) {
+        sb.writeln('<script src="$baseUrl/$m.js?v=$v"$nonceAttr></script>');
+      }
+    }
+
+    final dartBundle = emitDartHelpers(usedDart);
+    final combined = '$dartBundle$compJs';
+    if (combined.trim().isNotEmpty) {
+      sb.writeln(
+        '<script data-lyn-components$nonceAttr>\n${escapeScriptBody(combined)}</script>',
+      );
+    }
+    return sb.toString();
+  }
+}

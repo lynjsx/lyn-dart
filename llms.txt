@@ -1,0 +1,41 @@
+# lyn-dart (.lynd) — LLM & Agent Reference
+
+> Full-stack reactive web framework for Dart 3.5+ with zero external Dart runtime dependencies. File extension: `.lynd`. CLI: `lynd`.
+
+## 1. File Conventions (`lyn.json` + `ui/`)
+- `ui/pages/Index.lynd` -> `/`
+- `ui/pages/About.lynd` -> `/about`
+- `ui/pages/Layout.lynd` -> Persistent SPA layout wrapping sibling/child pages
+- `ui/pages/NotFound.lynd` -> Custom 404 page
+- `ui/pages/Products/Show.lynd` with `@Route('/products/{slug}')` -> `/products/{slug}`
+- Any `.lynd` file under `ui/` shares top-level data, classes, and public functions across the project automatically via generated `lyn_shared.dart`.
+
+## 2. Reactive Hooks Inside Components (`LynNode MyComp(...)`)
+- `var count = state(0);` or `var items = state<List<dynamic>>([]);`
+- `var cart = context('cart', []);` (with `Context.serverOnly`, `Context.allow`, `Context.guard`, `Context.strict`)
+- `var tasks = live('kanban:board', listTasks());` or 1-arg auto-tracked `var rows = live(listTasks());`
+- `final req = call('uploadFile');` or Dart 3 record destructuring: `final (data, status, error, loading, run, progress) = call('save');`
+- Derived locals: `final total = items.length;` (automatically recomputed in JS)
+- Page API: `Page.title(...)`, `Page.stylesheet('/app.css')`, `Page.head(...)`, `Page.status(404)`, `Page.redirect('/login')`, `Page.path`, `Page.query('q')`, `Page.param('id')`
+- Navigation: `navigate('/next', shallow: true, replace: false)`
+- RBAC in JSX: `<button permission="tasks.delete" onClick={...}>Delete</button>` (gating enforced in SSR + JS, `permission` attribute never leaked to HTML).
+
+## 3. Annotations
+- `@Route('/api/items', methods: ['GET', 'POST'])`
+- `@Auth()` or `@Auth('admin.view')`
+- `@RateLimit(max: 30, perSeconds: 60, by: 'email')`
+- `@Permission('tasks.delete', label: 'Delete Tasks', group: 'Kanban')`
+- `@Middleware([MyMiddleware])`
+- `@Service('billing')`
+- `@Admin(label: 'Orders', group: 'Store', view: 'table|stats|chart|log|detail|form|import|action|custom', ability: 'orders.view')`
+
+## 4. Security Invariants (H-01..H-35)
+- `Env.isProduction()` checks `LYN_ENV` then `APP_ENV` for `production`/`prod`.
+- `SecurityHeaders` (incl. `Cross-Origin-Opener-Policy: same-origin`) is enabled by default on `LynApp`.
+- `/_lyn/studio` and `/_lyn/hmr` run BEFORE global middleware (outside CORS) and refuse non-loopback, DNS-rebinding Hosts, and cross-site requests on both GET and POST.
+- `/_lyn/admin` is fail-closed in production unless a guard/authenticator/password is configured.
+- Compile-time errors reject `onclick={...}` (use `onClick={...}`), `srcdoc={...}`, and `html={...}` with children.
+- `Model.guarded` defaults to `['*']` (fail-closed mass assignment).
+- `Live` channels are deny-by-default (`Live.allow(...)` or `Live.channel(...)`).
+- `ServiceAuth` uses HMAC-SHA256 or pure-Dart Ed25519 with default-ON `jti` replay cache and NEVER falls back to `APP_KEY`.
+- `Validator.validate(data, rules)` uses numeric comparisons with `integer`/`numeric` rules and throws `ArgumentError` on unknown rules.

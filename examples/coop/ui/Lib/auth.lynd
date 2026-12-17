@@ -1,0 +1,87 @@
+/// BayaniCoop session & authentication helpers.
+String? sessionSid() {
+  final sid = Session.get('coop_sid');
+  return sid is String && sid.isNotEmpty ? sid : null;
+}
+
+void rememberSid(String? sid) {
+  Session.regenerate();
+  if (sid == null) {
+    Session.forget('coop_sid');
+  } else {
+    Session.put('coop_sid', sid);
+  }
+}
+
+Map<String, dynamic>? currentMember() {
+  final sid = sessionSid();
+  return sid == null ? null : getMemberBySession(sid);
+}
+
+Map<String, dynamic>? requireActiveMember() {
+  final m = currentMember();
+  return m != null && m['status'] == 'active' ? m : null;
+}
+
+Map<String, dynamic> pageMember() {
+  final m = currentMember();
+  if (m == null) {
+    Page.redirect('/login');
+  }
+  if (m['status'] == 'pending') {
+    Page.redirect('/pending');
+  }
+  return m;
+}
+
+Map<String, dynamic> memberBadges(int memberId) => getNavBadges(memberId);
+
+String roleLabel(Map<String, dynamic> m) {
+  final parts = <String>[];
+  if (m['isDirector'] == true) {
+    parts.add('Board: ${m['boardRole']}');
+  }
+  if (m['isEmployee'] == true) {
+    parts.add('Staff: ${m['staffRole']}');
+  }
+  if (parts.isEmpty) {
+    parts.add(m['status'] == 'active' ? 'Member' : 'Pending Member');
+  }
+  return parts.join(' · ');
+}
+
+String signIn(String email, String password) {
+  final res = authenticateUser(email, password);
+  if (res['ok'] != true) {
+    throw StateError(res['error']?.toString() ?? 'Sign in failed.');
+  }
+  rememberSid(res['sid'].toString());
+  final mem = res['member'] as Map<String, dynamic>;
+  return mem['status'] == 'pending' ? '/pending' : '/';
+}
+
+String signUp(Map<String, dynamic> input) {
+  final res = signupMember(input);
+  if (res['ok'] != true) {
+    throw StateError(res['error']?.toString() ?? 'Unable to register.');
+  }
+  rememberSid(res['sid'].toString());
+  return '/pending';
+}
+
+String signOut() {
+  final sid = sessionSid();
+  if (sid != null) {
+    logoutSession(sid);
+  }
+  rememberSid(null);
+  return '/login';
+}
+
+String switchDemo(String email) {
+  final res = quickDemoLogin(email);
+  if (res['ok'] == true) {
+    rememberSid(res['sid'].toString());
+  }
+  return '/';
+}

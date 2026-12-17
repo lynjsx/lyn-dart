@@ -1,0 +1,9 @@
+/// BayaniCoop Sign In Page.
+LynNode Login() {
+  final m = currentMember();
+  if (m != null) {
+    Page.redirect(m['status'] == 'pending' ? '/pending' : '/');
+  }
+  Page.title('Sign In — BayaniCoop');
+  return <div class="auth-page"><LoginCard /></div>;
+}

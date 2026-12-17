@@ -1,0 +1,19 @@
+/// BayaniCoop Savings & Share Capital Page.
+LynNode Savings() {
+  final m = pageMember();
+  final mid = (m['id'] as num).toInt();
+  final data = getSavingsPageData(mid);
+  if (data == null) Page.redirect('/login');
+
+  return (
+    <Shell
+      title="Savings & Share Capital"
+      subtitle="Deposit, withdraw, transfer between CBU/Savings/Time Deposit, and post dividends"
+      activePath="/savings"
+      member={data['member']}
+      badges={memberBadges(mid)}
+    >
+      <SavingsManager initial={data} />
+    </Shell>
+  );
+}

@@ -1,0 +1,27 @@
+/// Main test entrypoint for lyn-dart (zero external test package dependencies).
+import 'dart:io';
+import 'admin_rbac_test.dart';
+import 'batteries_e2e_test.dart';
+import 'compiler_test.dart';
+import 'hardening_test.dart';
+import 'harness.dart';
+
+Future<void> main() async {
+  registerCompilerTests();
+  registerHardeningTests();
+  registerAdminRbacTests();
+  registerBatteriesAndE2eTests();
+
+  final sw = Stopwatch()..start();
+  final (passed, failed) = await runRegisteredTests();
+  sw.stop();
+
+  final total = passed + failed;
+  print('');
+  print('lyn-dart test suite: $passed/$total passed in ${sw.elapsedMilliseconds}ms');
+  if (failed > 0) {
+    print('$failed test(s) failed.');
+    exit(1);
+  }
+  print('ALL TESTS PASSED!');
+}

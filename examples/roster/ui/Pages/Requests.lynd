@@ -1,0 +1,251 @@
+/// ShiftGrid Swaps & Time-Off Approvals page.
+LynNode Requests({String tab = 'pending'}) {
+  final user = current_persona();
+  if (user == null) {
+    Page.redirect('/login');
+  }
+  final isManager = user['role'] == 'manager' || user['role'] == 'lead';
+
+  var data = live(list_requests());
+  var toast = context('toast', '');
+  final initTab = (tab == 'pending' || tab == 'all' || tab == 'swaps' || tab == 'timeoff') ? tab : 'pending';
+  var activeTab = state(initTab);
+
+  final pendingCount = toInt(get(data, 'pendingCount', 0));
+  Page.title((pendingCount > 0 ? '(' + str(pendingCount) + ') ' : '') + 'Swaps & Time Off — ShiftGrid');
+
+  final myShifts = get(data, 'myShifts', []);
+  final firstShiftId = size(myShifts) > 0 ? toInt(get(myShifts[0], 'id', 0)) : 0;
+  var swapShiftId = state(firstShiftId);
+  var swapTargetId = state(0);
+  var swapReason = state('');
+  var swapErr = state('');
+
+  final nowDt = DateTime.now();
+  final d3 = nowDt.add(const Duration(days: 3));
+  final d4 = nowDt.add(const Duration(days: 4));
+  final initStart = '${d3.year.toString().padLeft(4, '0')}-${d3.month.toString().padLeft(2, '0')}-${d3.day.toString().padLeft(2, '0')}';
+  final initEnd = '${d4.year.toString().padLeft(4, '0')}-${d4.month.toString().padLeft(2, '0')}-${d4.day.toString().padLeft(2, '0')}';
+
+  var offStart = state(initStart);
+  var offEnd = state(initEnd);
+  var offType = state('pto');
+  var offReason = state('');
+  var offErr = state('');
+
+  final visibleSwaps = where(
+    get(data, 'swaps', []),
+    (s) => activeTab == 'all' || activeTab == 'swaps' || (activeTab == 'pending' && s['status'] == 'pending'),
+  );
+
+  final visibleOff = where(
+    get(data, 'timeOff', []),
+    (o) => activeTab == 'all' || activeTab == 'timeoff' || (activeTab == 'pending' && o['status'] == 'pending'),
+  );
+
+  final setTab = (String t) {
+    activeTab = t;
+    navigate('/requests?tab=' + urlencode(t), shallow: true);
+  };
+
+  final submitSwap = (e) {
+    e.preventDefault();
+    swapErr = '';
+    try {
+      create_swap_request(toInt(swapShiftId), toInt(swapTargetId), swapReason);
+      swapReason = '';
+      data = list_requests();
+      toast = 'Shift swap request submitted.';
+    } catch (err) {
+      swapErr = str(err);
+    }
+  };
+
+  final submitOff = (e) {
+    e.preventDefault();
+    offErr = '';
+    try {
+      create_time_off(offStart, offEnd, offType, offReason);
+      offReason = '';
+      data = list_requests();
+      toast = 'Time-off request submitted.';
+    } catch (err) {
+      offErr = str(err);
+    }
+  };
+
+  final decideSwap = (int id, String decision) {
+    try {
+      review_swap(id, decision);
+      data = list_requests();
+      toast = 'Swap request ' + decision + '.';
+    } catch (err) {
+      toast = str(err);
+    }
+  };
+
+  final decideOff = (int id, String decision) {
+    try {
+      review_time_off(id, decision);
+      data = list_requests();
+      toast = 'Time-off request ' + decision + '.';
+    } catch (err) {
+      toast = str(err);
+    }
+  };
+
+  return (
+    <div class="page">
+      <header class="page-head">
+        <div>
+          <h1>Shift Swaps &amp; Time Off</h1>
+          <p class="muted">
+            {pendingCount} pending item(s) · Real-time approval queue powered by <code>live()</code>
+          </p>
+        </div>
+        <div class="seg">
+          <button type="button" class={'seg-btn' + (activeTab == 'pending' ? ' active' : '')} onClick={() { setTab('pending'); }}>Pending ({pendingCount})</button>
+          <button type="button" class={'seg-btn' + (activeTab == 'swaps' ? ' active' : '')} onClick={() { setTab('swaps'); }}>Swaps</button>
+          <button type="button" class={'seg-btn' + (activeTab == 'timeoff' ? ' active' : '')} onClick={() { setTab('timeoff'); }}>Time Off</button>
+          <button type="button" class={'seg-btn' + (activeTab == 'all' ? ' active' : '')} onClick={() { setTab('all'); }}>All</button>
+        </div>
+      </header>
+
+      <div class="two-col">
+        <section class="panel">
+          <h2>Shift Swap Requests ({size(visibleSwaps)})</h2>
+          {size(visibleSwaps) == 0 ? (
+            <p class="muted">No swap requests match this filter.</p>
+          ) : (
+            <div class="req-list">
+              {visibleSwaps.map((s) => (
+                <div key={s['id']} class="req-card">
+                  <div class="row-between">
+                    <div>
+                      <span class="dot" style={'background:' + str(s['dept_color'])}></span>
+                      <strong>{s['requester_name']}</strong> → <strong>{s['target_name']}</strong>
+                    </div>
+                    <span class={'pill pill-' + str(s['status'])}>{upper(str(s['status']))}</span>
+                  </div>
+                  <div class="small muted">
+                    {s['dept_code']} · {s['shift_date']} ({s['shift_time']})
+                  </div>
+                  <p class="req-reason">{s['reason']}</p>
+                  {s['status'] == 'pending' && isManager ? (
+                    <div class="row-gap">
+                      <button type="button" class="btn btn-sm btn-primary" onClick={() { decideSwap(toInt(s['id']), 'approved'); }}>
+                        Approve &amp; Reassign
+                      </button>
+                      <button type="button" class="btn btn-sm btn-danger" onClick={() { decideSwap(toInt(s['id']), 'rejected'); }}>
+                        Reject
+                      </button>
+                    </div>
+                  ) : (s['reviewed_by'] != null ? (
+                    <div class="small muted">Reviewed by {s['reviewed_by']}</div>
+                  ) : null)}
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+
+        <section class="panel">
+          <h2>Time-Off Requests ({size(visibleOff)})</h2>
+          {size(visibleOff) == 0 ? (
+            <p class="muted">No time-off requests match this filter.</p>
+          ) : (
+            <div class="req-list">
+              {visibleOff.map((o) => (
+                <div key={o['id']} class="req-card">
+                  <div class="row-between">
+                    <strong>{o['employee_name']} · {upper(str(o['type']))}</strong>
+                    <span class={'pill pill-' + str(o['status'])}>{upper(str(o['status']))}</span>
+                  </div>
+                  <div class="small muted">{o['start_date']} → {o['end_date']}</div>
+                  <p class="req-reason">{o['reason']}</p>
+                  {o['status'] == 'pending' && isManager ? (
+                    <div class="row-gap">
+                      <button type="button" class="btn btn-sm btn-primary" onClick={() { decideOff(toInt(o['id']), 'approved'); }}>
+                        Approve
+                      </button>
+                      <button type="button" class="btn btn-sm btn-danger" onClick={() { decideOff(toInt(o['id']), 'rejected'); }}>
+                        Reject
+                      </button>
+                    </div>
+                  ) : (o['reviewed_by'] != null ? (
+                    <div class="small muted">Reviewed by {o['reviewed_by']}</div>
+                  ) : null)}
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      </div>
+
+      <div class="two-col">
+        <section class="panel">
+          <h2>Request a Shift Swap</h2>
+          {size(myShifts) == 0 ? (
+            <p class="muted">You have no upcoming assigned shifts to swap.</p>
+          ) : (
+            <form onSubmit={submitSwap} class="stack">
+              <label class="field">
+                <span>Your Upcoming Shift</span>
+                <select value={swapShiftId} onChange={(e) { swapShiftId = toInt(e.target.value); }}>
+                  {myShifts.map((sh) => (
+                    <option key={sh['id']} value={sh['id']}>{sh['label']}</option>
+                  ))}
+                </select>
+              </label>
+              <label class="field">
+                <span>Proposed Replacement</span>
+                <select value={swapTargetId} onChange={(e) { swapTargetId = toInt(e.target.value); }}>
+                  <option value="0">— Open Swap (Release to Pool) —</option>
+                  {get(data, 'employees', []).map((e) => (
+                    <option key={e['id']} value={e['id']}>{e['name']} ({e['title']})</option>
+                  ))}
+                </select>
+              </label>
+              <label class="field">
+                <span>Reason</span>
+                <input type="text" value={swapReason} onInput={(e) { swapReason = e.target.value; }} placeholder="e.g. Medical appointment" required />
+              </label>
+              {swapErr != '' ? <div class="alert alert-danger">{swapErr}</div> : null}
+              <button type="submit" class="btn btn-primary">Submit Swap Request</button>
+            </form>
+          )}
+        </section>
+
+        <section class="panel">
+          <h2>Request Time Off</h2>
+          <form onSubmit={submitOff} class="stack">
+            <div class="form-grid">
+              <label class="field">
+                <span>Start Date</span>
+                <input type="date" value={offStart} onInput={(e) { offStart = e.target.value; }} required />
+              </label>
+              <label class="field">
+                <span>End Date</span>
+                <input type="date" value={offEnd} onInput={(e) { offEnd = e.target.value; }} required />
+              </label>
+            </div>
+            <label class="field">
+              <span>Leave Type</span>
+              <select value={offType} onChange={(e) { offType = e.target.value; }}>
+                <option value="pto">Paid Time Off (PTO)</option>
+                <option value="sick">Sick Leave</option>
+                <option value="unpaid">Unpaid Leave</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Reason</span>
+              <input type="text" value={offReason} onInput={(e) { offReason = e.target.value; }} placeholder="e.g. Family trip" required />
+            </label>
+            {offErr != '' ? <div class="alert alert-danger">{offErr}</div> : null}
+            <button type="submit" class="btn btn-primary">Submit Time-Off Request</button>
+          </form>
+        </section>
+      </div>
+    </div>
+  );
+}

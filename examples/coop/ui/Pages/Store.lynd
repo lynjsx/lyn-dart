@@ -1,0 +1,19 @@
+/// BayaniCoop Online Store Page.
+LynNode Store() {
+  final m = pageMember();
+  final mid = (m['id'] as num).toInt();
+  final data = getStoreData(mid);
+  final badges = memberBadges(mid);
+
+  return (
+    <Shell
+      title="Coop Online Store"
+      subtitle="Member-discounted groceries, home essentials & Appliance Loan checkout"
+      activePath="/store"
+      member={data['member']}
+      badges={badges}
+    >
+      <StorePortal initial={data} />
+    </Shell>
+  );
+}

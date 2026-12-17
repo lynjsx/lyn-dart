@@ -1,0 +1,35 @@
+/// Live durable Queue job progress card for ShiftGrid.
+LynNode JobProgressBar({String jobId = '', String label = 'Background Job'}) {
+  final snap = live('job:' + jobId, jobProgress(jobId));
+  final pct = toInt(get(snap, 'progress', 0));
+  final st = str(get(snap, 'status', 'pending'));
+  final msg = str(get(snap, 'message', 'Queued...'));
+  final res = get(snap, 'result', null);
+  final downloadUrl = get(res, 'downloadUrl', null);
+  final details = get(res, 'details', []);
+  final errText = get(snap, 'error', null);
+
+  return (
+    <div class={'job-card job-' + st}>
+      <div class="job-head">
+        <strong>{label} #{jobId}</strong>
+        <span class={'pill pill-' + st}>{upper(st)} · {pct}%</span>
+      </div>
+      <div class="progress-track">
+        <div class="progress-fill" style={'width:' + str(pct) + '%'}></div>
+      </div>
+      <p class="job-msg">{msg}</p>
+      {st == 'failed' && errText != null
+          ? <p class="err-text">{errText}</p>
+          : null}
+      {downloadUrl != null
+          ? <a class="btn btn-primary btn-sm" href={downloadUrl} data-reload>Download Payroll CSV</a>
+          : null}
+      {size(details) > 0 ? (
+        <ul class="job-details">
+          {details.map((line) => <li>{line}</li>)}
+        </ul>
+      ) : null}
+    </div>
+  );
+}

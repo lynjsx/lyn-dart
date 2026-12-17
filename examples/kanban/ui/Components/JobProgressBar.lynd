@@ -1,0 +1,29 @@
+/// Real-time JobProgressBar streaming live("job:$jobId", jobProgress(jobId)).
+LynNode JobProgressBar(String jobId, [String label = 'Background Job']) {
+  var job = live('job:$jobId', jobProgress(jobId) ?? <String, dynamic>{});
+  final status = str(get(job, 'status', 'queued'));
+  final pct = toInt(get(job, 'progress', 0));
+  final step = str(get(job, 'message', 'Waiting for worker...'));
+  final err = str(get(job, 'error', ''));
+  final res = get(job, 'result', <String, dynamic>{});
+  final summary = str(get(res, 'summary', ''));
+  final downloadUrl = str(get(res, 'downloadUrl', ''));
+
+  return (
+    <div class={'job-box job-' + status}>
+      <div class="row-between">
+        <strong>{label} · #{jobId}</strong>
+        <span class={'pill pill-' + status}>{upper(status)} · {pct}%</span>
+      </div>
+      <div class="progress-track">
+        <div class="progress-fill" style={'width:' + str(pct) + '%'}></div>
+      </div>
+      <div class="small muted">{step}</div>
+      {summary != '' ? <div class="small ok-text">{summary}</div> : null}
+      {err != '' ? <div class="alert alert-danger">{err}</div> : null}
+      {downloadUrl != '' && status == 'completed' ? (
+        <a class="btn btn-primary btn-sm" href={downloadUrl} data-reload>⤓ Download Export CSV</a>
+      ) : null}
+    </div>
+  );
+}

@@ -1,0 +1,5 @@
+/// BayaniCoop Membership Signup Page.
+LynNode Signup() {
+  Page.title('Membership Signup — BayaniCoop');
+  return <div class="auth-page"><SignupCard /></div>;
+}

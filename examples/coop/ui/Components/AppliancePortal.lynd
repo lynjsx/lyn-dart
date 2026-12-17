@@ -1,0 +1,283 @@
+/// BayaniCoop Appliance Loan Configurator & Delivery Tracker.
+
+Map<String, dynamic>? getApplianceQuote(int configId, double principal, int termMonths, double downPayment) {
+  if (requireActiveMember() == null) return null;
+  return previewLoanQuote(configId, principal, termMonths, downPayment);
+}
+
+Map<String, dynamic> submitApplianceLoan(
+  int configId,
+  int applianceProductId,
+  double principal,
+  int termMonths,
+  double downPayment,
+  List<dynamic> coMakerIds,
+) {
+  final m = requireActiveMember();
+  if (m == null) return {'ok': false, 'error': 'Sign in required.'};
+  return applyForLoan((m['id'] as num).toInt(), {
+    'configId': configId,
+    'applianceProductId': applianceProductId,
+    'principal': principal,
+    'termMonths': termMonths,
+    'downPayment': downPayment,
+    'coMakerIds': coMakerIds,
+  });
+}
+
+Map<String, dynamic> submitApplianceDelivery(int loanId) {
+  final m = requireActiveMember();
+  if (m == null) return {'ok': false, 'error': 'Sign in required.'};
+  return markApplianceDelivered((m['id'] as num).toInt(), loanId);
+}
+
+Map<String, dynamic> fetchApplianceRefresh() {
+  final m = requireActiveMember();
+  if (m == null) throw StateError('Unauthorized');
+  return getLoanPageData((m['id'] as num).toInt()) ?? {};
+}
+
+LynNode AppliancePortal({
+  Map<String, dynamic> initial = const {},
+  Map<String, dynamic> appCfg = const {},
+  dynamic initialQuote,
+}) {
+  final initApps = get(initial, 'appliances', []);
+  final firstProdId = size(initApps) > 0 ? toInt(get(initApps[0], 'id', 0)) : 0;
+
+  var data = state(<String, dynamic>{...initial});
+  var selectedProdId = state(firstProdId);
+  var downPayment = state('2500');
+  var termMonths = state('12');
+  var selectedCoMakers = state(<dynamic>[]);
+  var busy = state(false);
+  var feedback = state('');
+  var feedbackTone = state('info');
+  var quote = state<dynamic>(initialQuote);
+
+  final appliances = get(data, 'appliances', []);
+  final selectedProd = find(appliances, (a) => toInt(a['id']) == toInt(selectedProdId)) ??
+      (size(appliances) > 0 ? appliances[0] : null);
+  final cashPrice = selectedProd != null ? toDouble(selectedProd['memberPrice']) : 0.0;
+  final financedPrincipal = max(1000, cashPrice - toDouble(downPayment));
+  final myApplianceLoans = where(get(data, 'myLoans', []), (l) => truthy(l['isAppliance']));
+  final initMem = get(initial, 'member', {});
+  final canStaff = truthy(get(initMem, 'isEmployee', false)) || truthy(get(initMem, 'isDirector', false));
+  final cfgId = toInt(get(appCfg, 'id', 3));
+
+  return (
+    <div style="display:flex; flex-direction:column; gap:20px;">
+      {feedback != '' ? <div class={'alert alert-' + feedbackTone}>{feedback}</div> : null}
+
+      <div class="grid grid-2">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">Appliance Loan Configurator</h2>
+              <div class="card-sub">{get(appCfg, 'name', '')} · {get(appCfg, 'interestRateAnnual', 10)}% {get(appCfg, 'interestMethod', 'flat')} p.a.</div>
+            </div>
+            <a class="btn btn-sm" href="/store">Browse Store</a>
+          </div>
+
+          <form
+            class="form-grid"
+            onSubmit={(e) {
+              e.preventDefault();
+              if (selectedProd != null) {
+                busy = true;
+                final res = submitApplianceLoan(
+                  cfgId,
+                  toInt(selectedProd['id']),
+                  toDouble(financedPrincipal),
+                  toInt(termMonths),
+                  toDouble(downPayment),
+                  selectedCoMakers,
+                );
+                busy = false;
+                if (!truthy(get(res, 'ok', false))) {
+                  feedbackTone = 'danger';
+                  feedback = str(get(res, 'error', 'Appliance loan submission failed.'));
+                } else {
+                  selectedCoMakers = [];
+                  feedbackTone = 'success';
+                  feedback = 'Appliance Loan ' + str(get(res, 'loanNumber', '')) + ' submitted!';
+                  data = fetchApplianceRefresh();
+                }
+              }
+            }}
+          >
+            <div class="field full">
+              <label for="app-prod">Select Appliance / Gadget</label>
+              <select
+                id="app-prod"
+                value={str(selectedProdId)}
+                onChange={(e) {
+                  selectedProdId = toInt(e.target.value);
+                  final picked = find(appliances, (a) => toInt(a['id']) == toInt(e.target.value));
+                  final nextCash = picked != null ? toDouble(picked['memberPrice']) : cashPrice;
+                  final nextFin = max(1000, nextCash - toDouble(downPayment));
+                  quote = getApplianceQuote(cfgId, toDouble(nextFin), toInt(termMonths), toDouble(downPayment));
+                }}
+              >
+                {appliances.map((a) => (
+                  <option key={a['id']} value={str(a['id'])}>{a['name']} — Member ₱{fmt(a['memberPrice'])} ({a['stock']} left)</option>
+                ))}
+              </select>
+            </div>
+
+            {selectedProd != null ? (
+              <div class="field full">
+                <div class="alert alert-info">
+                  <strong>{selectedProd['sku']}</strong> · Warranty: {selectedProd['warrantyMonths']} months · Member Price: <strong>₱{fmt(selectedProd['memberPrice'])}</strong> (Retail ₱{fmt(selectedProd['retailPrice'])})
+                </div>
+              </div>
+            ) : null}
+
+            <div class="field">
+              <label for="app-dp">Down Payment (₱)</label>
+              <input
+                id="app-dp"
+                type="number"
+                min="0"
+                step="500"
+                value={downPayment}
+                onInput={(e) {
+                  downPayment = e.target.value;
+                  final nextFin = max(1000, cashPrice - toDouble(e.target.value));
+                  quote = getApplianceQuote(cfgId, toDouble(nextFin), toInt(termMonths), toDouble(e.target.value));
+                }}
+              />
+            </div>
+
+            <div class="field">
+              <label for="app-term">Installment Term (Months)</label>
+              <input
+                id="app-term"
+                type="number"
+                min={get(appCfg, 'minTermMonths', 6)}
+                max={get(appCfg, 'maxTermMonths', 24)}
+                value={termMonths}
+                onInput={(e) {
+                  termMonths = e.target.value;
+                  quote = getApplianceQuote(cfgId, toDouble(financedPrincipal), toInt(e.target.value), toDouble(downPayment));
+                }}
+              />
+            </div>
+
+            <div class="field full">
+              <label>Co-Maker Selection (Need {get(appCfg, 'requiredCoMakers', 1)})</label>
+              <div style="display:flex; flex-wrap:wrap; gap:8px; margin-top:4px;">
+                {get(data, 'peers', []).map((p) => (
+                  <button
+                    key={p['id']}
+                    type="button"
+                    class={contains(selectedCoMakers, p['id']) ? 'btn btn-primary btn-sm' : 'btn btn-sm'}
+                    onClick={() {
+                      selectedCoMakers = contains(selectedCoMakers, p['id'])
+                          ? without(selectedCoMakers, p['id'])
+                          : concat(selectedCoMakers, [p['id']]);
+                    }}
+                  >{contains(selectedCoMakers, p['id']) ? '✓ ' : '+ '}{p['name']}</button>
+                ))}
+              </div>
+            </div>
+
+            <div class="field full">
+              <button class="btn btn-primary" type="submit" disabled={busy || selectedProd == null}>Apply for Appliance Loan (₱{fmt(financedPrincipal)})</button>
+            </div>
+          </form>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">Financing Breakdown</h2>
+          </div>
+          {quote == null ? (
+            <div class="empty-state">Calculating installment plan...</div>
+          ) : (
+            <div style="display:flex; flex-direction:column; gap:12px;">
+              <div class="grid grid-2">
+                <div class="stat-card">
+                  <span class="stat-label">Financed Amount</span>
+                  <span class="stat-value">₱{fmt(get(get(quote, 'quote', {}), 'principal', 0))}</span>
+                </div>
+                <div class="stat-card">
+                  <span class="stat-label">Monthly Amortization</span>
+                  <span class="stat-value">₱{fmt(get(get(quote, 'quote', {}), 'monthlyPayment', 0))}</span>
+                </div>
+              </div>
+              <table>
+                <tbody>
+                  <tr><td>Member Cash Price</td><td class="num">₱{fmt(cashPrice)}</td></tr>
+                  <tr><td>Less: Down Payment</td><td class="num">-₱{fmt(toDouble(downPayment))}</td></tr>
+                  <tr><td>Processing Fee</td><td class="num">₱{fmt(get(get(quote, 'quote', {}), 'processingFee', 0))}</td></tr>
+                  <tr><td>Total Interest ({get(get(quote, 'quote', {}), 'termMonths', 12)} mos)</td><td class="num">₱{fmt(get(get(quote, 'quote', {}), 'totalInterest', 0))}</td></tr>
+                  <tr><td><strong>Total Financed Payable</strong></td><td class="num"><strong>₱{fmt(get(get(quote, 'quote', {}), 'totalPayable', 0))}</strong></td></tr>
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h2 class="card-title">My Appliance Loan Applications &amp; Delivery Status</h2>
+        </div>
+        {size(myApplianceLoans) == 0 ? (
+          <div class="empty-state">No appliance loans yet.</div>
+        ) : (
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Loan #</th>
+                  <th>Appliance</th>
+                  <th class="num">Financed</th>
+                  <th class="num">Monthly</th>
+                  <th>Loan Status</th>
+                  <th>Delivery</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                {myApplianceLoans.map((l) => (
+                  <tr key={l['id']}>
+                    <td class="mono">{l['loanNumber']}</td>
+                    <td>{str(get(l, 'applianceName', '')) != '' ? l['applianceName'] : l['purpose']}</td>
+                    <td class="num">₱{fmt(l['principal'])}</td>
+                    <td class="num">₱{fmt(l['monthlyPayment'])}</td>
+                    <td><span class="badge">{l['status']}</span></td>
+                    <td><span class="badge badge-info">{str(get(l, 'deliveryStatus', '')) != '' ? l['deliveryStatus'] : 'pending'}</span></td>
+                    <td>
+                      {canStaff && str(get(l, 'deliveryStatus', '')) == 'approved_for_release' ? (
+                        <button
+                          type="button"
+                          class="btn btn-primary btn-sm"
+                          disabled={busy}
+                          onClick={() {
+                            busy = true;
+                            final res = submitApplianceDelivery(toInt(l['id']));
+                            busy = false;
+                            if (!truthy(get(res, 'ok', false))) {
+                              feedbackTone = 'danger';
+                              feedback = str(get(res, 'error', 'Update failed.'));
+                            } else {
+                              feedbackTone = 'success';
+                              feedback = 'Appliance marked as delivered & released!';
+                              data = fetchApplianceRefresh();
+                            }
+                          }}
+                        >Mark Delivered</button>
+                      ) : null}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

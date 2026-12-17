@@ -1,0 +1,137 @@
+/// SprintFlow Insights, Durable CSV Queue Exports, Scheduled Cron Tasks & Live Activity Stream.
+@Permission('insights.view', label: 'View Sprint Insights', group: 'Insights', description: 'Access sprint velocity charts, queue exports, and audit stream', enforce: false)
+LynNode InsightsPage([String project = 'SFL']) {
+  final user = currentUser();
+  if (user == null) Page.redirect('/login');
+
+  var data = live(loadInsights(project));
+  var toast = context('toast', '');
+  final proj = get(data, 'project', <String, dynamic>{});
+  final projId = toInt(get(proj, 'id', 1));
+  final projCode = str(get(proj, 'code', 'SFL'));
+  Page.title('Insights & Cron · $projCode — SprintFlow');
+
+  var expJobId = state('');
+  var expLoad = state(false);
+  var expErr = state('');
+  final total = max(1, toInt(get(data, 'totalTasks', 1)));
+
+  return (
+    <div class="page">
+      <header class="page-head">
+        <div>
+          <div class="row-gap">
+            <span class="proj-key-badge" style={'background:' + str(get(proj, 'color', '#6366f1'))}>{projCode}</span>
+            <h1>Insights, Queue Exports &amp; Cron</h1>
+          </div>
+          <p class="muted">Live task distribution, durable CSV exports, scheduled cron tasks &amp; audit stream</p>
+        </div>
+        <div class="head-actions">
+          {(get(data, 'projects', const []) as List).map((p) => (
+            <a key={p['id']} href={'/insights?project=' + urlencode(p['code'])} class={p['code'] == projCode ? 'chip active' : 'chip'}>{p['code']}</a>
+          ))}
+          <div permission="insights.export_csv">
+            <button type="button" class="btn btn-primary" disabled={expLoad} onClick={() {
+              expLoad = true;
+              expErr = '';
+              try {
+                final res = dispatchProjectExport(projId);
+                expJobId = str(res['jobId']);
+                data = loadInsights(projCode);
+              } catch (err) {
+                expErr = str(err);
+              }
+              expLoad = false;
+            }}>{expLoad ? 'Exporting CSV...' : '⤓ Export Project CSV (Queue)'}</button>
+          </div>
+        </div>
+      </header>
+
+      {expJobId != '' ? (
+        <div class="alert alert-ok row-between">
+          <span>CSV export job <strong>#{expJobId}</strong> completed!</span>
+          <div class="row-gap">
+            <a href={'/api/exports/' + expJobId + '/download'} class="btn btn-sm btn-primary" data-reload>Download CSV</a>
+            <a href={'/jobs/' + expJobId} class="btn btn-sm btn-ghost">Job Monitor →</a>
+          </div>
+        </div>
+      ) : null}
+      {expErr != '' ? <div class="alert alert-danger">{expErr}</div> : null}
+
+      <div class="two-col">
+        <section class="panel">
+          <h2>Priority Breakdown</h2>
+          <div class="bar-list">
+            {['urgent', 'high', 'medium', 'low'].map((prio) => (
+              <div key={prio} class="bar-row">
+                <div class="row-between small">
+                  <strong>{upper(substring(prio, 0, 1)) + substring(prio, 1)}</strong>
+                  <span>{get(get(data, 'priorities', {}), prio, 0)}</span>
+                </div>
+                <div class="progress-track">
+                  <div class={'progress-fill prio-bg-' + prio} style={'width:' + str(round((toInt(get(get(data, 'priorities', {}), prio, 0)) / total) * 100)) + '%'}></div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+
+        <section class="panel">
+          <div class="row-between">
+            <h2>Scheduled Cron Tasks</h2>
+            {isAllowed('insights.run_cron') ? (
+              <button type="button" class="btn btn-sm btn-ghost" onClick={() {
+                try {
+                  final r = triggerScheduledTasks();
+                  data = loadInsights(projCode);
+                  toast = 'Ran scheduled tasks: ' + join(', ', r['ran']);
+                } catch (err) {
+                  toast = str(err);
+                }
+              }}>▶ Run Now</button>
+            ) : null}
+          </div>
+          <p class="small muted">Registered via <code>LynSchedule</code> (<code>lynd schedule:list</code> / <code>lynd schedule:run</code>)</p>
+          <div class="cron-list">
+            {(get(data, 'scheduledTasks', const []) as List).map((c) => (
+              <div key={c['name']} class="cron-row">
+                <div class="row-between"><strong>{c['name']}</strong><code class="cron-expr">{c['expression']}</code></div>
+                <div class="small muted">{c['description']} · Next: {c['nextRun']}</div>
+              </div>
+            ))}
+          </div>
+        </section>
+      </div>
+
+      <div class="two-col">
+        <section class="panel">
+          <h2>Live Activity Stream</h2>
+          <div class="activity-list">
+            {(get(data, 'activities', const []) as List).map((a) => (
+              <div key={a['id']} class="activity-row">
+                <div><strong>{a['actor']}</strong> · {a['summary']}</div>
+                <span class="small muted">{a['at']}</span>
+              </div>
+            ))}
+          </div>
+        </section>
+
+        <section class="panel">
+          <h2>Recent Background Jobs</h2>
+          {size(get(data, 'recentJobs', const [])) == 0 ? (
+            <p class="small muted">No background jobs dispatched yet. Click "Export Project CSV" above or "Auto-Balance" on Sprints.</p>
+          ) : (
+            <div class="activity-list">
+              {(get(data, 'recentJobs', const []) as List).map((j) => (
+                <div key={j['jobId']} class="activity-row">
+                  <div><strong>#{j['jobId']}</strong> · {get(j, 'step', get(j, 'status', ''))} ({j['progress']}%)</div>
+                  <a href={'/jobs/' + str(j['jobId'])} class="btn btn-sm btn-ghost">Inspect</a>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      </div>
+    </div>
+  );
+}

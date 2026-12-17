@@ -1,0 +1,38 @@
+/// BayaniCoop Public JSON API (/api/v1/*).
+
+@Route('/api/v1/health')
+LynResponse coop_api_health(LynRequest req) {
+  return LynResponse.json({'ok': true, 'service': 'bayanicoop-api'});
+}
+
+@Route('/api/v1/summary')
+LynResponse coop_api_summary(LynRequest req) {
+  return LynResponse.json(getPublicSummary());
+}
+
+@Route('/api/v1/loan-configs')
+LynResponse coop_api_loan_configs(LynRequest req) {
+  return LynResponse.json(getPublicLoanConfigs());
+}
+
+@Route('/api/v1/loan-quote')
+LynResponse coop_api_loan_quote(LynRequest req) {
+  final configId = int.tryParse(req.query['configId'] ?? '') ?? 1;
+  final principal = double.tryParse(req.query['principal'] ?? '') ?? 20000;
+  final termMonths = int.tryParse(req.query['termMonths'] ?? '') ?? 12;
+  final quote = previewLoanQuote(configId, principal, termMonths, 0);
+  if (quote == null) {
+    return LynResponse.json({'error': 'Loan config not found'}, status: 404);
+  }
+  return LynResponse.json(quote);
+}
+
+@Route('/api/v1/store/products')
+LynResponse coop_api_store_products(LynRequest req) {
+  return LynResponse.json(getPublicStoreProducts());
+}
+
+@Route('/api/v1/raffles')
+LynResponse coop_api_raffles(LynRequest req) {
+  return LynResponse.json(getPublicRaffles());
+}

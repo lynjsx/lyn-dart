@@ -1,0 +1,34 @@
+/// ShiftGrid Live Background Job Monitor page.
+@Route('/jobs/{jobId}')
+LynNode Jobs({String jobId = ''}) {
+  if (!owns_job(jobId)) {
+    Page.notFound();
+  }
+  Page.title('Job #' + jobId + ' — ShiftGrid');
+
+  final (workRes, workStatus, workErr, working, runWorker) = call(
+    () => process_queued_jobs(3),
+  );
+
+  return (
+    <div class="page">
+      <header class="page-head">
+        <div>
+          <h1>Background Job Monitor</h1>
+          <p class="muted">Live progress pushed over Lyn Queue + <code>live("job:{jobId}")</code>.</p>
+        </div>
+        <div class="head-actions">
+          <button type="button" class="btn btn-ghost" onClick={runWorker} disabled={working}>
+            {working ? 'Running Worker...' : '↻ Run Queue Worker'}
+          </button>
+          <a href="/" class="btn btn-ghost">← Back to Roster</a>
+          <a href="/analytics" class="btn btn-primary">Budget &amp; Payroll</a>
+        </div>
+      </header>
+
+      {workErr != null ? <div class="alert alert-danger">{workErr}</div> : null}
+
+      <JobProgressBar jobId={jobId} label="ShiftGrid Job" />
+    </div>
+  );
+}

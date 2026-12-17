@@ -1,0 +1,124 @@
+/// DataTable: live search, column sorting, row selection, per-page selector, and pagination.
+LynNode DataTable({
+  List<Dict> rows = const [],
+  List<Dict> columns = const [],
+  int perPage = 15,
+  String title = '',
+  String searchPlaceholder = 'Search...',
+}) {
+  var search = state('');
+  var sortKey = state(size(columns) == 0 ? 'id' : str(get(columns[0], 'key')));
+  var sortDir = state('ASC');
+  var page = state(1);
+  var pageSize = state(max(1, perPage));
+  var selected = state(<dynamic>[]);
+
+  final needle = lower(trim(search));
+  final filtered = eq(needle, '')
+      ? rows
+      : filter(rows, (r) => any(columns, (c) => contains(lower(get(r, get(c, 'key'))), needle)));
+  final sorted = sortBy(filtered, sortKey, eq(sortDir, 'DESC'));
+  final total = size(sorted);
+  final lastPage = max(1, ceilDiv(total, pageSize));
+  final curPage = max(1, min(lastPage, page));
+  final offset = (curPage - 1) * pageSize;
+  final visible = slice(sorted, offset, offset + pageSize);
+  final from = total == 0 ? 0 : offset + 1;
+  final to = min(total, offset + pageSize);
+  final selectedCount = size(selected);
+
+  return (
+    <section style="font:14px/1.5 ui-sans-serif,system-ui,sans-serif;border:1px solid #e2e8f0;border-radius:10px;overflow:hidden;background:#fff;color:#0f172a">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:12px 16px;border-bottom:1px solid #e2e8f0;background:#f8fafc">
+        <div style="display:flex;align-items:center;gap:10px">
+          {truthy(title) ? <strong style="font-size:15px">{title}</strong> : null}
+          {selectedCount > 0
+              ? <span style="font-size:12px;padding:2px 8px;border-radius:999px;background:#d1fae5;color:#065f46;font-weight:600">{selectedCount} selected</span>
+              : null}
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <input
+            type="search"
+            value={search}
+            placeholder={searchPlaceholder}
+            onInput={(e) { search = e.target.value; page = 1; }}
+            style="padding:6px 10px;border:1px solid #cbd5e1;border-radius:6px;font:13px inherit;min-width:200px"
+          />
+          <select
+            value={str(pageSize)}
+            onChange={(e) { pageSize = max(1, toInt(e.target.value)); page = 1; }}
+            style="padding:6px 8px;border:1px solid #cbd5e1;border-radius:6px;font:13px inherit;background:#fff"
+          >
+            <option value="10">10 / page</option>
+            <option value="15">15 / page</option>
+            <option value="25">25 / page</option>
+            <option value="50">50 / page</option>
+          </select>
+        </div>
+      </div>
+      <div style="overflow-x:auto">
+        <table style="width:100%;border-collapse:collapse;font-size:13px">
+          <thead>
+            <tr style="background:#f8fafc;border-bottom:1px solid #e2e8f0">
+              <th style="width:36px;padding:10px 12px;text-align:left"></th>
+              {map(columns, (col) => (
+                <th
+                  key={get(col, 'key')}
+                  onClick={() {
+                    if (eq(sortKey, get(col, 'key'))) {
+                      sortDir = eq(sortDir, 'ASC') ? 'DESC' : 'ASC';
+                    } else {
+                      sortKey = str(get(col, 'key'));
+                      sortDir = 'ASC';
+                    }
+                    page = 1;
+                  }}
+                  style="padding:10px 14px;text-align:left;cursor:pointer;user-select:none;color:#475569;font-weight:600"
+                >
+                  {get(col, 'label')}{eq(sortKey, get(col, 'key')) ? (eq(sortDir, 'ASC') ? ' ▲' : ' ▼') : ''}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {size(visible) == 0
+                ? <tr><td colspan={size(columns) + 1} style="padding:24px;text-align:center;color:#64748b">No matching records.</td></tr>
+                : map(visible, (row) => (
+                    <tr key={get(row, 'id')} style="border-bottom:1px solid #f1f5f9">
+                      <td style="padding:10px 12px">
+                        <input
+                          type="checkbox"
+                          checked={contains(selected, get(row, 'id'))}
+                          onChange={() {
+                            final rid = get(row, 'id');
+                            selected = contains(selected, rid) ? without(selected, rid) : concat(selected, rid);
+                          }}
+                        />
+                      </td>
+                      {map(columns, (col) => (
+                        <td key={get(col, 'key')} style="padding:10px 14px">{str(get(row, get(col, 'key')))}</td>
+                      ))}
+                    </tr>
+                  ))}
+          </tbody>
+        </table>
+      </div>
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 16px;border-top:1px solid #e2e8f0;background:#f8fafc;font-size:13px">
+        <span style="color:#64748b">Showing <strong>{from}</strong>–<strong>{to}</strong> of <strong>{total}</strong></span>
+        <div style="display:flex;align-items:center;gap:8px">
+          <button
+            disabled={curPage <= 1}
+            onClick={() { page = max(1, curPage - 1); }}
+            style="padding:5px 10px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;cursor:pointer"
+          >Prev</button>
+          <span>Page <strong>{curPage}</strong> / {lastPage}</span>
+          <button
+            disabled={curPage >= lastPage}
+            onClick={() { page = min(lastPage, curPage + 1); }}
+            style="padding:5px 10px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;cursor:pointer"
+          >Next</button>
+        </div>
+      </div>
+    </section>
+  );
+}

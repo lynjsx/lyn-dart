@@ -1,0 +1,231 @@
+/// SprintFlow Sprints & Backlog Planning — Drag Tasks Between Sprints & Backlog, Start/Complete Cycles & Auto-Balancer.
+LynNode SprintsPage([String project = 'SFL']) {
+  final user = currentUser();
+  if (user == null) Page.redirect('/login');
+  final isLead = const {'admin', 'lead'}.contains(user['role']);
+
+  var data = live(loadSprintsOverview(project));
+  var toast = context('toast', '');
+  final proj = get(data, 'project', <String, dynamic>{});
+  final projId = toInt(get(proj, 'id', 1));
+  final projCode = str(get(proj, 'code', 'SFL'));
+  final activeSprintId = toInt(get(data, 'activeSprintId', 0));
+  Page.title('Sprints & Backlog · $projCode — SprintFlow');
+
+  var balJobId = state('');
+  var balLoad = state(false);
+  var balErr = state('');
+  var dragTaskId = state(0);
+  var dropSprintId = state(-1);
+
+  var modalOpen = state(false);
+  var modalZ = state(zIndex('modal'));
+  var sName = state('');
+  var sGoal = state('');
+  var sStart = state(DateTime.now().toIso8601String().substring(0, 10));
+  var sEnd = state(DateTime.now().add(const Duration(days: 14)).toIso8601String().substring(0, 10));
+  var sErr = state('');
+
+  void moveToSprint(int taskId, int targetSprintId) {
+    dragTaskId = 0;
+    dropSprintId = -1;
+    if (taskId <= 0) return;
+    try {
+      assignTaskSprint(taskId, targetSprintId);
+      data = loadSprintsOverview(projCode);
+      toast = targetSprintId > 0 ? 'Task moved to sprint.' : 'Task returned to backlog.';
+    } catch (err) {
+      toast = str(err);
+    }
+  }
+
+  return (
+    <div class="page">
+      <header class="page-head">
+        <div>
+          <div class="row-gap">
+            <span class="proj-key-badge" style={'background:' + str(get(proj, 'color', '#6366f1'))}>{projCode}</span>
+            <h1>Sprints &amp; Backlog</h1>
+          </div>
+          <p class="muted">Drag tasks between sprints and backlog, start/complete cycles, or auto-balance capacity</p>
+        </div>
+        <div class="head-actions">
+          {(get(data, 'projects', const []) as List).map((p) => (
+            <a key={p['id']} href={'/sprints?project=' + urlencode(p['code'])} class={p['code'] == projCode ? 'chip active' : 'chip'}>{p['code']}</a>
+          ))}
+          {isLead ? (
+            <>
+              <button type="button" class="btn btn-ghost" disabled={balLoad} onClick={() {
+                balLoad = true;
+                balErr = '';
+                try {
+                  final res = dispatchAutoBalance(projId);
+                  balJobId = str(res['jobId']);
+                  data = loadSprintsOverview(projCode);
+                  toast = 'Auto-balance job completed!';
+                } catch (err) {
+                  balErr = str(err);
+                }
+                balLoad = false;
+              }}>{balLoad ? '⚡ Balancing...' : '⚡ Auto-Balance Unassigned'}</button>
+              <button type="button" class="btn btn-primary" onClick={() { sName = ''; sGoal = ''; sErr = ''; modalZ = zIndexNext('modal'); modalOpen = true; }}>+ New Sprint</button>
+            </>
+          ) : null}
+        </div>
+      </header>
+
+      {balJobId != '' ? (
+        <div class="alert alert-ok row-between">
+          <span>Auto-balance job <strong>#{balJobId}</strong> finished!</span>
+          <div class="row-gap">
+            <button type="button" class="btn btn-sm btn-ghost" onClick={() { data = loadSprintsOverview(projCode); }}>↻ Refresh</button>
+            <a href={'/jobs/' + balJobId} class="btn btn-sm btn-primary">View Job Report →</a>
+          </div>
+        </div>
+      ) : null}
+      {balErr != '' ? <div class="alert alert-danger">{balErr}</div> : null}
+
+      <div class="sprint-stack">
+        {(get(data, 'sprints', const []) as List).map((s) => (
+          <section
+            key={s['id']}
+            class={dropSprintId == toInt(s['id']) && dragTaskId > 0 ? 'panel drop-target' : 'panel'}
+            onDragOver={(e) { e.preventDefault(); if (dropSprintId != toInt(s['id'])) dropSprintId = toInt(s['id']); }}
+            onDrop={(e) {
+              e.preventDefault();
+              final tid = dragTaskId > 0 ? dragTaskId : toInt(e.dataTransfer ? e.dataTransfer.getData('text/plain') : 0);
+              moveToSprint(tid, toInt(s['id']));
+            }}
+          >
+            <div class="row-between">
+              <div>
+                <div class="row-gap">
+                  <h2>{s['name']}</h2>
+                  <span class={'pill pill-' + str(s['status'])}>{upper(s['status'])}</span>
+                </div>
+                <p class="small muted">{s['start_date']} → {s['end_date']} · {s['goal']}</p>
+              </div>
+              <div class="row-gap">
+                <span class="small"><strong>{s['done_pts']}/{s['total_pts']} pts</strong> ({s['pct']}%)</span>
+                {isLead && s['status'] == 'planned' ? (
+                  <button type="button" class="btn btn-sm btn-primary" onClick={() {
+                    transitionSprint(toInt(s['id']), 'active');
+                    data = loadSprintsOverview(projCode);
+                    toast = 'Sprint marked active.';
+                  }}>Start Sprint</button>
+                ) : null}
+                {isLead && s['status'] == 'active' ? (
+                  <button type="button" class="btn btn-sm btn-ghost" onClick={() {
+                    final r = transitionSprint(toInt(s['id']), 'completed');
+                    data = loadSprintsOverview(projCode);
+                    toast = toInt(r['rolledOver']) > 0 ? 'Sprint completed — ' + str(r['rolledOver']) + ' unfinished task(s) rolled over.' : 'Sprint marked completed.';
+                  }}>Complete Sprint</button>
+                ) : null}
+              </div>
+            </div>
+            <div class="progress-track"><div class="progress-fill" style={'width:' + str(s['pct']) + '%'}></div></div>
+            <div class="sprint-rows">
+              {size(s['tasks']) == 0 ? <div class="small muted">Drop tasks here to schedule into this sprint.</div> : null}
+              {(s['tasks'] as List).map((t) => (
+                <div
+                  key={t['id']}
+                  draggable="true"
+                  class={truthy(t['is_done']) ? 'sprint-row row-done' : 'sprint-row'}
+                  onDragStart={(e) { dragTaskId = toInt(t['id']); if (e.dataTransfer) e.dataTransfer.setData('text/plain', str(t['id'])); }}
+                  onDragEnd={() { dragTaskId = 0; dropSprintId = -1; }}
+                >
+                  <div class="row-gap">
+                    <span class={'prio-dot prio-' + str(t['priority'])}></span>
+                    <span class="task-code">{t['code']}</span>
+                    <span>{t['title']}</span>
+                  </div>
+                  <div class="row-gap">
+                    <span class="pts-pill">{t['story_points']}pt</span>
+                    <span class="small muted">{t['assignee_name']}</span>
+                    <button type="button" class="btn btn-sm btn-ghost" onClick={() { moveToSprint(toInt(t['id']), 0); }}>→ Backlog</button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </section>
+        ))}
+
+        <section
+          class={dropSprintId == 0 && dragTaskId > 0 ? 'panel drop-target' : 'panel'}
+          onDragOver={(e) { e.preventDefault(); if (dropSprintId != 0) dropSprintId = 0; }}
+          onDrop={(e) {
+            e.preventDefault();
+            final tid = dragTaskId > 0 ? dragTaskId : toInt(e.dataTransfer ? e.dataTransfer.getData('text/plain') : 0);
+            moveToSprint(tid, 0);
+          }}
+        >
+          <div class="row-between">
+            <h2>Product Backlog ({size(get(data, 'backlog', const []))})</h2>
+            <span class="small muted">Drag into any sprint above or click + Active Sprint</span>
+          </div>
+          <div class="sprint-rows">
+            {size(get(data, 'backlog', const [])) == 0 ? <div class="small muted">Backlog is empty!</div> : null}
+            {(get(data, 'backlog', const []) as List).map((t) => (
+              <div
+                key={t['id']}
+                draggable="true"
+                class="sprint-row"
+                onDragStart={(e) { dragTaskId = toInt(t['id']); if (e.dataTransfer) e.dataTransfer.setData('text/plain', str(t['id'])); }}
+                onDragEnd={() { dragTaskId = 0; dropSprintId = -1; }}
+              >
+                <div class="row-gap">
+                  <span class={'prio-dot prio-' + str(t['priority'])}></span>
+                  <span class="task-code">{t['code']}</span>
+                  <span>{t['title']}</span>
+                </div>
+                <div class="row-gap">
+                  <span class="pts-pill">{t['story_points']}pt</span>
+                  <span class="small muted">{t['assignee_name']}</span>
+                  {activeSprintId > 0 ? (
+                    <button type="button" class="btn btn-sm btn-primary" onClick={() { moveToSprint(toInt(t['id']), activeSprintId); }}>+ Active Sprint</button>
+                  ) : null}
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      </div>
+
+      {modalOpen ? (
+        <div class="modal-backdrop" style={'z-index:' + str(modalZ)} onClick={() { zIndexRelease('modal', modalZ); modalOpen = false; }}>
+          <div class="modal-card" role="dialog" aria-modal="true" onClick={(e) { e.stopPropagation(); }}>
+            <div class="modal-head">
+              <h2>Plan New Sprint</h2>
+              <button type="button" class="icon-btn" onClick={() { zIndexRelease('modal', modalZ); modalOpen = false; }}>×</button>
+            </div>
+            <form class="stack" onSubmit={(e) {
+              e.preventDefault();
+              sErr = '';
+              try {
+                createSprint(projId, sName, sGoal, sStart, sEnd);
+                data = loadSprintsOverview(projCode);
+                toast = 'Created sprint ' + sName + '.';
+                zIndexRelease('modal', modalZ);
+                modalOpen = false;
+              } catch (err) {
+                sErr = str(err);
+              }
+            }}>
+              <label class="field"><span>Sprint Name</span><input type="text" value={sName} onInput={(e) { sName = e.target.value; }} placeholder="Sprint 16 · Mobile Push" required /></label>
+              <label class="field"><span>Sprint Goal</span><input type="text" value={sGoal} onInput={(e) { sGoal = e.target.value; }} placeholder="Ship key milestone..." /></label>
+              <div class="form-grid-2">
+                <label class="field"><span>Start Date</span><input type="date" value={sStart} onInput={(e) { sStart = e.target.value; }} required /></label>
+                <label class="field"><span>End Date</span><input type="date" value={sEnd} onInput={(e) { sEnd = e.target.value; }} required /></label>
+              </div>
+              {sErr != '' ? <div class="alert alert-danger">{sErr}</div> : null}
+              <div class="row-between">
+                <button type="button" class="btn btn-ghost" onClick={() { zIndexRelease('modal', modalZ); modalOpen = false; }}>Cancel</button>
+                <button type="submit" class="btn btn-primary">Create Sprint</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}

@@ -1,0 +1,32 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dart-lang/setup-dart@v1
+        with:
+          sdk: stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Install runtime build deps & verify dist
+        run: npm ci && npm run build
+      - name: Get Dart dependencies (zero external runtime deps)
+        run: dart pub get
+      - name: Static analysis
+        run: dart analyze lib/ bin/ test/
+      - name: Run full test suite (Compiler, Hardening H-01..H-35, Batteries, Admin, RBAC, Studio, LSP, Browser Hydration)
+        run: dart run test/run_all.dart
+      - name: Verify showcase example apps compile & analyze cleanly
+        run: |
+          for ex in site kanban coop roster; do
+            ./bin/lynd check "examples/$ex"
+            dart analyze "examples/$ex/.lyn-cache/gen"
+          done

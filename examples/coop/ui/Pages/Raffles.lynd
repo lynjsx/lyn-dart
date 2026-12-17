@@ -1,0 +1,19 @@
+/// BayaniCoop Raffle Draws Page.
+LynNode Raffles() {
+  final m = pageMember();
+  final mid = (m['id'] as num).toInt();
+  final data = getRafflesData(mid);
+  final badges = memberBadges(mid);
+
+  return (
+    <Shell
+      title="Cooperative Raffle Draws"
+      subtitle="Member appreciation campaigns, ticket issuance & live prize draws"
+      activePath="/raffles"
+      member={data['actor']}
+      badges={badges}
+    >
+      <RafflesPortal initial={data} />
+    </Shell>
+  );
+}

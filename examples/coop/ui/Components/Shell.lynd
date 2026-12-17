@@ -1,0 +1,108 @@
+/// BayaniCoop Portal Shell (sidebar, topbar with live CBU/Savings/Pts badges, NavLink, SignOutButton).
+
+LynNode Shell({
+  String title = 'BayaniCoop',
+  String activePath = '/',
+  Map<String, dynamic> member = const {},
+  Map<String, dynamic> badges = const {},
+  String subtitle = '',
+  dynamic children,
+}) {
+  Page.title(title + ' — BayaniCoop');
+  final isDir = member['isDirector'] == true;
+  final isEmp = member['isEmployee'] == true;
+  final roleText = (isDir || isEmp)
+      ? roleLabel(member)
+      : (member['status'] == 'active' ? 'Active Member' : 'Pending Approval');
+  final staff = isEmp || isDir;
+
+  return (
+    <div class="layout">
+      <aside class="sidebar">
+        <div class="brand">
+          <div class="brand-mark">BC</div>
+          <div>
+            <div class="brand-title">BayaniCoop</div>
+            <div class="brand-sub">Member &amp; Treasury Portal</div>
+          </div>
+        </div>
+
+        <div>
+          <div class="nav-section-label">Member Services</div>
+          <nav class="nav-list">
+            <NavLink href="/" active={activePath}>Dashboard</NavLink>
+            <NavLink href="/balances" active={activePath}>Balance View</NavLink>
+            <NavLink href="/savings" active={activePath}>Savings &amp; CBU</NavLink>
+            <NavLink href="/loans" active={activePath} count={toInt(get(badges, 'pendingCoMaker', 0))}>Loans &amp; Co-Makers</NavLink>
+            <NavLink href="/appliances" active={activePath}>Appliance Loans</NavLink>
+            <NavLink href="/store" active={activePath} count={staff ? toInt(get(badges, 'pendingOrders', 0)) : 0}>Online Store</NavLink>
+            <NavLink href="/raffles" active={activePath}>Raffle Draws</NavLink>
+          </nav>
+        </div>
+
+        <div>
+          <div class="nav-section-label">Operations &amp; Governance</div>
+          <nav class="nav-list">
+            <NavLink href="/approvals" active={activePath} count={toInt(get(badges, 'pendingApprovals', 0))}>Approvals Queue</NavLink>
+            <NavLink href="/employees" active={activePath}>Employees &amp; Config</NavLink>
+            <NavLink href="/board" active={activePath} count={toInt(get(badges, 'pendingBoard', 0))}>Board of Directors</NavLink>
+            <NavLink href="/petty-cash" active={activePath}>Petty Cash</NavLink>
+          </nav>
+        </div>
+
+        <div class="sidebar-footer">
+          <div class="user-chip">
+            <div class="user-chip-name">{get(member, 'name', '')}</div>
+            <div class="user-chip-role">{get(member, 'memberCode', '')}</div>
+            <div class="user-chip-role">{roleText}</div>
+          </div>
+          <SignOutButton cls="btn btn-sm" style="width:100%" />
+        </div>
+      </aside>
+
+      <div class="main-col">
+        <header class="topbar">
+          <div>
+            <h1>{title}</h1>
+            {subtitle != '' ? <div class="topbar-sub">{subtitle}</div> : null}
+          </div>
+          <div class="topbar-actions">
+            <span class="badge badge-primary">CBU: ₱{fmt(get(member, 'shareCapital', 0))}</span>
+            <span class="badge badge-success">Savings: ₱{fmt(get(member, 'regularSavings', 0))}</span>
+            <span class="badge">Pts: {get(member, 'rewardPoints', 0)}</span>
+          </div>
+        </header>
+        <main class="content">
+          {children}
+        </main>
+      </div>
+    </div>
+  );
+}
+
+LynNode NavLink({String href = '/', String active = '/', int count = 0, dynamic children}) {
+  return (
+    <a class={active == href ? 'nav-link active' : 'nav-link'} href={href}>
+      <span>{children}</span>
+      {count > 0 ? <span class="nav-pill">{count}</span> : null}
+    </a>
+  );
+}
+
+LynNode SignOutButton({String cls = 'btn', String style = ''}) {
+  var busy = state(false);
+  return (
+    <button
+      class={cls}
+      style={style}
+      type="button"
+      disabled={busy}
+      onClick={() {
+        busy = true;
+        navigate(signOut(), reload: true);
+      }}
+    >
+      Sign Out
+    </button>
+  );
+}

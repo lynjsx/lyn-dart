@@ -1,0 +1,427 @@
+/// Hardened HTTP Request with raw path extraction (#4, #18), trusted proxy resolution (H-12),
+/// cross-site CSRF checks (H-07, #12), and bounded multipart parsing (H-06).
+library;
+
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+import '../config/env.dart';
+import '../core/errors.dart';
+import '../core/json_util.dart';
+import 'uploaded_file.dart';
+
+class LynRequest {
+  static const int maxMultipartParts = 1000; // H-06
+  static const int maxUploadBytes = 50 * 1024 * 1024; // 50 MB
+  static const int maxRpcBodyBytes = 1024 * 1024; // 1 MB
+  static const int maxJsonDepth = 64; // H-06
+
+  static final List<String> _trustedProxies = [];
+
+  final String method;
+  final String rawUri;
+  final String path;
+  final Map<String, String> query;
+  final Map<String, String> headers; // lowercased keys
+  final Map<String, String> cookies;
+  final Uint8List bodyBytes;
+  final String remoteAddress;
+  final bool isHttps;
+  final Map<String, String> routeParams;
+  final Map<String, dynamic> attributes;
+
+  Map<String, String>? _formFields;
+  Map<String, UploadedFile>? _files;
+  bool _multipartParsed = false;
+
+  LynRequest({
+    required String method,
+    required this.rawUri,
+    String? path,
+    Map<String, String>? query,
+    Map<String, String>? headers,
+    Map<String, String>? cookies,
+    Uint8List? bodyBytes,
+    Uint8List? rawBody,
+    String? body,
+    String remoteAddress = '127.0.0.1',
+    String? remoteAddr,
+    bool isHttps = false,
+    bool? isSecure,
+    Map<String, String>? routeParams,
+    Map<String, dynamic>? attributes,
+    Map<String, String>? formFields,
+    Map<String, UploadedFile>? files,
+    String? verifiedMeshClientIp,
+  })  : method = method.toUpperCase(),
+        path = path ?? pathOf(rawUri),
+        query = query ?? queryOf(rawUri),
+        headers = _normalizeHeaders(headers ?? const {}),
+        cookies = cookies ?? _parseCookies(_normalizeHeaders(headers ?? const {})['cookie']),
+        bodyBytes = rawBody ?? bodyBytes ?? (body != null ? Uint8List.fromList(utf8.encode(body)) : Uint8List(0)),
+        remoteAddress = remoteAddr ?? remoteAddress,
+        isHttps = isSecure ?? isHttps,
+        routeParams = routeParams ?? <String, String>{},
+        attributes = <String, dynamic>{
+          ...?attributes,
+          if (verifiedMeshClientIp != null) 'mesh_client_ip': verifiedMeshClientIp,
+        } {
+    if (formFields != null || files != null) {
+      _formFields = Map<String, String>.from(formFields ?? const {});
+      _files = Map<String, UploadedFile>.from(files ?? const {});
+      _multipartParsed = true;
+    }
+  }
+
+  Uint8List get rawBody => bodyBytes;
+  String get remoteAddr => remoteAddress;
+  bool get isSecure => isHttps;
+  String get bodyText => utf8.decode(bodyBytes, allowMalformed: true);
+  Map<String, dynamic> jsonMap({int maxDepth = maxJsonDepth}) =>
+      bodyBytes.isEmpty ? <String, dynamic>{} : LynJson.decodeObject(bodyText, maxDepth: maxDepth);
+  LynRequest withRouteParams(Map<String, String> params) => LynRequest(
+        method: method,
+        rawUri: rawUri,
+        path: path,
+        query: query,
+        headers: headers,
+        cookies: cookies,
+        bodyBytes: bodyBytes,
+        remoteAddress: remoteAddress,
+        isHttps: isHttps,
+        routeParams: params,
+        attributes: attributes,
+      );
+
+  static Future<LynRequest> fromHttpRequest(HttpRequest req) async {
+    final hdrs = <String, String>{};
+    req.headers.forEach((name, values) {
+      hdrs[name.toLowerCase()] = values.join(', ');
+    });
+    final builder = BytesBuilder(copy: false);
+    var total = 0;
+    await for (final chunk in req.cast<List<int>>()) {
+      total += chunk.length;
+      if (total > maxUploadBytes) {
+        throw const HttpException(413, 'Payload Too Large');
+      }
+      builder.add(chunk);
+    }
+    final peer = req.connectionInfo?.remoteAddress.address ?? '127.0.0.1';
+    final proto = hdrs['x-forwarded-proto']?.toLowerCase();
+    final https = req.requestedUri.scheme == 'https' ||
+        (proto == 'https' && _isTrustedProxy(peer));
+
+    return LynRequest(
+      method: req.method,
+      rawUri: req.uri.toString(),
+      headers: hdrs,
+      bodyBytes: builder.takeBytes(),
+      remoteAddress: peer,
+      isHttps: https,
+    );
+  }
+
+  /// Extracts path from raw URI WITHOUT host-confusion (#4, #18):
+  /// `//a//evil.com/` keeps `//a//evil.com/` so canonicalization redirects safely to `/a/evil.com`!
+  static String pathOf(String rawUri) {
+    var s = rawUri;
+    // Only strip scheme+authority for HTTP/1.1 absolute-form targets (`http://host/path`)
+    final absMatch = RegExp(r'^https?://[^/?#]*(.*)$', caseSensitive: false).firstMatch(s);
+    if (absMatch != null) {
+      s = absMatch.group(1) ?? '/';
+    }
+    final q = s.indexOf('?');
+    if (q >= 0) s = s.substring(0, q);
+    final hash = s.indexOf('#');
+    if (hash >= 0) s = s.substring(0, hash);
+    return s.isEmpty ? '/' : s;
+  }
+
+  static Map<String, String> queryOf(String rawUri) {
+    final q = rawUri.indexOf('?');
+    if (q < 0) return const {};
+    var qs = rawUri.substring(q + 1);
+    final hash = qs.indexOf('#');
+    if (hash >= 0) qs = qs.substring(0, hash);
+    if (qs.isEmpty) return const {};
+    try {
+      return Uri.splitQueryString(qs);
+    } catch (_) {
+      return const {};
+    }
+  }
+
+  static void trustProxies(List<String> proxies) {
+    _trustedProxies
+      ..clear()
+      ..addAll(proxies.map((s) => s.trim()).where((s) => s.isNotEmpty));
+  }
+
+  static void clearTrustedProxies() => _trustedProxies.clear();
+
+  static List<String> _effectiveTrustedProxies() {
+    if (_trustedProxies.isNotEmpty) return _trustedProxies;
+    final envVal = Env.get('LYN_TRUSTED_PROXIES');
+    if (envVal == null || envVal.trim().isEmpty) return const [];
+    return envVal
+        .split(',')
+        .map((s) => s.trim())
+        .where((s) => s.isNotEmpty)
+        .toList();
+  }
+
+  static bool _isTrustedProxy(String ip) {
+    final list = _effectiveTrustedProxies();
+    if (list.isEmpty) return false;
+    for (final entry in list) {
+      if (entry == '*' || entry == ip) return true;
+      if (entry.contains('/') && _ipInCidr(ip, entry)) return true;
+    }
+    return false;
+  }
+
+  /// Resolves real client IP reading X-Forwarded-For right-to-left ONLY from trusted proxies (H-12).
+  String get clientIp {
+    // Allow isolated service mesh node to inject verified visitor IP (finding #7)
+    final meshIp = attributes['_lyn_mesh_client_ip'] as String?;
+    if (meshIp != null && meshIp.isNotEmpty) return meshIp;
+
+    if (!_isTrustedProxy(remoteAddress)) return remoteAddress;
+    final xff = header('x-forwarded-for');
+    if (xff == null || xff.trim().isEmpty) return remoteAddress;
+    final chain = xff
+        .split(',')
+        .map((s) => s.trim())
+        .where((s) => s.isNotEmpty)
+        .toList();
+    for (var i = chain.length - 1; i >= 0; i--) {
+      if (!_isTrustedProxy(chain[i])) return chain[i];
+    }
+    return chain.isNotEmpty ? chain.first : remoteAddress;
+  }
+
+  String? header(String name) => headers[name.toLowerCase()];
+
+  String? cookie(String name) => cookies[name];
+
+  String get body => utf8.decode(bodyBytes, allowMalformed: true);
+
+  String get contentType => (header('content-type') ?? '').toLowerCase();
+
+  bool get isJson =>
+      contentType.contains('application/json') || contentType.contains('+json');
+
+  bool get isMultipart => contentType.contains('multipart/form-data');
+
+  dynamic json({int maxDepth = 64}) {
+    if (bodyBytes.isEmpty) return null;
+    return LynJson.decode(body, maxDepth: maxDepth);
+  }
+
+  Map<String, dynamic> jsonObject({int maxDepth = 64}) {
+    if (bodyBytes.isEmpty) return <String, dynamic>{};
+    return LynJson.decodeObject(body, maxDepth: maxDepth);
+  }
+
+  Map<String, String> get formFields {
+    _ensureMultipartOrFormParsed();
+    return _formFields ?? const {};
+  }
+
+  Map<String, UploadedFile> get files {
+    _ensureMultipartOrFormParsed();
+    return _files ?? const {};
+  }
+
+  UploadedFile? file(String field) => files[field];
+
+  /// Cross-site request check (H-07, finding #12):
+  /// Checks `Sec-Fetch-Site`, then `Origin` vs `Host`. `Origin: null` is treated as cross-site.
+  bool isCrossSite() {
+    final sfs = header('sec-fetch-site')?.trim().toLowerCase();
+    if (sfs != null && sfs.isNotEmpty) {
+      if (sfs != 'same-origin' && sfs != 'none') return true;
+    }
+    final origin = header('origin')?.trim();
+    if (origin != null && origin.isNotEmpty) {
+      if (origin.toLowerCase() == 'null') return true;
+      final originUri = Uri.tryParse(origin);
+      final host = (header('host') ?? '').trim().toLowerCase();
+      if (originUri == null || host.isEmpty) return true;
+      final originHost = _hostWithPort(originUri);
+      final normHost = _normalizeHost(host, originUri.scheme);
+      if (originHost != normHost) return true;
+    }
+    return false;
+  }
+
+  void _ensureMultipartOrFormParsed() {
+    if (_multipartParsed) return;
+    _multipartParsed = true;
+    _formFields = <String, String>{};
+    _files = <String, UploadedFile>{};
+
+    if (contentType.contains('application/x-www-form-urlencoded')) {
+      try {
+        _formFields!.addAll(Uri.splitQueryString(body));
+      } catch (_) {}
+      return;
+    }
+
+    if (!isMultipart) return;
+    final bMatch = RegExp(r'boundary=(?:"([^"]+)"|([^\s;]+))', caseSensitive: false)
+        .firstMatch(header('content-type') ?? '');
+    if (bMatch == null) return;
+    final boundary = bMatch.group(1) ?? bMatch.group(2) ?? '';
+    if (boundary.isEmpty) return;
+
+    final delim = utf8.encode('--$boundary');
+    final positions = _findAllBytes(bodyBytes, delim);
+    var partCount = 0;
+
+    for (var i = 0; i + 1 < positions.length; i++) {
+      // H-06: Cap multipart parts at MAX_MULTIPART_PARTS (1000)
+      if (partCount >= maxMultipartParts) break;
+      var start = positions[i] + delim.length;
+      if (start + 2 <= bodyBytes.length &&
+          bodyBytes[start] == 45 &&
+          bodyBytes[start + 1] == 45) {
+        break; // closing `--`
+      }
+      if (start + 2 <= bodyBytes.length &&
+          bodyBytes[start] == 13 &&
+          bodyBytes[start + 1] == 10) {
+        start += 2;
+      } else if (start < bodyBytes.length && bodyBytes[start] == 10) {
+        start += 1;
+      }
+      var end = positions[i + 1];
+      if (end >= 2 && bodyBytes[end - 2] == 13 && bodyBytes[end - 1] == 10) {
+        end -= 2;
+      } else if (end >= 1 && bodyBytes[end - 1] == 10) {
+        end -= 1;
+      }
+      if (end <= start) continue;
+
+      final partBytes = Uint8List.sublistView(bodyBytes, start, end);
+      final sep = _findBytes(partBytes, const [13, 10, 13, 10]);
+      final sepLen = sep >= 0 ? 4 : 2;
+      final hdrEnd = sep >= 0 ? sep : _findBytes(partBytes, const [10, 10]);
+      if (hdrEnd < 0) continue;
+
+      final hdrText = utf8.decode(Uint8List.sublistView(partBytes, 0, hdrEnd), allowMalformed: true);
+      final content = Uint8List.fromList(Uint8List.sublistView(partBytes, hdrEnd + sepLen));
+      partCount++;
+
+      String? name;
+      String? filename;
+      var partMime = 'application/octet-stream';
+      for (final line in hdrText.split(RegExp(r'\r?\n'))) {
+        final lower = line.toLowerCase();
+        if (lower.startsWith('content-disposition:')) {
+          final nm = RegExp(r'name="([^"]*)"').firstMatch(line);
+          if (nm != null) name = nm.group(1);
+          final fm = RegExp(r'filename="([^"]*)"').firstMatch(line);
+          if (fm != null) filename = fm.group(1);
+        } else if (lower.startsWith('content-type:')) {
+          partMime = line.substring(13).trim();
+        }
+      }
+      if (name == null || name.isEmpty) continue;
+      if (filename != null) {
+        _files![name] = UploadedFile(
+          originalName: filename,
+          bytes: content,
+          clientMime: partMime,
+        );
+      } else {
+        _formFields![name] = utf8.decode(content, allowMalformed: true);
+      }
+    }
+  }
+
+  static Map<String, String> _normalizeHeaders(Map<String, String> input) {
+    final out = <String, String>{};
+    input.forEach((k, v) => out[k.toLowerCase()] = v);
+    return out;
+  }
+
+  static Map<String, String> _parseCookies(String? header) {
+    if (header == null || header.trim().isEmpty) return const {};
+    final out = <String, String>{};
+    for (final part in header.split(';')) {
+      final eq = part.indexOf('=');
+      if (eq <= 0) continue;
+      final k = part.substring(0, eq).trim();
+      final v = part.substring(eq + 1).trim();
+      if (k.isNotEmpty) {
+        try {
+          out[k] = Uri.decodeComponent(v);
+        } catch (_) {
+          out[k] = v;
+        }
+      }
+    }
+    return out;
+  }
+
+  static String _hostWithPort(Uri uri) {
+    final h = uri.host.toLowerCase();
+    final isDefault = (uri.scheme == 'http' && (uri.port == 80 || !uri.hasPort)) ||
+        (uri.scheme == 'https' && (uri.port == 443 || !uri.hasPort));
+    return isDefault ? h : '$h:${uri.port}';
+  }
+
+  static String _normalizeHost(String host, String scheme) {
+    var h = host.toLowerCase();
+    if (scheme == 'http' && h.endsWith(':80')) h = h.substring(0, h.length - 3);
+    if (scheme == 'https' && h.endsWith(':443')) h = h.substring(0, h.length - 4);
+    return h;
+  }
+
+  static bool _ipInCidr(String ip, String cidr) {
+    final parts = cidr.split('/');
+    if (parts.length != 2) return false;
+    final prefix = int.tryParse(parts[1]);
+    if (prefix == null) return false;
+    final addr = InternetAddress.tryParse(ip);
+    final net = InternetAddress.tryParse(parts[0]);
+    if (addr == null || net == null || addr.type != net.type) return false;
+    final a = addr.rawAddress;
+    final b = net.rawAddress;
+    final fullBytes = prefix ~/ 8;
+    final remBits = prefix % 8;
+    for (var i = 0; i < fullBytes && i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    if (remBits > 0 && fullBytes < a.length) {
+      final mask = (0xff << (8 - remBits)) & 0xff;
+      if ((a[fullBytes] & mask) != (b[fullBytes] & mask)) return false;
+    }
+    return true;
+  }
+
+  static int _findBytes(Uint8List haystack, List<int> needle, [int start = 0]) {
+    outer:
+    for (var i = start; i <= haystack.length - needle.length; i++) {
+      for (var j = 0; j < needle.length; j++) {
+        if (haystack[i + j] != needle[j]) continue outer;
+      }
+      return i;
+    }
+    return -1;
+  }
+
+  static List<int> _findAllBytes(Uint8List haystack, List<int> needle) {
+    final out = <int>[];
+    var p = 0;
+    while (p <= haystack.length - needle.length) {
+      final idx = _findBytes(haystack, needle, p);
+      if (idx < 0) break;
+      out.add(idx);
+      p = idx + needle.length;
+    }
+    return out;
+  }
+}

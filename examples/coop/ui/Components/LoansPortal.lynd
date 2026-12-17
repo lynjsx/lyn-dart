@@ -1,0 +1,474 @@
+/// BayaniCoop Loans & Co-Makers Portal — Live Calculator, Loan Application, Schedules & Repayments.
+
+Map<String, dynamic> _loansResult(Map<String, dynamic> m, Map<String, dynamic> res) {
+  if (res['ok'] == true) {
+    return {...res, 'data': getLoanPageData((m['id'] as num).toInt())};
+  }
+  return res;
+}
+
+Map<String, dynamic>? loansQuote(int configId, double principal, int termMonths) {
+  if (requireActiveMember() == null) return null;
+  return previewLoanQuote(configId, principal, termMonths, 0);
+}
+
+Map<String, dynamic> loansApply(int configId, double principal, int termMonths, String purpose, List<dynamic> coMakerIds) {
+  final m = requireActiveMember();
+  if (m == null) return {'ok': false, 'error': 'Sign in required.'};
+  return _loansResult(m, applyForLoan((m['id'] as num).toInt(), {
+    'configId': configId,
+    'principal': principal,
+    'termMonths': termMonths,
+    'purpose': purpose,
+    'coMakerIds': coMakerIds,
+  }));
+}
+
+Map<String, dynamic> loansCoMakerDecision(int requestId, String decision, String note) {
+  final m = requireActiveMember();
+  if (m == null) return {'ok': false, 'error': 'Sign in required.'};
+  return _loansResult(m, respondCoMaker((m['id'] as num).toInt(), requestId, decision, note));
+}
+
+Map<String, dynamic> loansRepay(int loanId, String source) {
+  final m = requireActiveMember();
+  if (m == null) return {'ok': false, 'error': 'Sign in required.'};
+  return _loansResult(m, repayLoanInstallment((m['id'] as num).toInt(), loanId, source));
+}
+
+LynNode LoansPortal({Map<String, dynamic> initial = const {}, dynamic initialQuote}) {
+  final initConfigs = get(initial, 'configs', []);
+  final firstCfgId = size(initConfigs) > 0 ? toInt(get(initConfigs[0], 'id', 1)) : 1;
+
+  var data = state(<String, dynamic>{...initial});
+  var activeTab = state('apply');
+  var selectedConfigId = state(firstCfgId);
+  var principal = state('20000');
+  var termMonths = state('12');
+  var purpose = state('');
+  var selectedCoMakers = state(<dynamic>[]);
+  var expandedLoanId = state(0);
+  var coMakerNote = state('');
+  var busy = state(false);
+  var feedback = state('');
+  var feedbackTone = state('info');
+  var quote = state<dynamic>(initialQuote);
+
+  final activeConfigs = where(get(data, 'configs', []), (c) => truthy(c['active']));
+  final currentCfg = find(activeConfigs, (c) => toInt(c['id']) == toInt(selectedConfigId)) ??
+      (size(activeConfigs) > 0 ? activeConfigs[0] : null);
+  final minCbuNeeded = currentCfg != null ? round(toDouble(principal) * toDouble(currentCfg['minShareCapitalRatio'])) : 0;
+  final pendingCoMakerCount = size(where(get(data, 'incomingCoMaker', []), (r) => r['status'] == 'pending'));
+  final myLoans = get(data, 'myLoans', []);
+  final incomingCoMaker = get(data, 'incomingCoMaker', []);
+  final coMakerDetails = get(data, 'coMakerDetails', []);
+  final mem = get(data, 'member', {});
+
+  return (
+    <div style="display:flex; flex-direction:column; gap:20px;">
+      {feedback != '' ? <div class={'alert alert-' + feedbackTone}>{feedback}</div> : null}
+
+      <div class="tabs">
+        <button type="button" class={activeTab == 'apply' ? 'tab-btn active' : 'tab-btn'} onClick={() { activeTab = 'apply'; }}>Apply &amp; Loan Calculator</button>
+        <button type="button" class={activeTab == 'myloans' ? 'tab-btn active' : 'tab-btn'} onClick={() { activeTab = 'myloans'; }}>My Loans ({size(myLoans)})</button>
+        <button type="button" class={activeTab == 'comakers' ? 'tab-btn active' : 'tab-btn'} onClick={() { activeTab = 'comakers'; }}>Co-Maker Requests ({pendingCoMakerCount} pending)</button>
+      </div>
+
+      {activeTab == 'apply' ? (
+        <div class="grid grid-2">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Configurable Loan Application</h2>
+                <div class="card-sub">Rates, terms, CBU ratio &amp; required co-makers are configured by Coop Staff / Board</div>
+              </div>
+              <a class="btn btn-sm" href="/appliances">Appliance Loans</a>
+            </div>
+
+            <form
+              class="form-grid"
+              onSubmit={(e) {
+                e.preventDefault();
+                if (currentCfg != null) {
+                  busy = true;
+                  final res = loansApply(toInt(currentCfg['id']), toDouble(principal), toInt(termMonths), purpose, selectedCoMakers);
+                  busy = false;
+                  if (truthy(get(res, 'ok', false))) {
+                    purpose = '';
+                    selectedCoMakers = [];
+                    feedbackTone = 'success';
+                    feedback = 'Loan ' + str(get(res, 'loanNumber', '')) + ' submitted! Awaiting co-maker / staff approval.';
+                    activeTab = 'myloans';
+                    data = get(res, 'data', data);
+                  } else {
+                    feedbackTone = 'danger';
+                    feedback = str(get(res, 'error', 'Loan submission failed.'));
+                  }
+                }
+              }}
+            >
+              <div class="field full">
+                <label for="ln-cfg">Loan Product</label>
+                <select
+                  id="ln-cfg"
+                  value={selectedConfigId}
+                  onChange={(e) {
+                    selectedConfigId = toInt(e.target.value);
+                    quote = loansQuote(toInt(e.target.value), toDouble(principal), toInt(termMonths));
+                  }}
+                >
+                  {activeConfigs.map((c) => (
+                    <option key={c['id']} value={c['id']}>{c['name']} ({c['interestRateAnnual']}% {c['interestMethod']})</option>
+                  ))}
+                </select>
+              </div>
+
+              {currentCfg != null ? (
+                <div class="field full">
+                  <div class="alert alert-info">
+                    <strong>{currentCfg['code']} Rules:</strong> Amount ₱{fmt(currentCfg['minAmount'])}–₱{fmt(currentCfg['maxAmount'])} · Term {currentCfg['minTermMonths']}–{currentCfg['maxTermMonths']} mos · Fee {currentCfg['processingFeePct']}% · Co-makers required: <strong>{currentCfg['requiredCoMakers']}</strong> · Board approval above ₱{fmt(currentCfg['boardApprovalAbove'])}
+                  </div>
+                </div>
+              ) : null}
+
+              <div class="field">
+                <label for="ln-amt">Loan Amount (₱)</label>
+                <input
+                  id="ln-amt"
+                  type="number"
+                  min="1000"
+                  step="500"
+                  value={principal}
+                  onInput={(e) {
+                    principal = e.target.value;
+                    quote = loansQuote(toInt(selectedConfigId), toDouble(e.target.value), toInt(termMonths));
+                  }}
+                  required
+                />
+                <span class="card-sub">Required CBU: ₱{fmt(minCbuNeeded)} (Your CBU: ₱{fmt(get(mem, 'shareCapital', 0))})</span>
+              </div>
+
+              <div class="field">
+                <label for="ln-term">Term (Months)</label>
+                <input
+                  id="ln-term"
+                  type="number"
+                  min="1"
+                  max="60"
+                  value={termMonths}
+                  onInput={(e) {
+                    termMonths = e.target.value;
+                    quote = loansQuote(toInt(selectedConfigId), toDouble(principal), toInt(e.target.value));
+                  }}
+                  required
+                />
+              </div>
+
+              <div class="field full">
+                <label for="ln-purpose">Loan Purpose</label>
+                <input id="ln-purpose" value={purpose} onInput={(e) { purpose = e.target.value; }} placeholder="Education, medical, home improvement, livelihood..." required />
+              </div>
+
+              <div class="field full">
+                <label>Select Co-Makers ({size(selectedCoMakers)} selected)</label>
+                <div style="display:flex; flex-wrap:wrap; gap:8px; margin-top:4px;">
+                  {get(data, 'peers', []).map((p) => (
+                    <button
+                      key={p['id']}
+                      type="button"
+                      class={contains(selectedCoMakers, p['id']) ? 'btn btn-primary btn-sm' : 'btn btn-sm'}
+                      onClick={() {
+                        selectedCoMakers = contains(selectedCoMakers, p['id'])
+                            ? without(selectedCoMakers, p['id'])
+                            : concat(selectedCoMakers, [p['id']]);
+                      }}
+                    >
+                      {contains(selectedCoMakers, p['id']) ? '✓ ' : '+ '}{p['name']} ({p['memberCode']})
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div class="field full">
+                <button class="btn btn-primary" type="submit" disabled={busy}>Submit Loan Application</button>
+              </div>
+            </form>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Live Amortization Quote</h2>
+                <div class="card-sub">Calculated server-side from active loan rules</div>
+              </div>
+            </div>
+            {quote == null ? (
+              <div class="empty-state">Calculating loan quote...</div>
+            ) : (
+              <div style="display:flex; flex-direction:column; gap:14px;">
+                <div class="grid grid-2">
+                  <div class="stat-card">
+                    <span class="stat-label">Monthly Payment</span>
+                    <span class="stat-value">₱{fmt(get(get(quote, 'quote', {}), 'monthlyPayment', 0))}</span>
+                  </div>
+                  <div class="stat-card">
+                    <span class="stat-label">Net Cash Proceeds</span>
+                    <span class="stat-value">₱{fmt(get(get(quote, 'quote', {}), 'netProceeds', 0))}</span>
+                    <span class="stat-note">Processing fee: ₱{fmt(get(get(quote, 'quote', {}), 'processingFee', 0))}</span>
+                  </div>
+                </div>
+                <table>
+                  <tbody>
+                    <tr>
+                      <td>Total Interest ({get(get(quote, 'quote', {}), 'interestRateAnnual', 0)}% {get(get(quote, 'quote', {}), 'interestMethod', '')})</td>
+                      <td class="num">₱{fmt(get(get(quote, 'quote', {}), 'totalInterest', 0))}</td>
+                    </tr>
+                    <tr>
+                      <td>Total Payable</td>
+                      <td class="num"><strong>₱{fmt(get(get(quote, 'quote', {}), 'totalPayable', 0))}</strong></td>
+                    </tr>
+                  </tbody>
+                </table>
+                <div class="table-wrap" style="max-height:260px; overflow-y:auto;">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>#</th>
+                        <th>Due Date</th>
+                        <th class="num">Principal</th>
+                        <th class="num">Interest</th>
+                        <th class="num">Total</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {get(quote, 'schedule', []).map((row) => (
+                        <tr key={row['installment']}>
+                          <td>{row['installment']}</td>
+                          <td class="mono">{row['dueDate']}</td>
+                          <td class="num">₱{fmt(row['principal'])}</td>
+                          <td class="num">₱{fmt(row['interest'])}</td>
+                          <td class="num">₱{fmt(row['total'])}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      ) : (activeTab == 'myloans' ? (
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">My Loan Applications &amp; Repayment Schedules</h2>
+          </div>
+          {size(myLoans) == 0 ? (
+            <div class="empty-state">You have not applied for any loans yet.</div>
+          ) : (
+            <div style="display:flex; flex-direction:column; gap:14px;">
+              {myLoans.map((l) => (
+                <div key={l['id']} class="card" style="background:var(--surface-alt);">
+                  <div class="card-header">
+                    <div>
+                      <strong>{l['loanNumber']}</strong> · {l['configName']}
+                      {truthy(l['isAppliance']) && truthy(l['applianceName']) ? <span class="badge badge-info" style="margin-left:8px;">{l['applianceName']}</span> : null}
+                      <div class="card-sub">{l['purpose']} · Applied {substring(str(l['createdAt']), 0, 10)}</div>
+                    </div>
+                    <div class="row-actions">
+                      <span class={l['status'] == 'active' || l['status'] == 'paid' ? 'badge badge-success' : (l['status'] == 'rejected' ? 'badge badge-danger' : 'badge badge-warning')}>
+                        {l['status']}
+                      </span>
+                      {size(get(l, 'schedule', [])) > 0 ? (
+                        <button type="button" class="btn btn-sm" onClick={() { expandedLoanId = toInt(expandedLoanId) == toInt(l['id']) ? 0 : toInt(l['id']); }}>
+                          {toInt(expandedLoanId) == toInt(l['id']) ? 'Hide Schedule' : 'View Schedule'}
+                        </button>
+                      ) : null}
+                    </div>
+                  </div>
+
+                  <div class="grid grid-4" style="margin-bottom:10px;">
+                    <div><span class="card-sub">Principal</span><div><strong>₱{fmt(l['principal'])}</strong></div></div>
+                    <div><span class="card-sub">Monthly Due</span><div><strong>₱{fmt(l['monthlyPayment'])}</strong></div></div>
+                    <div><span class="card-sub">Remaining</span><div><strong>₱{fmt(l['remainingBalance'])}</strong></div></div>
+                    <div>
+                      <span class="card-sub">Co-Makers</span>
+                      <div>
+                        <strong>
+                          {size(where(coMakerDetails, (c) => toInt(c['loanId']) == toInt(l['id']))) > 0
+                              ? join(map(where(coMakerDetails, (c) => toInt(c['loanId']) == toInt(l['id'])), (c) => str(c['coMakerName']) + ' (' + str(c['status']) + ')'), ', ')
+                              : 'None'}
+                        </strong>
+                      </div>
+                    </div>
+                  </div>
+
+                  {truthy(l['rejectionReason']) ? <div class="alert alert-danger" style="margin-bottom:10px;">{l['rejectionReason']}</div> : null}
+
+                  {l['status'] == 'active' ? (
+                    <div class="row-actions">
+                      <button
+                        type="button"
+                        class="btn btn-primary btn-sm"
+                        disabled={busy}
+                        onClick={() {
+                          busy = true;
+                          final res = loansRepay(toInt(l['id']), 'savings');
+                          busy = false;
+                          if (truthy(get(res, 'ok', false))) {
+                            feedbackTone = 'success';
+                            feedback = 'Installment payment recorded!';
+                            data = get(res, 'data', data);
+                          } else {
+                            feedbackTone = 'danger';
+                            feedback = str(get(res, 'error', 'Payment failed.'));
+                          }
+                        }}
+                      >
+                        Pay Next Installment from Savings
+                      </button>
+                      <button
+                        type="button"
+                        class="btn btn-sm"
+                        disabled={busy}
+                        onClick={() {
+                          busy = true;
+                          final res = loansRepay(toInt(l['id']), 'cash');
+                          busy = false;
+                          if (truthy(get(res, 'ok', false))) {
+                            feedbackTone = 'success';
+                            feedback = 'Installment payment recorded!';
+                            data = get(res, 'data', data);
+                          } else {
+                            feedbackTone = 'danger';
+                            feedback = str(get(res, 'error', 'Payment failed.'));
+                          }
+                        }}
+                      >
+                        Record Cash Counter Payment
+                      </button>
+                    </div>
+                  ) : null}
+
+                  {toInt(expandedLoanId) == toInt(l['id']) && size(get(l, 'schedule', [])) > 0 ? (
+                    <div class="table-wrap" style="margin-top:12px;">
+                      <table>
+                        <thead>
+                          <tr>
+                            <th>#</th>
+                            <th>Due Date</th>
+                            <th class="num">Principal</th>
+                            <th class="num">Interest</th>
+                            <th class="num">Total Due</th>
+                            <th>Status</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {get(l, 'schedule', []).map((row) => (
+                            <tr key={row['installment']}>
+                              <td>{row['installment']}</td>
+                              <td class="mono">{row['dueDate']}</td>
+                              <td class="num">₱{fmt(row['principal'])}</td>
+                              <td class="num">₱{fmt(row['interest'])}</td>
+                              <td class="num">₱{fmt(row['total'])}</td>
+                              <td><span class={truthy(row['paid']) ? 'badge badge-success' : 'badge badge-warning'}>{truthy(row['paid']) ? 'Paid' : 'Due'}</span></td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  ) : null}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      ) : (
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">Co-Maker Guarantee Requests</h2>
+              <div class="card-sub">Loans where fellow members nominated you as a co-maker</div>
+            </div>
+          </div>
+          <div class="field" style="max-width:420px; margin-bottom:12px;">
+            <label for="cm-note">Optional Note for Response</label>
+            <input id="cm-note" value={coMakerNote} onInput={(e) { coMakerNote = e.target.value; }} placeholder="e.g., Confirmed borrower repayment capacity" />
+          </div>
+          {size(incomingCoMaker) == 0 ? (
+            <div class="empty-state">No co-maker requests assigned to you.</div>
+          ) : (
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Loan #</th>
+                    <th>Borrower</th>
+                    <th class="num">Guaranteed Amount</th>
+                    <th>Status</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {incomingCoMaker.map((r) => (
+                    <tr key={r['id']}>
+                      <td class="mono">{r['loanNumber']}</td>
+                      <td>{r['borrowerName']}</td>
+                      <td class="num">₱{fmt(r['guaranteedAmount'])}</td>
+                      <td><span class={r['status'] == 'accepted' ? 'badge badge-success' : (r['status'] == 'declined' ? 'badge badge-danger' : 'badge badge-warning')}>{r['status']}</span></td>
+                      <td>
+                        {r['status'] == 'pending' ? (
+                          <div class="row-actions">
+                            <button
+                              type="button"
+                              class="btn btn-primary btn-sm"
+                              disabled={busy}
+                              onClick={() {
+                                busy = true;
+                                final res = loansCoMakerDecision(toInt(r['id']), 'accept', coMakerNote);
+                                busy = false;
+                                if (truthy(get(res, 'ok', false))) {
+                                  coMakerNote = '';
+                                  feedbackTone = 'success';
+                                  feedback = 'Co-maker guarantee accepted.';
+                                  data = get(res, 'data', data);
+                                } else {
+                                  feedbackTone = 'danger';
+                                  feedback = str(get(res, 'error', 'Could not update co-maker status.'));
+                                }
+                              }}
+                            >Accept</button>
+                            <button
+                              type="button"
+                              class="btn btn-danger btn-sm"
+                              disabled={busy}
+                              onClick={() {
+                                busy = true;
+                                final res = loansCoMakerDecision(toInt(r['id']), 'decline', coMakerNote);
+                                busy = false;
+                                if (truthy(get(res, 'ok', false))) {
+                                  coMakerNote = '';
+                                  feedbackTone = 'success';
+                                  feedback = 'Co-maker guarantee declined.';
+                                  data = get(res, 'data', data);
+                                } else {
+                                  feedbackTone = 'danger';
+                                  feedback = str(get(res, 'error', 'Could not update co-maker status.'));
+                                }
+                              }}
+                            >Decline</button>
+                          </div>
+                        ) : (
+                          <span class="muted">{truthy(r['note']) ? r['note'] : 'Responded'}</span>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}

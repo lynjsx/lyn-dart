@@ -1,0 +1,8 @@
+{
+  "name": "shiftgrid-roster",
+  "sources": {
+    "ui": "Roster\\Ui"
+  },
+  "cache": ".lyn-cache",
+  "navigation": "spa"
+}

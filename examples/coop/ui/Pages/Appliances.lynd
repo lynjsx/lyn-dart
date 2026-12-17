@@ -1,0 +1,33 @@
+/// BayaniCoop Appliance Loans Page.
+LynNode Appliances() {
+  final m = pageMember();
+  final mid = (m['id'] as num).toInt();
+  final data = getLoanPageData(mid);
+  if (data == null) Page.redirect('/login');
+  final badges = memberBadges(mid);
+
+  final configs = data['configs'] as List;
+  Map<String, dynamic> appCfg = configs[0] as Map<String, dynamic>;
+  for (final c in configs) {
+    if (c['isAppliance'] == true && c['active'] == true) {
+      appCfg = c as Map<String, dynamic>;
+      break;
+    }
+  }
+  final apps = data['appliances'] as List;
+  final firstPrice = apps.isNotEmpty ? (apps[0]['memberPrice'] as num).toDouble() : 0.0;
+  final financed = firstPrice - 2500 > 1000 ? firstPrice - 2500 : 1000.0;
+  final quote = previewLoanQuote((appCfg['id'] as num).toInt(), financed, 12, 2500);
+
+  return (
+    <Shell
+      title="Appliance Loans"
+      subtitle="Finance Coop Mart appliances & laptops with flexible member terms"
+      activePath="/appliances"
+      member={data['member']}
+      badges={badges}
+    >
+      <AppliancePortal initial={data} appCfg={appCfg} initialQuote={quote} />
+    </Shell>
+  );
+}

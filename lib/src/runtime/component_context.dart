@@ -1,0 +1,203 @@
+/// Per-render Zone-scoped ComponentContext tracking reactive islands, minimal captured props (finding #14),
+/// embedded state scripts (H-27), live subscriptions, and full HTML page shell rendering.
+library;
+
+import 'dart:async';
+import 'dart:collection';
+import '../core/json_util.dart';
+import '../core/page.dart';
+import 'browser_runtime.dart';
+import 'html.dart';
+import 'lyn_node.dart';
+
+typedef ComponentRenderer = LynNode Function(String name, Map<String, dynamic> props);
+
+class IslandRecord {
+  final String id;
+  final String component;
+  final Map<String, dynamic> state;
+  final Map<String, dynamic> props;
+  final Map<String, dynamic> live;
+  final Map<String, dynamic> calls;
+
+  const IslandRecord({
+    required this.id,
+    required this.component,
+    required this.state,
+    required this.props,
+    this.live = const {},
+    this.calls = const {},
+  });
+}
+
+class ComponentContext {
+  static final Object _zoneKey = Object();
+
+  final ComponentRenderer? componentLookup;
+  final Map<String, String> componentJsMap;
+  final List<IslandRecord> islands = [];
+  final SplayTreeSet<String> modules = SplayTreeSet<String>();
+  final SplayTreeSet<String> dartHelpers = SplayTreeSet<String>();
+  final LinkedHashSet<String> usedComponents = LinkedHashSet<String>();
+  int _islandSeq = 0;
+
+  ComponentContext({
+    this.componentLookup,
+    this.componentJsMap = const {},
+  });
+
+  static ComponentContext? get current =>
+      Zone.current[_zoneKey] as ComponentContext?;
+
+  static R runScoped<R>(ComponentContext ctx, R Function() fn) =>
+      runZoned(fn, zoneValues: {_zoneKey: ctx});
+
+  String nextIslandId() => 'i${++_islandSeq}';
+
+  void registerIsland({
+    required String id,
+    required String component,
+    required Map<String, dynamic> state,
+    required Map<String, dynamic> props,
+    Map<String, dynamic> live = const {},
+    Map<String, dynamic> calls = const {},
+    Iterable<String> modules = const [],
+    Iterable<String> dartHelpers = const [],
+  }) {
+    islands.add(IslandRecord(
+      id: id,
+      component: component,
+      state: state,
+      props: props,
+      live: live,
+      calls: calls,
+    ));
+    usedComponents.add(component);
+    this.modules.addAll(modules);
+    this.dartHelpers.addAll(dartHelpers);
+  }
+
+  /// Minimal state projection (finding #14): projects a server map or list of maps
+  /// down to only the specific keys that browser handlers/bindings actually read.
+  static dynamic projectKeys(dynamic value, List<String> keys) {
+    if (keys.isEmpty || value == null) return null;
+    if (value is Map) {
+      final out = <String, dynamic>{};
+      for (final k in keys) {
+        if (value.containsKey(k)) {
+          out[k] = value[k];
+        }
+      }
+      return out;
+    }
+    if (value is List) {
+      return value.map((item) => item is Map ? projectKeys(item, keys) : item).toList();
+    }
+    return value;
+  }
+
+  /// Emits `<script type="application/json" data-pe-state="iN">...</script>` blocks
+  /// with safe embedded JSON escaping (H-27).
+  String renderStateScripts() {
+    if (islands.isEmpty) return '';
+    final sb = StringBuffer();
+    for (final isl in islands) {
+      final payload = <String, dynamic>{
+        'state': isl.state,
+        'props': isl.props,
+        if (isl.live.isNotEmpty) 'live': isl.live,
+        if (isl.calls.isNotEmpty) 'calls': isl.calls,
+      };
+      sb.writeln(
+        '<script type="application/json" data-pe-state="${Html.escape(isl.id)}">${LynJson.encodeEmbedded(payload)}</script>',
+      );
+    }
+    return sb.toString();
+  }
+
+  String renderComponentJs() {
+    final sb = StringBuffer();
+    for (final comp in usedComponents) {
+      final js = componentJsMap[comp];
+      if (js != null && js.isNotEmpty) {
+        sb.write(js);
+      }
+    }
+    return sb.toString();
+  }
+
+  /// Renders a full HTML5 document wrapping rendered page body, metadata, CSRF token,
+  /// RBAC permissions meta, and tree-shaken runtime script tags (0 bytes on static pages).
+  String renderDocument({
+    required String bodyHtml,
+    String defaultTitle = 'Lyn Dart App',
+    String navigation = 'spa',
+    List<String> layouts = const [],
+    String version = '',
+    String? csrfToken,
+    List<String>? permissions,
+    bool dev = false,
+    String hmrUrl = '/_lyn/hmr',
+    String rpcUrl = '/_lyn/rpc',
+    String assetBase = '/_lyn/assets',
+    String? nonce,
+  }) {
+    final page = Page.current;
+    final title = page.titleValue.isNotEmpty ? page.titleValue : defaultTitle;
+    final spa = navigation == 'spa';
+    final ver = version.isNotEmpty ? version : BrowserRuntime.version();
+    final hasIslands = islands.isNotEmpty;
+
+    final head = StringBuffer();
+    head.writeln('  <meta charset="utf-8">');
+    head.writeln('  <meta name="viewport" content="width=device-width, initial-scale=1">');
+    head.writeln('  <title>${Html.escape(title)}</title>');
+    if (spa) {
+      head.writeln('  <meta name="lyn-navigation" content="spa">');
+      head.writeln('  <meta name="lyn-layouts" content="${Html.escape(layouts.join(','))}">');
+      head.writeln('  <meta name="lyn-version" content="${Html.escape(ver)}">');
+    }
+    if (rpcUrl != '/_lyn/rpc') {
+      head.writeln('  <meta name="lyn-rpc" content="${Html.escape(rpcUrl)}">');
+    }
+    if (csrfToken != null && csrfToken.isNotEmpty) {
+      head.writeln('  <meta name="csrf-token" content="${Html.escape(csrfToken)}">');
+    }
+    if (permissions != null) {
+      head.writeln(
+        '  <meta name="lyn-permissions" content="${Html.escape(LynJson.encode(permissions))}">',
+      );
+    }
+    if (dev) {
+      head.writeln('  <meta name="lyn-hmr" content="${Html.escape(hmrUrl)}">');
+    }
+    page.metaTags.forEach((k, v) {
+      head.writeln('  <meta name="${Html.escape(k)}" content="${Html.escape(v)}">');
+    });
+    for (final raw in page.headTags) {
+      head.writeln('  $raw');
+    }
+
+    final scripts = BrowserRuntime.runtimeTags(
+      modules: modules,
+      usedDart: dartHelpers,
+      compJs: renderComponentJs(),
+      assetBase: assetBase,
+      dev: dev,
+      spa: spa,
+      hasIslands: hasIslands,
+      stateHtml: renderStateScripts(),
+      nonce: nonce,
+    );
+
+    final wrappedBody = layouts.isEmpty && spa
+        ? '<lyn-slot data-pe-slot="">$bodyHtml</lyn-slot>'
+        : bodyHtml;
+
+    return '<!doctype html>\n'
+        '<html lang="en">\n'
+        '<head>\n$head</head>\n'
+        '<body>\n$wrappedBody\n$scripts</body>\n'
+        '</html>\n';
+  }
+}

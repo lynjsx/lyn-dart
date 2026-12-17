@@ -1,0 +1,28 @@
+/// Pagination: standalone reactive page navigation bar.
+LynNode Pagination({
+  int total = 0,
+  int perPage = 15,
+  int initialPage = 1,
+}) {
+  var page = state(max(1, initialPage));
+  final lastPage = max(1, ceilDiv(total, max(1, perPage)));
+  final cur = max(1, min(lastPage, page));
+
+  return (
+    <nav aria-label="Pagination" style="display:flex;align-items:center;gap:8px;font:13px ui-sans-serif,system-ui,sans-serif">
+      <button
+        type="button"
+        disabled={cur <= 1}
+        onClick={() { page = max(1, cur - 1); }}
+        style="padding:5px 10px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;cursor:pointer"
+      >Previous</button>
+      <span style="color:#475569">Page <strong>{cur}</strong> of <strong>{lastPage}</strong> ({total} total)</span>
+      <button
+        type="button"
+        disabled={cur >= lastPage}
+        onClick={() { page = min(lastPage, cur + 1); }}
+        style="padding:5px 10px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;cursor:pointer"
+      >Next</button>
+    </nav>
+  );
+}

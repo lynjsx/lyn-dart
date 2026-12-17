@@ -1,0 +1,77 @@
+/// AST nodes for JSX markup embedded in .lynd Dart source files.
+library;
+
+class JsxAttr {
+  final String name;
+  final String? value; // literal text or Dart expression code
+  final bool isExpr;
+  final bool isBoolShorthand;
+  final int line;
+  final int col;
+
+  const JsxAttr({
+    required this.name,
+    this.value,
+    this.isExpr = false,
+    this.isBoolShorthand = false,
+    this.line = 1,
+    this.col = 1,
+  });
+
+  bool get isEvent =>
+      name.length > 2 &&
+      name.startsWith('on') &&
+      name.codeUnitAt(2) >= 65 &&
+      name.codeUnitAt(2) <= 90;
+
+  String get eventName {
+    final lower = name.substring(2).toLowerCase();
+    return lower == 'doubleclick' ? 'dblclick' : lower;
+  }
+}
+
+sealed class JsxNode {
+  final int line;
+  final int col;
+  const JsxNode(this.line, this.col);
+}
+
+class JsxElement extends JsxNode {
+  final String tag; // '' for fragment <>...</>
+  final List<JsxAttr> attrs;
+  final List<JsxNode> children;
+  final bool selfClosing;
+
+  const JsxElement({
+    required this.tag,
+    required this.attrs,
+    required this.children,
+    this.selfClosing = false,
+    int line = 1,
+    int col = 1,
+  }) : super(line, col);
+
+  bool get isFragment => tag.isEmpty;
+
+  bool get isComponent =>
+      tag.isNotEmpty &&
+      tag.codeUnitAt(0) >= 65 &&
+      tag.codeUnitAt(0) <= 90;
+
+  JsxAttr? attr(String name) {
+    for (final a in attrs) {
+      if (a.name == name) return a;
+    }
+    return null;
+  }
+}
+
+class JsxText extends JsxNode {
+  final String text;
+  const JsxText(this.text, {int line = 1, int col = 1}) : super(line, col);
+}
+
+class JsxExpr extends JsxNode {
+  final String code;
+  const JsxExpr(this.code, {int line = 1, int col = 1}) : super(line, col);
+}

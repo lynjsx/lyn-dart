@@ -1,0 +1,269 @@
+/// ShiftGrid Staff & Departments directory page with utilization bars, filters, and Employee modal.
+LynNode Staff({String dept = 'ALL', String q = ''}) {
+  final user = current_persona();
+  if (user == null) {
+    Page.redirect('/login');
+  }
+  final isManager = user['role'] == 'manager' || user['role'] == 'lead';
+
+  var dir = live(list_staff_directory());
+  var toast = context('toast', '');
+
+  var deptFilter = state(upper(dept != '' ? dept : 'ALL'));
+  var search = state(q);
+
+  final allEmps = get(dir, 'employees', []);
+  final allDepts = get(dir, 'departments', []);
+  Page.title('Staff & Departments (' + str(size(allEmps)) + ') — ShiftGrid');
+
+  final needle = lower(trim(search));
+  final filtered = where(
+    allEmps,
+    (e) => (deptFilter == 'ALL' || e['dept_code'] == deptFilter) &&
+        (needle == '' || contains(lower(str(e['name']) + ' ' + str(e['title']) + ' ' + str(e['skills'])), needle)),
+  );
+
+  final firstDeptId = size(allDepts) > 0 ? toInt(get(allDepts[0], 'id', 1)) : 1;
+  var modalOpen = state(false);
+  var modalZ = state(zIndex('modal'));
+  var eId = state(0);
+  var eName = state('');
+  var eEmail = state('');
+  var eDeptId = state(firstDeptId);
+  var eRole = state('staff');
+  var eTitle = state('');
+  var eRate = state(32.0);
+  var eMax = state(40);
+  var eSkills = state('');
+  var eErr = state('');
+  var eBusy = state(false);
+
+  final openAdd = () {
+    eId = 0;
+    eName = '';
+    eEmail = '';
+    eDeptId = firstDeptId;
+    eRole = 'staff';
+    eTitle = '';
+    eRate = 32.0;
+    eMax = 40;
+    eSkills = '';
+    eErr = '';
+    modalZ = zIndexNext('modal');
+    modalOpen = true;
+  };
+
+  final openEdit = (dynamic emp) {
+    eId = toInt(emp['id']);
+    eName = str(emp['name']);
+    eEmail = str(emp['email']);
+    eDeptId = toInt(emp['department_id']);
+    eRole = str(emp['role']);
+    eTitle = str(emp['title']);
+    eRate = toDouble(emp['hourly_rate']);
+    eMax = toInt(emp['max_hours_week']);
+    eSkills = str(emp['skills']);
+    eErr = '';
+    modalZ = zIndexNext('modal');
+    modalOpen = true;
+  };
+
+  final closeModal = () {
+    zIndexRelease('modal', modalZ);
+    modalOpen = false;
+  };
+
+  final submitEmp = (e) {
+    e.preventDefault();
+    eBusy = true;
+    eErr = '';
+    try {
+      save_employee(
+        toInt(eId),
+        eName,
+        eEmail,
+        toInt(eDeptId),
+        eRole,
+        eTitle,
+        toDouble(eRate),
+        toInt(eMax),
+        eSkills,
+      );
+      dir = list_staff_directory();
+      toast = toInt(eId) > 0 ? 'Updated ' + eName + '.' : 'Added ' + eName + ' to roster.';
+      closeModal();
+    } catch (err) {
+      eErr = str(err);
+    }
+    eBusy = false;
+  };
+
+  final toggleEmp = (int id) {
+    try {
+      final active = toggle_employee_active(id);
+      dir = list_staff_directory();
+      toast = truthy(active) ? 'Employee reactivated.' : 'Employee deactivated.';
+    } catch (err) {
+      toast = str(err);
+    }
+  };
+
+  return (
+    <div class="page">
+      <header class="page-head">
+        <div>
+          <h1>Staff &amp; Departments</h1>
+          <p class="muted">Utilization for week of {get(dir, 'weekLabel', '')} · Skills, pay rates &amp; weekly hour caps</p>
+        </div>
+        {isManager ? (
+          <button type="button" class="btn btn-primary" onClick={openAdd}>+ Add Employee</button>
+        ) : null}
+      </header>
+
+      <section class="dept-cards">
+        {allDepts.map((d) => (
+          <button
+            key={d['id']}
+            type="button"
+            class={'dept-card' + (deptFilter == d['code'] ? ' active' : '')}
+            onClick={() {
+              deptFilter = deptFilter == d['code'] ? 'ALL' : str(d['code']);
+              navigate('/staff' + (deptFilter != 'ALL' ? '?dept=' + urlencode(deptFilter) : ''), shallow: true);
+            }}
+          >
+            <div class="row-between">
+              <strong><span class="dot" style={'background:' + str(d['color'])}></span>{d['name']}</strong>
+              <span class="pill pill-subtle">{d['code']}</span>
+            </div>
+            <div class="small muted">Min {d['min_daily_staff']}/day · Budget ${formatNumber(d['weekly_budget'], 0)}/wk</div>
+          </button>
+        ))}
+      </section>
+
+      <div class="toolbar">
+        <input
+          type="search"
+          class="search-input"
+          placeholder="Search staff by name, title, or skill (e.g. ACLS)..."
+          value={search}
+          onInput={(e) { search = e.target.value; }}
+        />
+        {deptFilter != 'ALL' ? (
+          <button type="button" class="btn btn-sm btn-ghost" onClick={() { deptFilter = 'ALL'; navigate('/staff', shallow: true); }}>
+            Clear {deptFilter} Filter
+          </button>
+        ) : null}
+      </div>
+
+      <div class="staff-grid">
+        {filtered.map((emp) => (
+          <article key={emp['id']} class={'staff-card' + (!truthy(emp['active']) ? ' inactive' : '')}>
+            <div class="row-between">
+              <div class="row-gap">
+                <div class="avatar" style={'background:' + str(emp['dept_color'])}>
+                  {upper(substring(str(emp['name']), 0, 2))}
+                </div>
+                <div>
+                  <strong>{emp['name']}</strong>
+                  <div class="small muted">{emp['title']} · {emp['dept_code']}</div>
+                </div>
+              </div>
+              <span class={'pill ' + (truthy(emp['active']) ? 'pill-ok' : 'pill-subtle')}>
+                {truthy(emp['active']) ? upper(str(emp['role'])) : 'INACTIVE'}
+              </span>
+            </div>
+
+            <div class="staff-stats">
+              <div><span class="muted">Rate</span><strong>${formatNumber(emp['hourly_rate'], 2)}/h</strong></div>
+              <div><span class="muted">Cap</span><strong>{emp['max_hours_week']}h/wk</strong></div>
+              <div><span class="muted">Scheduled</span><strong>{emp['week_hours']}h ({emp['util_pct']}%)</strong></div>
+            </div>
+
+            <div class="progress-track">
+              <div
+                class={'progress-fill' + (toInt(emp['util_pct']) > 100 ? ' fill-danger' : '')}
+                style={'width:' + str(min(100, toInt(emp['util_pct']))) + '%'}
+              ></div>
+            </div>
+
+            <div class="skill-row">
+              {get(emp, 'skill_list', []).map((sk) => <span key={sk} class="pill pill-subtle">{sk}</span>)}
+            </div>
+
+            {isManager ? (
+              <div class="row-between" style="margin-top:10px">
+                <button type="button" class="btn btn-sm btn-ghost" onClick={() { openEdit(emp); }}>Edit Profile</button>
+                <button type="button" class="btn btn-sm btn-ghost" onClick={() { toggleEmp(toInt(emp['id'])); }}>
+                  {truthy(emp['active']) ? 'Deactivate' : 'Reactivate'}
+                </button>
+              </div>
+            ) : null}
+          </article>
+        ))}
+      </div>
+
+      {modalOpen ? (
+        <div class="modal-backdrop" style={'z-index:' + str(modalZ)} onClick={closeModal}>
+          <div class="modal-card" role="dialog" aria-modal="true" onClick={(e) { e.stopPropagation(); }}>
+            <div class="modal-head">
+              <h2>{toInt(eId) > 0 ? 'Edit Employee' : 'Add Employee'}</h2>
+              <button type="button" class="btn btn-sm btn-ghost" onClick={closeModal}>×</button>
+            </div>
+            <form onSubmit={submitEmp} class="stack">
+              <div class="form-grid">
+                <label class="field">
+                  <span>Full Name</span>
+                  <input type="text" value={eName} onInput={(e) { eName = e.target.value; }} required />
+                </label>
+                <label class="field">
+                  <span>Work Email</span>
+                  <input type="email" value={eEmail} onInput={(e) { eEmail = e.target.value; }} required />
+                </label>
+                <label class="field">
+                  <span>Department</span>
+                  <select value={eDeptId} onChange={(e) { eDeptId = toInt(e.target.value); }}>
+                    {allDepts.map((d) => <option key={d['id']} value={d['id']}>{d['name']}</option>)}
+                  </select>
+                </label>
+                <label class="field">
+                  <span>Role</span>
+                  <select value={eRole} onChange={(e) { eRole = e.target.value; }}>
+                    <option value="staff">Staff</option>
+                    <option value="lead">Lead</option>
+                    <option value="manager">Manager</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span>Job Title</span>
+                  <input type="text" value={eTitle} onInput={(e) { eTitle = e.target.value; }} required />
+                </label>
+                <label class="field">
+                  <span>Hourly Rate (USD)</span>
+                  <input type="number" step="0.5" min="10" value={eRate} onInput={(e) { eRate = toDouble(e.target.value); }} required />
+                </label>
+                <label class="field">
+                  <span>Max Hours / Week</span>
+                  <input type="number" min="8" max="72" value={eMax} onInput={(e) { eMax = toInt(e.target.value); }} required />
+                </label>
+                <label class="field">
+                  <span>Skills (comma-separated)</span>
+                  <input type="text" value={eSkills} onInput={(e) { eSkills = e.target.value; }} placeholder="ACLS,Triage,EHR" />
+                </label>
+              </div>
+              {eErr != '' ? <div class="alert alert-danger">{eErr}</div> : null}
+              <div class="modal-foot">
+                <span></span>
+                <div class="row-gap">
+                  <button type="button" class="btn btn-ghost" onClick={closeModal}>Cancel</button>
+                  <button type="submit" class="btn btn-primary" disabled={eBusy}>
+                    {eBusy ? 'Saving...' : 'Save Employee'}
+                  </button>
+                </div>
+              </div>
+            </form>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}

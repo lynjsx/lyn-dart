@@ -1,0 +1,23 @@
+.DS_Store
+.dart_tool/
+.packages
+build/
+pubspec.lock
+.lyn-cache/
+node_modules/
+coverage/
+
+# Secrets and local data (H-34)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.sqlite
+*.sqlite3
+*.sqlite-journal
+*.sqlite-wal
+*.sqlite-shm
+*.db
+/storage/

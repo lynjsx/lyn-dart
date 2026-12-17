@@ -1,0 +1,306 @@
+/// BayaniCoop Cooperative Raffle Draws Portal — Live Prize Draws, Ticket Issuance & Campaign Builder.
+
+Map<String, dynamic> submitNewRaffleCampaign(String title, String description, String drawDate, String prizesText) {
+  final m = requireActiveMember();
+  if (m == null) return {'ok': false, 'error': 'Sign in required.'};
+  return createRaffleCampaign((m['id'] as num).toInt(), {
+    'title': title,
+    'description': description,
+    'drawDate': drawDate,
+    'prizesText': prizesText,
+  });
+}
+
+Map<String, dynamic> submitRaffleTickets(int campaignId, int targetMemberId, int count, String reason) {
+  final m = requireActiveMember();
+  if (m == null) return {'ok': false, 'error': 'Sign in required.'};
+  return issueRaffleTickets((m['id'] as num).toInt(), campaignId, targetMemberId, count, reason);
+}
+
+Map<String, dynamic> submitRaffleBulkTickets(int campaignId, double amountPerTicket) {
+  final m = requireActiveMember();
+  if (m == null) return {'ok': false, 'error': 'Sign in required.'};
+  return bulkIssueSavingsTickets((m['id'] as num).toInt(), campaignId, amountPerTicket);
+}
+
+Map<String, dynamic> submitRaffleDraw(int campaignId, int prizeIndex) {
+  final m = requireActiveMember();
+  if (m == null) return {'ok': false, 'error': 'Sign in required.'};
+  return drawRafflePrize((m['id'] as num).toInt(), campaignId, prizeIndex);
+}
+
+Map<String, dynamic> fetchRafflesRefresh() {
+  final m = requireActiveMember();
+  if (m == null) throw StateError('Unauthorized');
+  return getRafflesData((m['id'] as num).toInt());
+}
+
+LynNode RafflesPortal({Map<String, dynamic> initial = const {}}) {
+  final initRaffles = get(initial, 'raffles', []);
+  final initMembers = get(initial, 'activeMembers', []);
+  final firstCampId = size(initRaffles) > 0 ? toInt(get(initRaffles[0], 'id', 1)) : 1;
+  final firstMemId = size(initMembers) > 0 ? toInt(get(initMembers[0], 'id', 1)) : 1;
+
+  var data = state(<String, dynamic>{...initial});
+  var selectedCampaignId = state(firstCampId);
+  var targetMemberId = state(firstMemId);
+  var ticketCount = state('2');
+  var ticketReason = state('Store Promo Bonus');
+  var newTitle = state('');
+  var newDate = state('2026-12-30');
+  var newDesc = state('');
+  var newPrizes = state('Grand Prize: Smart Inverter TV\n2nd Prize: ₱10,000 Savings Credit\n3rd Prize: Rice Cooker & Grocery Pack');
+  var drawingLabel = state('');
+  var busy = state(false);
+  var feedback = state('');
+  var feedbackTone = state('info');
+
+  final bulkThreshold = 10000;
+  final actor = get(initial, 'actor', {});
+  final actorId = toInt(get(actor, 'id', 0));
+  final canManage = truthy(get(actor, 'isEmployee', false)) || truthy(get(actor, 'isDirector', false));
+  final raffles = get(data, 'raffles', []);
+  final campaign = find(raffles, (r) => toInt(r['id']) == toInt(selectedCampaignId)) ??
+      (size(raffles) > 0 ? raffles[0] : null);
+  final tickets = campaign != null ? get(campaign, 'tickets', []) : [];
+  final prizes = campaign != null ? get(campaign, 'prizes', []) : [];
+  final myTickets = where(tickets, (t) => toInt(t['memberId']) == actorId);
+
+  return (
+    <div style="display:flex; flex-direction:column; gap:20px;">
+      {drawingLabel != '' ? <div class="alert alert-info"><strong>{drawingLabel}</strong></div> : null}
+      {feedback != '' ? <div class={'alert alert-' + feedbackTone}>{feedback}</div> : null}
+
+      <div class="tabs">
+        {raffles.map((r) => (
+          <button
+            key={r['id']}
+            type="button"
+            class={campaign != null && toInt(campaign['id']) == toInt(r['id']) ? 'tab-btn active' : 'tab-btn'}
+            onClick={() { selectedCampaignId = toInt(r['id']); }}
+          >
+            {r['title']} ({r['status']})
+          </button>
+        ))}
+      </div>
+
+      {campaign != null ? (
+        <div style="display:flex; flex-direction:column; gap:20px;">
+          <div class="grid grid-3">
+            <div class="stat-card">
+              <span class="stat-label">Draw Date</span>
+              <span class="stat-value" style="font-size:1.25rem;">{campaign['drawDate']}</span>
+              <span class="stat-note">{campaign['description']}</span>
+            </div>
+            <div class="stat-card">
+              <span class="stat-label">Total Drum Entries</span>
+              <span class="stat-value">{size(tickets)}</span>
+              <span class="stat-note">Unique verified raffle stubs</span>
+            </div>
+            <div class="stat-card">
+              <span class="stat-label">Your Active Stubs</span>
+              <span class="stat-value">{size(myTickets)}</span>
+              <span class="stat-note">{size(myTickets) > 0 ? join(map(myTickets, (t) => str(t['ticketNo'])), ', ') : 'No stubs yet'}</span>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Prize Tiers &amp; Live Raffle Draw</h2>
+                <div class="card-sub">Cryptographically random selection using server-side Random.secure()</div>
+              </div>
+              <span class={campaign['status'] == 'completed' ? 'badge badge-success' : 'badge badge-info'}>{campaign['status']}</span>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Tier</th>
+                    <th>Prize</th>
+                    <th>Winning Ticket</th>
+                    <th>Winner</th>
+                    <th>Draw</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {size(prizes) > 0 ? range(0, size(prizes) - 1).map((idx) => (
+                    <tr key={idx}>
+                      <td><strong>{get(prizes[idx], 'tier', '')}</strong></td>
+                      <td>{get(prizes[idx], 'prizeName', '')}</td>
+                      <td class="mono">{str(get(prizes[idx], 'winnerTicketNo', '')) != '' ? get(prizes[idx], 'winnerTicketNo', '') : '—'}</td>
+                      <td>{str(get(prizes[idx], 'winnerName', '')) != '' ? <strong>{get(prizes[idx], 'winnerName', '')}</strong> : <span class="muted">Awaiting draw</span>}</td>
+                      <td>
+                        {canManage && str(get(prizes[idx], 'winnerTicketNo', '')) == '' ? (
+                          <button
+                            type="button"
+                            class="btn btn-primary btn-sm"
+                            disabled={busy}
+                            onClick={() {
+                              busy = true;
+                              drawingLabel = 'Spinning the raffle drum for ' + str(get(prizes[idx], 'tier', '')) + '...';
+                              final res = submitRaffleDraw(toInt(campaign['id']), idx);
+                              busy = false;
+                              drawingLabel = '';
+                              if (!truthy(get(res, 'ok', false))) {
+                                feedbackTone = 'danger';
+                                feedback = str(get(res, 'error', 'Draw failed.'));
+                              } else {
+                                final w = get(res, 'winner', {});
+                                feedbackTone = 'success';
+                                feedback = 'Winner Drawn! Ticket ' + str(get(w, 'winnerTicketNo', '')) + ' — ' + str(get(w, 'winnerName', '')) + ' won ' + str(get(w, 'prizeName', '')) + '!';
+                                data = fetchRafflesRefresh();
+                              }
+                            }}
+                          >Draw Winner</button>
+                        ) : (str(get(prizes[idx], 'winnerTicketNo', '')) != '' ? <span class="badge badge-success">Awarded</span> : null)}
+                      </td>
+                    </tr>
+                  )) : null}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {canManage && campaign['status'] == 'open' ? (
+            <div class="grid grid-2">
+              <div class="card">
+                <div class="card-header">
+                  <h2 class="card-title">Issue Raffle Tickets</h2>
+                  <button
+                    type="button"
+                    class="btn btn-sm"
+                    disabled={busy}
+                    onClick={() {
+                      busy = true;
+                      final res = submitRaffleBulkTickets(toInt(campaign['id']), toDouble(bulkThreshold));
+                      busy = false;
+                      if (!truthy(get(res, 'ok', false))) {
+                        feedbackTone = 'danger';
+                        feedback = str(get(res, 'error', 'Bulk issue failed.'));
+                      } else {
+                        feedbackTone = 'success';
+                        feedback = 'Bulk-issued ' + str(get(res, 'totalIssued', 0)) + ' tickets based on member savings!';
+                        data = fetchRafflesRefresh();
+                      }
+                    }}
+                  >Bulk Issue (1 per ₱{fmt(bulkThreshold)})</button>
+                </div>
+                <form
+                  class="form-grid"
+                  onSubmit={(e) {
+                    e.preventDefault();
+                    busy = true;
+                    final res = submitRaffleTickets(toInt(campaign['id']), toInt(targetMemberId), toInt(ticketCount), ticketReason);
+                    busy = false;
+                    if (!truthy(get(res, 'ok', false))) {
+                      feedbackTone = 'danger';
+                      feedback = str(get(res, 'error', 'Could not issue tickets.'));
+                    } else {
+                      feedbackTone = 'success';
+                      feedback = 'Issued ' + str(get(res, 'issued', 0)) + ' ticket(s)!';
+                      data = fetchRafflesRefresh();
+                    }
+                  }}
+                >
+                  <div class="field">
+                    <label for="rf-mem">Member</label>
+                    <select id="rf-mem" value={str(targetMemberId)} onChange={(e) { targetMemberId = toInt(e.target.value); }}>
+                      {get(data, 'activeMembers', []).map((am) => (
+                        <option key={am['id']} value={str(am['id'])}>{am['name']} ({am['memberCode']})</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label for="rf-qty">Ticket Count</label>
+                    <input id="rf-qty" type="number" min="1" max="25" value={ticketCount} onInput={(e) { ticketCount = e.target.value; }} />
+                  </div>
+                  <div class="field full">
+                    <label for="rf-rsn">Reason</label>
+                    <input id="rf-rsn" value={ticketReason} onInput={(e) { ticketReason = e.target.value; }} />
+                  </div>
+                  <div class="field full">
+                    <button class="btn btn-primary" type="submit" disabled={busy}>Issue Tickets</button>
+                  </div>
+                </form>
+              </div>
+
+              <div class="card">
+                <div class="card-header">
+                  <h2 class="card-title">Create New Raffle Campaign</h2>
+                </div>
+                <form
+                  class="form-grid"
+                  onSubmit={(e) {
+                    e.preventDefault();
+                    busy = true;
+                    final res = submitNewRaffleCampaign(newTitle, newDesc, newDate, newPrizes);
+                    busy = false;
+                    if (!truthy(get(res, 'ok', false))) {
+                      feedbackTone = 'danger';
+                      feedback = str(get(res, 'error', 'Could not create campaign.'));
+                    } else {
+                      newTitle = '';
+                      newDesc = '';
+                      feedbackTone = 'success';
+                      feedback = 'New raffle campaign created!';
+                      data = fetchRafflesRefresh();
+                    }
+                  }}
+                >
+                  <div class="field">
+                    <label for="nc-title">Campaign Title</label>
+                    <input id="nc-title" value={newTitle} onInput={(e) { newTitle = e.target.value; }} required placeholder="Q1 Coop Bonanza" />
+                  </div>
+                  <div class="field">
+                    <label for="nc-date">Draw Date</label>
+                    <input id="nc-date" type="date" value={newDate} onInput={(e) { newDate = e.target.value; }} required />
+                  </div>
+                  <div class="field full">
+                    <label for="nc-desc">Eligibility Rule</label>
+                    <input id="nc-desc" value={newDesc} onInput={(e) { newDesc = e.target.value; }} placeholder="1 ticket per ₱5,000 savings deposit" />
+                  </div>
+                  <div class="field full">
+                    <label for="nc-pr">Prizes (One per line)</label>
+                    <textarea id="nc-pr" rows="3" value={newPrizes} onInput={(e) { newPrizes = e.target.value; }}></textarea>
+                  </div>
+                  <div class="field full">
+                    <button class="btn btn-primary" type="submit" disabled={busy}>Launch Campaign</button>
+                  </div>
+                </form>
+              </div>
+            </div>
+          ) : null}
+
+          <div class="card">
+            <div class="card-header">
+              <h2 class="card-title">Issued Ticket Drum ({size(tickets)})</h2>
+            </div>
+            <div class="table-wrap" style="max-height:260px; overflow-y:auto;">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Ticket #</th>
+                    <th>Member</th>
+                    <th>Qualification</th>
+                    <th>Issued</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {tickets.map((t) => (
+                    <tr key={t['id']}>
+                      <td class="mono"><strong>{t['ticketNo']}</strong></td>
+                      <td>{t['memberName']}</td>
+                      <td>{t['reason']}</td>
+                      <td class="mono">{substring(str(t['issuedAt']), 0, 10)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}

@@ -1,0 +1,1149 @@
+/// SprintFlow — Core Kanban Engine, SQLite Schema, Seed Data (3 projects, 6 users, 5 sprints, 26 tasks),
+/// Atomic Drag-and-Drop Reordering, Durable Queue Jobs, Mailer Digest, Cron Schedule, RBAC & RPC Actions.
+import 'dart:convert';
+import 'dart:io';
+
+bool _kanbanBooted = false;
+String _kanbanDataDir = '';
+
+String kanbanDataDir() {
+  if (_kanbanDataDir.isEmpty) {
+    final envDir = Env.get('KANBAN_DATA_DIR')?.trim();
+    _kanbanDataDir = (envDir != null && envDir.isNotEmpty)
+        ? envDir
+        : '${Directory.current.path}/examples/kanban/data';
+    Directory('$_kanbanDataDir/storage').createSync(recursive: true);
+  }
+  return _kanbanDataDir;
+}
+
+String _isoDateOffset(int days) {
+  final dt = DateTime.now().add(Duration(days: days));
+  return '${dt.year.toString().padLeft(4, '0')}-${dt.month.toString().padLeft(2, '0')}-${dt.day.toString().padLeft(2, '0')}';
+}
+
+String _fmtTime(int epochSec) {
+  final dt = DateTime.fromMillisecondsSinceEpoch(epochSec * 1000).toLocal();
+  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  return '${months[dt.month - 1]} ${dt.day}, ${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}';
+}
+
+void ensureKanbanBoot() {
+  if (_kanbanBooted && Db.hasConnection && Schema.hasTable('tasks')) return;
+  final dir = kanbanDataDir();
+  if (!Db.hasConnection) {
+    Db.connect('sqlite:$dir/kanban.sqlite');
+  }
+  if (!Schema.hasTable('users')) {
+    Schema.create('users', (t) {
+      t.id();
+      t.string('name', 120);
+      t.string('email', 160).unique();
+      t.string('password_hash', 255);
+      t.string('role', 30).defaultValue('member');
+      t.string('title', 120).defaultValue('Engineer');
+      t.string('avatar_color', 20).defaultValue('#6366f1');
+      t.integer('capacity_pts').defaultValue(18);
+    });
+    Schema.create('projects', (t) {
+      t.id();
+      t.string('code', 20).unique();
+      t.string('name', 120);
+      t.text('description').nullable();
+      t.string('color', 20).defaultValue('#6366f1');
+      t.integer('lead_id').nullable();
+      t.integer('next_seq').defaultValue(101);
+      t.integer('created_at').defaultValue(0);
+    });
+    Schema.create('columns', (t) {
+      t.id();
+      t.integer('project_id').index();
+      t.string('slug', 60);
+      t.string('name', 80);
+      t.string('color', 20).defaultValue('#6366f1');
+      t.integer('wip_limit').defaultValue(0);
+      t.integer('position').defaultValue(10);
+      t.integer('is_done').defaultValue(0);
+    });
+    Schema.create('sprints', (t) {
+      t.id();
+      t.integer('project_id').index();
+      t.string('name', 120);
+      t.text('goal').nullable();
+      t.string('start_date', 20);
+      t.string('end_date', 20);
+      t.string('status', 30).defaultValue('planned');
+    });
+    Schema.create('tasks', (t) {
+      t.id();
+      t.integer('project_id').index();
+      t.integer('column_id').index();
+      t.integer('sprint_id').nullable();
+      t.string('code', 30).unique();
+      t.string('title', 200);
+      t.text('description').nullable();
+      t.string('priority', 20).defaultValue('medium');
+      t.string('type', 20).defaultValue('feature');
+      t.integer('story_points').defaultValue(3);
+      t.integer('assignee_id').nullable();
+      t.integer('reporter_id').nullable();
+      t.string('due_date', 20).nullable();
+      t.string('labels', 200).defaultValue('');
+      t.integer('position').defaultValue(10);
+      t.text('checklist_json').defaultValue('[]');
+      t.integer('created_at').defaultValue(0);
+      t.integer('updated_at').defaultValue(0);
+    });
+    Schema.create('task_comments', (t) {
+      t.id();
+      t.integer('task_id').index();
+      t.integer('user_id');
+      t.text('body');
+      t.integer('created_at').defaultValue(0);
+    });
+    Schema.create('task_attachments', (t) {
+      t.id();
+      t.integer('task_id').index();
+      t.integer('user_id');
+      t.string('file_name', 200);
+      t.string('storage_path', 255);
+      t.string('mime_type', 120);
+      t.integer('size_bytes').defaultValue(0);
+      t.integer('created_at').defaultValue(0);
+    });
+    Schema.create('activities', (t) {
+      t.id();
+      t.integer('project_id').index();
+      t.integer('task_id').nullable();
+      t.string('actor_name', 120);
+      t.string('action', 60);
+      t.text('summary');
+      t.integer('created_at').defaultValue(0);
+    });
+  }
+
+  Storage.register(
+    'local',
+    LocalDisk(
+      '$dir/storage',
+      baseUrl: '/storage',
+      signingSecret: Env.get('APP_KEY') ?? 'sprintflow-dev-signing-key-32bytes!!',
+    ),
+  );
+  Mailer.use(LogMailTransport('$dir/mail.log'));
+
+  Auth.defineGate('manage_board', (u, args) => u is Map && const {'admin', 'lead'}.contains(u['role']));
+  Auth.defineGate('admin_workspace', (u, args) => u is Map && u['role'] == 'admin');
+
+  for (final ch in const ['projects', 'columns', 'sprints', 'tasks', 'users', 'task_comments', 'task_attachments', 'activities', '_lyn_job_progress']) {
+    Live.allow(ch);
+  }
+  LynQueue.registerJobGuard((jid, ownerId) {
+    final u = currentUser();
+    return u != null && ownerId != null && ownerId == u['id'].toString();
+  });
+
+  LynQueue.register('auto_balance_sprint', _runAutoBalanceJob);
+  LynQueue.register('export_project_csv', _runExportCsvJob);
+
+  if (LynSchedule.list().isEmpty) {
+    LynSchedule.call('prune-live-events', '0 * * * *', () {
+      Live.prune(3600);
+    }, withoutOverlapping: true);
+    LynSchedule.call('overdue-task-audit', '30 8 * * 1-5', () {
+      final today = _isoDateOffset(0);
+      final overdue = Db.table('tasks').where('due_date', '<', today).count();
+      logKanbanActivity(1, null, 'Cron Scheduler', 'cron_check', 'Scheduled overdue audit found $overdue task(s) past due date');
+    }, withoutOverlapping: true);
+  }
+
+  AdminRegistry.group('Dashboard', icon: 'dashboard', order: 1, description: 'Real-time workspace health, KPIs, and column distribution');
+  AdminRegistry.group('Users & Team', icon: 'users', order: 2, description: 'Browse members, invite accounts, manage roles, and bulk import CSV');
+  AdminRegistry.group('Tasks & Audit', icon: 'tasks', order: 3, description: 'Inspect cross-project tasks, bulk import CSV, and view audit logs');
+  AdminRegistry.group('Operations', icon: 'settings', order: 4, description: 'Workspace diagnostics, live cursor maintenance, and audit triggers');
+
+  _seedKanbanIfEmpty();
+  _seedKanbanRbac();
+  _kanbanBooted = true;
+}
+
+void logKanbanActivity(int projectId, int? taskId, String actor, String action, String summary) {
+  Db.table('activities').insert({
+    'project_id': projectId,
+    'task_id': taskId,
+    'actor_name': actor,
+    'action': action,
+    'summary': summary,
+    'created_at': DateTime.now().millisecondsSinceEpoch ~/ 1000,
+  });
+}
+
+void _seedKanbanIfEmpty() {
+  if (Db.table('users').count() > 0) return;
+  final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+  final pw = Auth.hashPassword('demo1234', iterations: 10000);
+
+  final userSpecs = [
+    {'name': 'Maya Lin', 'email': 'maya@sprintflow.io', 'role': 'admin', 'title': 'VP of Engineering', 'avatar_color': '#6366f1', 'capacity_pts': 18},
+    {'name': 'Jordan Cruz', 'email': 'jordan@sprintflow.io', 'role': 'lead', 'title': 'Staff Backend Eng', 'avatar_color': '#0ea5e9', 'capacity_pts': 24},
+    {'name': 'Aisha Patel', 'email': 'aisha@sprintflow.io', 'role': 'lead', 'title': 'Design Systems Lead', 'avatar_color': '#ec4899', 'capacity_pts': 20},
+    {'name': 'Lucas Meyer', 'email': 'lucas@sprintflow.io', 'role': 'member', 'title': 'Full-Stack Engineer', 'avatar_color': '#10b981', 'capacity_pts': 22},
+    {'name': 'Nadia Kim', 'email': 'nadia@sprintflow.io', 'role': 'member', 'title': 'Platform & SRE', 'avatar_color': '#f59e0b', 'capacity_pts': 20},
+    {'name': 'Rafael Silva', 'email': 'rafael@sprintflow.io', 'role': 'member', 'title': 'QA & Automation', 'avatar_color': '#8b5cf6', 'capacity_pts': 16},
+  ];
+  final uId = <String, int>{};
+  for (final u in userSpecs) {
+    uId[u['email'] as String] = Db.table('users').insertGetId({...u, 'password_hash': pw});
+  }
+
+  final pSfl = Db.table('projects').insertGetId({
+    'code': 'SFL', 'name': 'SprintFlow Core',
+    'description': 'Core web platform, Kanban board, realtime sync, and billing workflows.',
+    'color': '#6366f1', 'lead_id': uId['maya@sprintflow.io'], 'next_seq': 117, 'created_at': now - 86400 * 30,
+  });
+  final pApi = Db.table('projects').insertGetId({
+    'code': 'API', 'name': 'Realtime API & Edge',
+    'description': 'High-throughput Redis/Mercure pub-sub gateway, OAuth PKCE, and webhook workers.',
+    'color': '#0ea5e9', 'lead_id': uId['jordan@sprintflow.io'], 'next_seq': 209, 'created_at': now - 86400 * 20,
+  });
+  final pMob = Db.table('projects').insertGetId({
+    'code': 'MOB', 'name': 'Mobile Companion',
+    'description': 'Offline-first PWA, push notifications, and quick sprint triage.',
+    'color': '#10b981', 'lead_id': uId['aisha@sprintflow.io'], 'next_seq': 305, 'created_at': now - 86400 * 10,
+  });
+
+  Map<String, int> mkCols(int pid) {
+    final defs = [
+      {'slug': 'backlog', 'name': 'Backlog', 'color': '#64748b', 'wip_limit': 0, 'position': 10, 'is_done': 0},
+      {'slug': 'todo', 'name': 'Ready', 'color': '#3b82f6', 'wip_limit': 5, 'position': 20, 'is_done': 0},
+      {'slug': 'in_progress', 'name': 'In Progress', 'color': '#f59e0b', 'wip_limit': 3, 'position': 30, 'is_done': 0},
+      {'slug': 'review', 'name': 'In Review', 'color': '#8b5cf6', 'wip_limit': 3, 'position': 40, 'is_done': 0},
+      {'slug': 'done', 'name': 'Done', 'color': '#10b981', 'wip_limit': 0, 'position': 50, 'is_done': 1},
+    ];
+    final map = <String, int>{};
+    for (final c in defs) {
+      map[c['slug'] as String] = Db.table('columns').insertGetId({...c, 'project_id': pid});
+    }
+    return map;
+  }
+
+  final cSfl = mkCols(pSfl);
+  final cApi = mkCols(pApi);
+  final cMob = mkCols(pMob);
+
+  final sSflPrev = Db.table('sprints').insertGetId({
+    'project_id': pSfl, 'name': 'Sprint 13 · Foundations', 'goal': 'Ship auth, migrations, and dark theme',
+    'start_date': _isoDateOffset(-21), 'end_date': _isoDateOffset(-8), 'status': 'completed',
+  });
+  final sSflAct = Db.table('sprints').insertGetId({
+    'project_id': pSfl, 'name': 'Sprint 14 · Drag-and-Drop v1', 'goal': 'Zero-JS Kanban DnD, live WIP limits & attachment uploads',
+    'start_date': _isoDateOffset(-7), 'end_date': _isoDateOffset(6), 'status': 'active',
+  });
+  final sSflNext = Db.table('sprints').insertGetId({
+    'project_id': pSfl, 'name': 'Sprint 15 · Enterprise Scale', 'goal': 'S3 presigned uploads, OAuth SSO & custom workflows',
+    'start_date': _isoDateOffset(7), 'end_date': _isoDateOffset(20), 'status': 'planned',
+  });
+  final sApiAct = Db.table('sprints').insertGetId({
+    'project_id': pApi, 'name': 'Edge Sprint 4 · Mercure Push', 'goal': 'Sub-50ms realtime fan-out on Redis + Mercure',
+    'start_date': _isoDateOffset(-5), 'end_date': _isoDateOffset(8), 'status': 'active',
+  });
+  final sMobAct = Db.table('sprints').insertGetId({
+    'project_id': pMob, 'name': 'Mobile Sprint 2 · Triage UI', 'goal': 'Quick swipe actions & push digest',
+    'start_date': _isoDateOffset(-4), 'end_date': _isoDateOffset(9), 'status': 'active',
+  });
+
+  final seedTasks = <List<dynamic>>[
+    [pSfl, cSfl['backlog'], null, 'SFL-101', 'Custom column color & WIP alert thresholds', 'Allow project leads to customize column colors and configure soft vs hard WIP warnings.', 'medium', 'feature', 5, null, 'maya@sprintflow.io', _isoDateOffset(10), 'ux,kanban', 10, [{'text': 'Design color palette picker', 'done': true}, {'text': 'Persist WIP threshold rule', 'done': false}]],
+    [pSfl, cSfl['backlog'], sSflNext, 'SFL-102', 'SAML / OIDC workspace SSO provisioning', 'Support Okta and Microsoft Entra ID group mapping via Lyn OAuth PKCE.', 'high', 'feature', 8, null, 'maya@sprintflow.io', _isoDateOffset(14), 'auth,enterprise', 20, [{'text': 'Configure PKCE S256 verifier', 'done': true}, {'text': 'Map group claims to roles', 'done': false}]],
+    [pSfl, cSfl['backlog'], null, 'SFL-103', 'Keyboard shortcuts cheat sheet modal', 'Press ? to show quick navigation & card triage shortcuts.', 'low', 'chore', 2, null, 'aisha@sprintflow.io', _isoDateOffset(12), 'ux,a11y', 30, []],
+    [pSfl, cSfl['todo'], sSflAct, 'SFL-104', 'Live attachment progress bar in task drawer', 'Wire call() 6th slot progress to stream XHR upload percentages during multipart uploads.', 'high', 'feature', 5, 'lucas@sprintflow.io', 'maya@sprintflow.io', _isoDateOffset(2), 'uploads,frontend', 10, [{'text': 'Add UploadedFile validation', 'done': true}, {'text': 'Render live progress bar', 'done': true}, {'text': 'Add download route', 'done': false}]],
+    [pSfl, cSfl['todo'], sSflAct, 'SFL-105', 'Fix duplicate history step on double-click filter', 'Ensure clicking an already active priority chip replaces instead of pushing duplicate URL.', 'urgent', 'bug', 3, 'aisha@sprintflow.io', 'rafael@sprintflow.io', _isoDateOffset(1), 'routing,bugfix', 20, [{'text': 'Reproduce in Chrome', 'done': true}, {'text': 'Add regression test', 'done': false}]],
+    [pSfl, cSfl['todo'], sSflAct, 'SFL-106', 'Scheduled overdue task digest via Mailer.queue()', 'Send daily 08:30 summary email to team leads listing tasks due within 24h.', 'medium', 'chore', 3, null, 'maya@sprintflow.io', _isoDateOffset(4), 'mail,cron', 30, []],
+    [pSfl, cSfl['todo'], sSflAct, 'SFL-107', 'Audit trail filter by actor and action type', 'Let admins filter Insights activity stream by task moves, uploads, and sprint completions.', 'low', 'feature', 3, 'rafael@sprintflow.io', 'jordan@sprintflow.io', _isoDateOffset(5), 'analytics', 40, []],
+    [pSfl, cSfl['in_progress'], sSflAct, 'SFL-108', 'Cross-column & vertical drag-and-drop reordering', 'HTML5 draggable cards with drop insertion indicators and atomic SQLite position re-indexing.', 'urgent', 'feature', 8, 'lucas@sprintflow.io', 'maya@sprintflow.io', _isoDateOffset(1), 'kanban,core', 10, [{'text': 'Column drop targets', 'done': true}, {'text': 'Card-over-card insertion line', 'done': true}, {'text': 'Atomic DB transaction re-index', 'done': true}, {'text': 'Browser E2E drag test', 'done': false}]],
+    [pSfl, cSfl['in_progress'], sSflAct, 'SFL-109', 'Prevent SQLite busy lock under concurrent drags', 'Use BEGIN IMMEDIATE transaction + WAL mode when multiple users reorder cards simultaneously.', 'high', 'bug', 5, 'jordan@sprintflow.io', 'nadia@sprintflow.io', _isoDateOffset(-1), 'database,perf', 20, [{'text': 'Benchmark 32 concurrent workers', 'done': true}, {'text': 'Verify 0 lock errors', 'done': false}]],
+    [pSfl, cSfl['in_progress'], sSflAct, 'SFL-110', 'Dark mode token contrast audit (WCAG AA)', 'Verify badges, drop highlights, and priority indicators exceed 4.5:1 contrast in dark theme.', 'medium', 'chore', 3, 'aisha@sprintflow.io', 'aisha@sprintflow.io', _isoDateOffset(3), 'design,a11y', 30, [{'text': 'Check card surfaces', 'done': true}, {'text': 'Tune amber WIP badge', 'done': false}]],
+    [pSfl, cSfl['review'], sSflAct, 'SFL-111', 'Sprint capacity auto-balancer background job', 'Queue handler that assigns unassigned tasks to the least-utilized engineer with live progress.', 'high', 'feature', 5, 'jordan@sprintflow.io', 'maya@sprintflow.io', _isoDateOffset(2), 'queue,planning', 10, [{'text': 'Write balancing algorithm', 'done': true}, {'text': 'Stream jobProgress() to UI', 'done': true}]],
+    [pSfl, cSfl['review'], sSflAct, 'SFL-112', 'CSV export job with signed download link', 'Generate RFC 4180 CSV in background queue and store on LocalDisk / S3Disk.', 'medium', 'feature', 3, 'nadia@sprintflow.io', 'maya@sprintflow.io', _isoDateOffset(3), 'export,storage', 20, [{'text': 'CSV builder', 'done': true}, {'text': 'Download endpoint', 'done': true}]],
+    [pSfl, cSfl['done'], sSflAct, 'SFL-113', 'Zero-JS reactive Page.title() & dark Page.head()', 'Update tab title with active filter and swap dark CSS tokens cleanly.', 'medium', 'feature', 3, 'aisha@sprintflow.io', 'maya@sprintflow.io', _isoDateOffset(-2), 'core,ui', 10, [{'text': 'Title binding', 'done': true}, {'text': 'Theme-color meta tag', 'done': true}]],
+    [pSfl, cSfl['done'], sSflAct, 'SFL-114', 'Eliminate async/await from .lynd event handlers', 'Auto-await server calls and wrap external APIs in destructured call().', 'high', 'spike', 5, 'jordan@sprintflow.io', 'maya@sprintflow.io', _isoDateOffset(-3), 'compiler', 20, [{'text': 'Auto-await RPC calls', 'done': true}, {'text': '100% call.js coverage', 'done': true}]],
+    [pSfl, cSfl['done'], sSflPrev, 'SFL-115', 'Subtask checklist & threaded comments', 'Add inline checklists and live-synced task discussion inside the drawer.', 'medium', 'feature', 5, 'lucas@sprintflow.io', 'aisha@sprintflow.io', _isoDateOffset(-9), 'collaboration', 30, [{'text': 'Checklist JSON schema', 'done': true}, {'text': 'Live comments feed', 'done': true}]],
+    [pSfl, cSfl['done'], sSflPrev, 'SFL-116', 'End-to-end AppTester + BrowserSession suite', 'Automated SSR, upload, RPC, and hydrated DOM regression checks.', 'high', 'chore', 5, 'rafael@sprintflow.io', 'maya@sprintflow.io', _isoDateOffset(-8), 'testing,ci', 40, [{'text': 'HTTP & RPC assertions', 'done': true}, {'text': 'Headless DOM clicks', 'done': true}]],
+    [pApi, cApi['backlog'], null, 'API-201', 'Rate-limit burst headers (X-RateLimit-Remaining)', 'Expose remaining quota and reset epoch on all public REST endpoints.', 'medium', 'feature', 3, null, 'jordan@sprintflow.io', _isoDateOffset(8), 'api,security', 10, []],
+    [pApi, cApi['todo'], sApiAct, 'API-202', 'Redis Pub/Sub transport soak test at 10k msg/s', 'Verify zero dropped cursor events under sustained Redis ZADD + PUBLISH load.', 'high', 'spike', 5, 'nadia@sprintflow.io', 'jordan@sprintflow.io', _isoDateOffset(3), 'redis,realtime', 10, [{'text': 'Write load generator', 'done': true}, {'text': 'Capture p99 latency', 'done': false}]],
+    [pApi, cApi['in_progress'], sApiAct, 'API-203', 'Mercure private topic JWT key rotation', 'Support dual verification keys during zero-downtime JWT secret rotation.', 'urgent', 'feature', 5, 'jordan@sprintflow.io', 'maya@sprintflow.io', _isoDateOffset(1), 'mercure,security', 10, [{'text': 'Sign subscriber JWT', 'done': true}, {'text': 'Rotate key safely', 'done': false}]],
+    [pApi, cApi['review'], sApiAct, 'API-204', 'AWS SigV4 presigned PUT upload verification', 'Validate Content-Length & expiry on direct-to-R2 presigned URLs.', 'high', 'feature', 5, 'nadia@sprintflow.io', 'jordan@sprintflow.io', _isoDateOffset(2), 's3,storage', 10, []],
+    [pApi, cApi['done'], sApiAct, 'API-205', 'Native SSE stream mode on /_lyn/live?stream=1', 'Return text/event-stream with Last-Event-ID cursor resumption.', 'medium', 'feature', 3, 'jordan@sprintflow.io', 'maya@sprintflow.io', _isoDateOffset(-1), 'sse,realtime', 10, []],
+    [pApi, cApi['done'], sApiAct, 'API-206', 'OAuth 2.0 PKCE S256 for GitHub & Google', 'Stateless signed state cookie + private GitHub email fallback.', 'high', 'feature', 5, 'lucas@sprintflow.io', 'maya@sprintflow.io', _isoDateOffset(-2), 'oauth,auth', 20, []],
+    [pMob, cMob['todo'], sMobAct, 'MOB-301', 'Touch-friendly quick move buttons on mobile cards', 'Allow single-tap column transitions alongside desktop drag-and-drop.', 'high', 'feature', 3, 'aisha@sprintflow.io', 'maya@sprintflow.io', _isoDateOffset(4), 'mobile,ux', 10, []],
+    [pMob, cMob['in_progress'], sMobAct, 'MOB-302', 'Compact sprint burn widget for small viewports', 'Collapse KPI strip cleanly into a 2×2 grid below 720px.', 'medium', 'feature', 3, 'aisha@sprintflow.io', 'aisha@sprintflow.io', _isoDateOffset(2), 'responsive', 10, []],
+    [pMob, cMob['review'], sMobAct, 'MOB-303', 'PWA manifest & theme-color sync', 'Match dynamic light/dark theme-color meta tag on iOS & Android.', 'low', 'chore', 2, 'lucas@sprintflow.io', 'aisha@sprintflow.io', _isoDateOffset(5), 'pwa', 10, []],
+    [pMob, cMob['done'], sMobAct, 'MOB-304', 'Offline empty-state banner', 'Surface clear retry button when call() hits network error.', 'medium', 'bug', 2, 'rafael@sprintflow.io', 'aisha@sprintflow.io', _isoDateOffset(-1), 'offline', 10, []],
+  ];
+
+  final taskIdByCode = <String, int>{};
+  for (final r in seedTasks) {
+    final tid = Db.table('tasks').insertGetId({
+      'project_id': r[0], 'column_id': r[1], 'sprint_id': r[2], 'code': r[3],
+      'title': r[4], 'description': r[5], 'priority': r[6], 'type': r[7],
+      'story_points': r[8], 'assignee_id': r[9] != null ? uId[r[9]] : null,
+      'reporter_id': uId[r[10]], 'due_date': r[11], 'labels': r[12],
+      'position': r[13], 'checklist_json': jsonEncode(r[14]),
+      'created_at': now - 86400 * 4, 'updated_at': now - 3600,
+    });
+    taskIdByCode[r[3] as String] = tid;
+  }
+
+  final comments = [
+    ['SFL-108', 'lucas@sprintflow.io', 'Drag-and-drop works smoothly with zero JavaScript files — Lyn compiles onDragStart/onDragOver/onDrop straight from .lynd!'],
+    ['SFL-108', 'maya@sprintflow.io', 'Awesome! Make sure dropping between two cards re-indexes positions inside a single SQLite transaction.'],
+    ['SFL-109', 'jordan@sprintflow.io', 'Verified WAL + BEGIN IMMEDIATE under wrk 32-connection bursts — zero lock timeouts.'],
+    ['SFL-104', 'aisha@sprintflow.io', 'Using the 6th destructured slot progress from call() gives us a live 0–100% progress bar automatically.'],
+  ];
+  for (var i = 0; i < comments.length; i++) {
+    final c = comments[i];
+    Db.table('task_comments').insert({
+      'task_id': taskIdByCode[c[0]], 'user_id': uId[c[1]], 'body': c[2],
+      'created_at': now - (3600 * (6 - i)),
+    });
+  }
+
+  final acts = [
+    [pSfl, taskIdByCode['SFL-108'], 'Lucas Meyer', 'moved_task', 'Moved SFL-108 (Cross-column & vertical drag-and-drop reordering) in In Progress'],
+    [pSfl, taskIdByCode['SFL-111'], 'Jordan Cruz', 'moved_task', 'Moved SFL-111 (Sprint capacity auto-balancer background job) in In Review'],
+    [pSfl, taskIdByCode['SFL-114'], 'Jordan Cruz', 'moved_task', 'Completed SFL-114 (Eliminate async/await from .lynd event handlers)'],
+    [pApi, taskIdByCode['API-203'], 'Jordan Cruz', 'created_task', 'Created API-203 (Mercure private topic JWT key rotation)'],
+  ];
+  for (var i = 0; i < acts.length; i++) {
+    final a = acts[i];
+    Db.table('activities').insert({
+      'project_id': a[0], 'task_id': a[1], 'actor_name': a[2], 'action': a[3], 'summary': a[4],
+      'created_at': now - (1800 * (5 - i)),
+    });
+  }
+}
+
+void _seedKanbanRbac() {
+  Permissions.ensureTables();
+  if (Permissions.listRoles().isNotEmpty) return;
+  final adminRole = Permissions.createRole('admin', 'Administrator', description: 'Full unrestricted access to all workspace features and admin endpoints', permissions: const ['*']);
+  final leadRole = Permissions.createRole('lead', 'Team Lead', description: 'Manage board columns, create/edit/delete tasks, export CSV, and run cron', permissions: const [
+    'tasks.create', 'tasks.edit', 'tasks.delete',
+    'board.manage_columns', 'insights.view', 'insights.export_csv', 'insights.run_cron', 'users.manage',
+  ]);
+  final memberRole = Permissions.createRole('member', 'Workspace Member', description: 'Create and edit tasks, view insights, and export CSV reports', permissions: const [
+    'tasks.create', 'tasks.edit', 'insights.view', 'insights.export_csv',
+  ]);
+  Permissions.createRole('viewer', 'Read-Only Viewer', description: 'Browse boards and insights without write permissions', permissions: const ['insights.view']);
+
+  if (Permissions.listUserGroups().isEmpty) {
+    final gAdm = Permissions.createUserGroup('workspace_admins', 'Workspace Admins', description: 'Administrators with full system access');
+    final gLead = Permissions.createUserGroup('engineering_leads', 'Engineering Leads', description: 'Tech leads managing sprint boards, columns, and task triage');
+    final gMem = Permissions.createUserGroup('product_qa', 'Product & QA Team', description: 'Product, platform, and QA contributors');
+    Permissions.assignRoleToGroup(gAdm['id'] as int, adminRole['id'] as int);
+    Permissions.assignRoleToGroup(gLead['id'] as int, leadRole['id'] as int);
+    Permissions.assignRoleToGroup(gMem['id'] as int, memberRole['id'] as int);
+    for (final u in Db.table('users').orderBy('id', 'asc').get()) {
+      final r = (u['role'] ?? 'member').toString().toLowerCase();
+      final uid = u['id'].toString();
+      if (r == 'admin') Permissions.addUserToGroup(gAdm['id'] as int, uid);
+      else if (r == 'lead') Permissions.addUserToGroup(gLead['id'] as int, uid);
+      else Permissions.addUserToGroup(gMem['id'] as int, uid);
+    }
+  }
+}
+
+Future<Map<String, dynamic>> _runAutoBalanceJob(JobContext job) async {
+  ensureKanbanBoot();
+  final projectId = (job.payload['project_id'] as num?)?.toInt() ?? 1;
+  final actor = job.payload['actor']?.toString() ?? 'Auto-Balancer';
+  job.progress(10, 'Loading sprint workload & member capacities...');
+  final users = Db.table('users').orderBy('id', 'asc').get();
+  final activeSprint = Db.table('sprints').where('project_id', projectId).where('status', 'active').first();
+  final doneColIds = Db.table('columns').where('project_id', projectId).where('is_done', 1).get().map((c) => (c['id'] as num).toInt()).toSet();
+  final tasks = Db.table('tasks').where('project_id', projectId).orderBy('id', 'asc').get();
+
+  final load = <int, int>{};
+  final cap = <int, int>{};
+  final names = <int, String>{};
+  for (final u in users) {
+    final uid = (u['id'] as num).toInt();
+    load[uid] = 0;
+    cap[uid] = ((u['capacity_pts'] as num?)?.toInt() ?? 16).clamp(1, 200);
+    names[uid] = u['name'].toString();
+  }
+  final unassigned = <Map<String, dynamic>>[];
+  for (final t in tasks) {
+    if (doneColIds.contains((t['column_id'] as num).toInt())) continue;
+    final aid = (t['assignee_id'] as num?)?.toInt() ?? 0;
+    if (aid > 0 && load.containsKey(aid)) {
+      load[aid] = load[aid]! + ((t['story_points'] as num?)?.toInt() ?? 0);
+    } else {
+      unassigned.add(t);
+    }
+  }
+  const rank = {'urgent': 0, 'high': 1, 'medium': 2, 'low': 3};
+  unassigned.sort((a, b) => (rank[a['priority']] ?? 2).compareTo(rank[b['priority']] ?? 2));
+  if (unassigned.isEmpty) {
+    final meta = {'assigned': 0, 'projectId': projectId, 'summary': 'No unassigned tasks remaining.'};
+    job.progress(100, 'All open tasks already have assignees.', meta);
+    return meta;
+  }
+
+  var assignedCount = 0;
+  final assignments = <String>[];
+  final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+  for (var i = 0; i < unassigned.length; i++) {
+    final t = unassigned[i];
+    final pct = 15 + (((i + 1) / unassigned.length) * 80).round();
+    job.progress(pct, 'Balancing ${t['code']} (${t['story_points']} pts)...');
+    int? bestUid;
+    var bestRatio = 1e18;
+    final pts = (t['story_points'] as num?)?.toInt() ?? 0;
+    for (final uid in load.keys) {
+      final ratio = (load[uid]! + pts) / cap[uid]!;
+      if (ratio < bestRatio) {
+        bestRatio = ratio;
+        bestUid = uid;
+      }
+    }
+    if (bestUid != null) {
+      final upd = <String, dynamic>{'assignee_id': bestUid, 'updated_at': now};
+      if (t['sprint_id'] == null && activeSprint != null) {
+        upd['sprint_id'] = (activeSprint['id'] as num).toInt();
+      }
+      Db.table('tasks').where('id', t['id']).update(upd);
+      load[bestUid] = load[bestUid]! + pts;
+      assignedCount++;
+      assignments.add('${t['code']} → ${names[bestUid]}');
+    }
+  }
+  logKanbanActivity(projectId, null, actor, 'auto_balance', 'Auto-balanced $assignedCount task(s): ${assignments.take(4).join(', ')}');
+  final meta = {
+    'assigned': assignedCount,
+    'projectId': projectId,
+    'assignments': assignments,
+    'summary': 'Balanced $assignedCount unassigned task(s) across team capacity.',
+  };
+  job.progress(100, 'Assigned $assignedCount task(s) across team.', meta);
+  return meta;
+}
+
+Future<Map<String, dynamic>> _runExportCsvJob(JobContext job) async {
+  ensureKanbanBoot();
+  final projectId = (job.payload['project_id'] as num?)?.toInt() ?? 1;
+  final actor = job.payload['actor']?.toString() ?? 'System';
+  final proj = Db.table('projects').where('id', projectId).first();
+  final code = proj?['code']?.toString() ?? 'PROJ';
+  job.progress(20, 'Querying $code tasks & statuses...');
+
+  final cols = {for (final c in Db.table('columns').where('project_id', projectId).get()) (c['id'] as num).toInt(): c['name'].toString()};
+  final users = {for (final u in Db.table('users').get()) (u['id'] as num).toInt(): u['name'].toString()};
+  final sprints = {for (final s in Db.table('sprints').where('project_id', projectId).get()) (s['id'] as num).toInt(): s['name'].toString()};
+  final tasks = Db.table('tasks').where('project_id', projectId).orderBy('column_id', 'asc').orderBy('position', 'asc').get();
+
+  job.progress(65, 'Building CSV rows...');
+  final rows = tasks.map((t) => {
+    'Code': t['code'],
+    'Title': t['title'],
+    'Column': cols[(t['column_id'] as num).toInt()] ?? 'Unknown',
+    'Sprint': t['sprint_id'] != null ? (sprints[(t['sprint_id'] as num).toInt()] ?? 'Backlog') : 'Backlog',
+    'Type': t['type'],
+    'Priority': t['priority'],
+    'Points': t['story_points'],
+    'Assignee': t['assignee_id'] != null ? (users[(t['assignee_id'] as num).toInt()] ?? 'Unassigned') : 'Unassigned',
+    'Due Date': t['due_date'] ?? '',
+    'Labels': t['labels'] ?? '',
+  }).toList();
+  final csv = AdminPanel.toCsv(rows);
+  final relPath = 'exports/project_${code.toLowerCase()}_job_${job.id}.csv';
+  await Storage.disk('local').put(relPath, utf8.encode(csv), contentType: 'text/csv');
+
+  logKanbanActivity(projectId, null, actor, 'export_csv', 'Exported $code CSV report (${tasks.length} tasks)');
+  final meta = {
+    'projectCode': code,
+    'rows': tasks.length,
+    'storagePath': relPath,
+    'downloadUrl': '/api/exports/${job.id}/download',
+    'summary': 'Exported $code CSV (${tasks.length} tasks).',
+  };
+  job.progress(100, 'Export ready for download.', meta);
+  return meta;
+}
+
+Map<String, dynamic>? currentUser() {
+  ensureKanbanBoot();
+  final existing = Auth.user();
+  if (existing is Map<String, dynamic>) return existing;
+  if (Session.get('kanban_signed_out') == true) return null;
+  final uid = Session.get('kanban_uid');
+  Map<String, dynamic>? row;
+  if (uid != null) {
+    row = Db.table('users').where('id', uid).first();
+  } else {
+    row = Db.table('users').where('role', 'admin').first() ?? Db.table('users').orderBy('id', 'asc').first();
+  }
+  if (row == null) return null;
+  final clean = Map<String, dynamic>.from(row)..remove('password_hash');
+  Auth.actingAs(clean);
+  return clean;
+}
+
+Map<String, dynamic> _requireUser() {
+  final u = currentUser();
+  if (u == null) throw const RpcError('Please sign in first.', 401);
+  return u;
+}
+
+Map<String, dynamic> _requireLead() {
+  final u = _requireUser();
+  if (!const {'admin', 'lead'}.contains(u['role'])) {
+    throw const RpcError('Admin or Lead role required for this action.', 403);
+  }
+  return u;
+}
+
+List<Map<String, dynamic>> demoUsers() {
+  ensureKanbanBoot();
+  return Db.table('users').orderBy('id', 'asc').get().map((u) => Map<String, dynamic>.from(u)..remove('password_hash')).toList();
+}
+
+List<Map<String, dynamic>> listProjects() {
+  ensureKanbanBoot();
+  final projects = Db.table('projects').orderBy('id', 'asc').get().map((p) => Map<String, dynamic>.from(p)).toList();
+  for (final p in projects) {
+    final doneIds = Db.table('columns').where('project_id', p['id']).where('is_done', 1).get().map((c) => (c['id'] as num).toInt()).toSet();
+    final tasks = Db.table('tasks').where('project_id', p['id']).get();
+    var open = 0;
+    for (final t in tasks) {
+      if (!doneIds.contains((t['column_id'] as num).toInt())) open++;
+    }
+    p['open_count'] = open;
+    p['total_count'] = tasks.length;
+  }
+  return projects;
+}
+
+Map<String, dynamic> switchUser(int userId) {
+  ensureKanbanBoot();
+  final u = Db.table('users').where('id', userId).first();
+  if (u == null) throw const RpcError('User account not found.', 404);
+  final clean = Map<String, dynamic>.from(u)..remove('password_hash');
+  Session.put('kanban_uid', clean['id']);
+  Session.forget('kanban_signed_out');
+  Auth.login(clean);
+  return clean;
+}
+
+Map<String, dynamic> signInUser(String email, String password) {
+  ensureKanbanBoot();
+  final clean = Validator.validate({'email': email.trim(), 'password': password}, {'email': 'required|email', 'password': 'required|min:4'});
+  final u = Db.table('users').where('email', clean['email'].toString().toLowerCase()).first();
+  if (u == null || !Auth.verifyPassword(password, u['password_hash']?.toString() ?? '')) {
+    Auth.verifyDummyPassword(password);
+    throw const RpcError('Invalid email or password (demo password is demo1234).', 401);
+  }
+  return switchUser((u['id'] as num).toInt());
+}
+
+bool signOutUser() {
+  ensureKanbanBoot();
+  Session.forget('kanban_uid');
+  Session.put('kanban_signed_out', true);
+  Auth.actingAs(null);
+  return true;
+}
+
+Map<String, dynamic> loadKanbanBoard([String projectCode = 'SFL']) {
+  ensureKanbanBoot();
+  final projects = listProjects();
+  final code = projectCode.trim().toUpperCase();
+  Map<String, dynamic>? project;
+  for (final p in projects) {
+    if (p['code'] == code) {
+      project = p;
+      break;
+    }
+  }
+  project ??= projects.isNotEmpty ? projects.first : null;
+  if (project == null) {
+    return {'project': null, 'projects': [], 'columns': [], 'tasks': [], 'sprints': [], 'users': [], 'activeSprintId': 0};
+  }
+  final pid = (project['id'] as num).toInt();
+  final users = demoUsers();
+  final userById = {for (final u in users) (u['id'] as num).toInt(): u};
+  final columns = Db.table('columns').where('project_id', pid).orderBy('position', 'asc').orderBy('id', 'asc').get();
+  final sprints = Db.table('sprints').where('project_id', pid).orderBy('id', 'desc').get();
+  var activeSprintId = 0;
+  for (final s in sprints) {
+    if (s['status'] == 'active') {
+      activeSprintId = (s['id'] as num).toInt();
+      break;
+    }
+  }
+  final rawTasks = Db.table('tasks').where('project_id', pid).orderBy('position', 'asc').orderBy('id', 'asc').get();
+  final commentCounts = <int, int>{};
+  for (final c in Db.table('task_comments').get()) {
+    final tid = (c['task_id'] as num).toInt();
+    commentCounts[tid] = (commentCounts[tid] ?? 0) + 1;
+  }
+  final attCounts = <int, int>{};
+  for (final a in Db.table('task_attachments').get()) {
+    final tid = (a['task_id'] as num).toInt();
+    attCounts[tid] = (attCounts[tid] ?? 0) + 1;
+  }
+
+  final today = _isoDateOffset(0);
+  final tasks = <Map<String, dynamic>>[];
+  for (final t in rawTasks) {
+    final tid = (t['id'] as num).toInt();
+    final aid = (t['assignee_id'] as num?)?.toInt() ?? 0;
+    final assignee = aid > 0 ? userById[aid] : null;
+    final decoded = jsonDecode(t['checklist_json']?.toString() ?? '[]');
+    final checklist = decoded is List ? decoded : const [];
+    var checkDone = 0;
+    for (final ci in checklist) {
+      if (ci is Map && ci['done'] == true) checkDone++;
+    }
+    final due = t['due_date']?.toString() ?? '';
+    final labelsCsv = t['labels']?.toString() ?? '';
+    final labels = labelsCsv.split(',').map((s) => s.trim()).where((s) => s.isNotEmpty).toList();
+    final aName = assignee?['name']?.toString() ?? 'Unassigned';
+    tasks.add({
+      'id': tid,
+      'project_id': pid,
+      'column_id': (t['column_id'] as num).toInt(),
+      'sprint_id': (t['sprint_id'] as num?)?.toInt() ?? 0,
+      'code': t['code'].toString(),
+      'title': t['title'].toString(),
+      'description': t['description']?.toString() ?? '',
+      'priority': t['priority'].toString(),
+      'type': t['type'].toString(),
+      'story_points': (t['story_points'] as num?)?.toInt() ?? 0,
+      'assignee_id': aid,
+      'assignee_name': aName,
+      'assignee_initials': assignee != null ? aName.substring(0, aName.length >= 2 ? 2 : aName.length).toUpperCase() : '?',
+      'assignee_color': assignee?['avatar_color']?.toString() ?? '#64748b',
+      'due_date': due,
+      'is_overdue': due.isNotEmpty && due.compareTo(today) < 0,
+      'labels': labels,
+      'labels_csv': labelsCsv,
+      'position': (t['position'] as num?)?.toInt() ?? 0,
+      'checklist': checklist,
+      'check_total': checklist.length,
+      'check_done': checkDone,
+      'comments_count': commentCounts[tid] ?? 0,
+      'attachments_count': attCounts[tid] ?? 0,
+    });
+  }
+
+  final normCols = <Map<String, dynamic>>[];
+  for (var ci = 0; ci < columns.length; ci++) {
+    final c = columns[ci];
+    normCols.add({
+      'id': (c['id'] as num).toInt(),
+      'slug': c['slug'].toString(),
+      'name': c['name'].toString(),
+      'color': c['color'].toString(),
+      'wip_limit': (c['wip_limit'] as num?)?.toInt() ?? 0,
+      'position': (c['position'] as num?)?.toInt() ?? 0,
+      'is_done': ((c['is_done'] as num?)?.toInt() ?? 0) != 0,
+      'prev_col_id': ci > 0 ? (columns[ci - 1]['id'] as num).toInt() : 0,
+      'next_col_id': ci + 1 < columns.length ? (columns[ci + 1]['id'] as num).toInt() : 0,
+    });
+  }
+
+  final normSprints = sprints.map((s) => {
+    'id': (s['id'] as num).toInt(),
+    'name': s['name'].toString(),
+    'goal': s['goal']?.toString() ?? '',
+    'start_date': s['start_date'].toString(),
+    'end_date': s['end_date'].toString(),
+    'status': s['status'].toString(),
+  }).toList();
+
+  return {
+    'project': project,
+    'projects': projects,
+    'columns': normCols,
+    'sprints': normSprints,
+    'activeSprintId': activeSprintId,
+    'tasks': tasks,
+    'users': users,
+  };
+}
+
+Map<String, dynamic> moveKanbanTask(int taskId, int targetColumnId, [int beforeTaskId = 0]) {
+  final user = _requireUser();
+  final task = Db.table('tasks').where('id', taskId).first();
+  if (task == null) throw const RpcError('Task not found.', 404);
+  final targetCol = Db.table('columns').where('id', targetColumnId).first();
+  if (targetCol == null || (targetCol['project_id'] as num).toInt() != (task['project_id'] as num).toInt()) {
+    throw const RpcError('Invalid target column for this project.', 422);
+  }
+  final sourceColId = (task['column_id'] as num).toInt();
+  final projectId = (task['project_id'] as num).toInt();
+
+  final colCount = Db.transaction(() {
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    final destRows = Db.table('tasks').where('column_id', targetColumnId).orderBy('position', 'asc').orderBy('id', 'asc').get();
+    final destIds = <int>[];
+    for (final r in destRows) {
+      final rid = (r['id'] as num).toInt();
+      if (rid != taskId) destIds.add(rid);
+    }
+    var insertAt = destIds.length;
+    if (beforeTaskId > 0 && beforeTaskId != taskId) {
+      final idx = destIds.indexOf(beforeTaskId);
+      if (idx >= 0) insertAt = idx;
+    }
+    destIds.insert(insertAt, taskId);
+    for (var pos = 0; pos < destIds.length; pos++) {
+      final id = destIds[pos];
+      final upd = <String, dynamic>{'position': (pos + 1) * 10};
+      if (id == taskId) {
+        upd['column_id'] = targetColumnId;
+        upd['updated_at'] = now;
+      }
+      Db.table('tasks').where('id', id).update(upd);
+    }
+    if (sourceColId != targetColumnId) {
+      final srcRows = Db.table('tasks').where('column_id', sourceColId).orderBy('position', 'asc').orderBy('id', 'asc').get();
+      for (var pos = 0; pos < srcRows.length; pos++) {
+        Db.table('tasks').where('id', srcRows[pos]['id']).update({'position': (pos + 1) * 10});
+      }
+    }
+    return destIds.length;
+  });
+
+  final verb = sourceColId == targetColumnId ? 'Reordered' : 'Moved';
+  final colName = targetCol['name'].toString();
+  logKanbanActivity(projectId, taskId, user['name'].toString(), '${verb.toLowerCase()}_task', '$verb ${task['code']} (${task['title']}) in $colName');
+  final wipLimit = (targetCol['wip_limit'] as num?)?.toInt() ?? 0;
+  return {
+    'moved': true,
+    'wipExceeded': wipLimit > 0 && colCount > wipLimit,
+    'wipLimit': wipLimit,
+    'columnCount': colCount,
+    'columnName': colName,
+  };
+}
+
+Map<String, dynamic> quickCreateTask(int projectId, int columnId, String title, [int sprintId = 0]) {
+  final user = _requireUser();
+  final clean = Validator.validate({'title': title.trim()}, {'title': 'required|min:2|max:180'});
+  final proj = Db.table('projects').where('id', projectId).first();
+  if (proj == null) throw const RpcError('Project not found.', 404);
+  final created = Db.transaction(() {
+    final seq = (proj['next_seq'] as num).toInt();
+    final code = '${proj['code']}-$seq';
+    Db.table('projects').where('id', projectId).update({'next_seq': seq + 1});
+    final maxPos = Db.table('tasks').where('column_id', columnId).orderBy('position', 'desc').first();
+    final nextPos = ((maxPos?['position'] as num?)?.toInt() ?? 0) + 10;
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    final id = Db.table('tasks').insertGetId({
+      'project_id': projectId, 'column_id': columnId, 'sprint_id': sprintId > 0 ? sprintId : null,
+      'code': code, 'title': clean['title'], 'description': '', 'priority': 'medium', 'type': 'feature',
+      'story_points': 3, 'assignee_id': null, 'reporter_id': user['id'], 'due_date': null,
+      'labels': '', 'position': nextPos, 'checklist_json': '[]', 'created_at': now, 'updated_at': now,
+    });
+    return {'id': id, 'code': code};
+  });
+  logKanbanActivity(projectId, created['id'] as int, user['name'].toString(), 'created_task', 'Created ${created['code']} (${clean['title']})');
+  return created;
+}
+
+Map<String, dynamic> getTaskDetail(int taskId) {
+  ensureKanbanBoot();
+  final t = Db.table('tasks').where('id', taskId).first();
+  if (t == null) throw const RpcError('Task not found.', 404);
+  final users = {for (final u in Db.table('users').get()) (u['id'] as num).toInt(): u};
+  final comments = Db.table('task_comments').where('task_id', taskId).orderBy('created_at', 'asc').get().map((c) {
+    final author = users[(c['user_id'] as num).toInt()] ?? {'name': 'Member', 'avatar_color': '#64748b'};
+    return {
+      'id': (c['id'] as num).toInt(),
+      'author': author['name'].toString(),
+      'avatar_color': author['avatar_color'].toString(),
+      'body': c['body'].toString(),
+      'at': _fmtTime((c['created_at'] as num?)?.toInt() ?? 0),
+    };
+  }).toList();
+  final attachments = Db.table('task_attachments').where('task_id', taskId).orderBy('created_at', 'desc').get().map((a) {
+    final sz = ((a['size_bytes'] as num?)?.toInt() ?? 0);
+    return {
+      'id': (a['id'] as num).toInt(),
+      'file_name': a['file_name'].toString(),
+      'mime_type': a['mime_type'].toString(),
+      'size_kb': (sz / 1024.0).round().clamp(1, 999999),
+      'download_url': '/api/attachments/${a['id']}/download',
+    };
+  }).toList();
+  final decoded = jsonDecode(t['checklist_json']?.toString() ?? '[]');
+  return {
+    'id': (t['id'] as num).toInt(),
+    'code': t['code'].toString(),
+    'project_id': (t['project_id'] as num).toInt(),
+    'column_id': (t['column_id'] as num).toInt(),
+    'sprint_id': (t['sprint_id'] as num?)?.toInt() ?? 0,
+    'title': t['title'].toString(),
+    'description': t['description']?.toString() ?? '',
+    'priority': t['priority'].toString(),
+    'type': t['type'].toString(),
+    'story_points': (t['story_points'] as num?)?.toInt() ?? 0,
+    'assignee_id': (t['assignee_id'] as num?)?.toInt() ?? 0,
+    'due_date': t['due_date']?.toString() ?? '',
+    'labels': t['labels']?.toString() ?? '',
+    'checklist': decoded is List ? decoded : const [],
+    'comments': comments,
+    'attachments': attachments,
+  };
+}
+
+bool saveTaskDetail(int taskId, String title, String description, int columnId, int sprintId, String priority, String type, int storyPoints, int assigneeId, String dueDate, String labels) {
+  final user = _requireUser();
+  final task = Db.table('tasks').where('id', taskId).first();
+  if (task == null) throw const RpcError('Task not found.', 404);
+  final clean = Validator.validate(
+    {'title': title.trim(), 'priority': priority, 'type': type, 'story_points': storyPoints},
+    {'title': 'required|min:2|max:180', 'priority': 'required|in:urgent,high,medium,low', 'type': 'required|in:feature,bug,chore,spike', 'story_points': 'integer|min:0|max:40'},
+  );
+  Db.table('tasks').where('id', taskId).update({
+    'title': clean['title'],
+    'description': description.trim(),
+    'column_id': columnId,
+    'sprint_id': sprintId > 0 ? sprintId : null,
+    'priority': clean['priority'],
+    'type': clean['type'],
+    'story_points': clean['story_points'],
+    'assignee_id': assigneeId > 0 ? assigneeId : null,
+    'due_date': dueDate.trim().isNotEmpty ? dueDate.trim() : null,
+    'labels': labels.trim(),
+    'updated_at': DateTime.now().millisecondsSinceEpoch ~/ 1000,
+  });
+  logKanbanActivity((task['project_id'] as num).toInt(), taskId, user['name'].toString(), 'updated_task', 'Updated ${task['code']} (${clean['title']})');
+  return true;
+}
+
+bool deleteKanbanTask(int taskId) {
+  final user = _requireLead();
+  final task = Db.table('tasks').where('id', taskId).first();
+  if (task == null) return false;
+  Db.transaction(() {
+    Db.table('task_comments').where('task_id', taskId).delete();
+    Db.table('task_attachments').where('task_id', taskId).delete();
+    Db.table('tasks').where('id', taskId).delete();
+  });
+  logKanbanActivity((task['project_id'] as num).toInt(), null, user['name'].toString(), 'deleted_task', 'Deleted ${task['code']} (${task['title']})');
+  return true;
+}
+
+List<dynamic> addChecklistItem(int taskId, String text) {
+  final user = _requireUser();
+  final clean = Validator.validate({'text': text.trim()}, {'text': 'required|min:1|max:160'});
+  final task = Db.table('tasks').where('id', taskId).first();
+  if (task == null) throw const RpcError('Task not found.', 404);
+  final decoded = jsonDecode(task['checklist_json']?.toString() ?? '[]');
+  final items = decoded is List ? List<dynamic>.from(decoded) : <dynamic>[];
+  items.add({'text': clean['text'], 'done': false});
+  Db.table('tasks').where('id', taskId).update({
+    'checklist_json': jsonEncode(items),
+    'updated_at': DateTime.now().millisecondsSinceEpoch ~/ 1000,
+  });
+  logKanbanActivity((task['project_id'] as num).toInt(), taskId, user['name'].toString(), 'checklist', 'Added subtask to ${task['code']}');
+  return items;
+}
+
+List<dynamic> toggleChecklistItem(int taskId, int index) {
+  _requireUser();
+  final task = Db.table('tasks').where('id', taskId).first();
+  if (task == null) throw const RpcError('Task not found.', 404);
+  final decoded = jsonDecode(task['checklist_json']?.toString() ?? '[]');
+  final items = decoded is List ? List<dynamic>.from(decoded) : <dynamic>[];
+  if (index >= 0 && index < items.length && items[index] is Map) {
+    final item = Map<String, dynamic>.from(items[index] as Map);
+    item['done'] = !(item['done'] == true);
+    items[index] = item;
+    Db.table('tasks').where('id', taskId).update({
+      'checklist_json': jsonEncode(items),
+      'updated_at': DateTime.now().millisecondsSinceEpoch ~/ 1000,
+    });
+  }
+  return items;
+}
+
+List<dynamic> addTaskComment(int taskId, String body) {
+  final user = _requireUser();
+  final clean = Validator.validate({'body': body.trim()}, {'body': 'required|min:1|max:1000'});
+  final task = Db.table('tasks').where('id', taskId).first();
+  if (task == null) throw const RpcError('Task not found.', 404);
+  Db.table('task_comments').insert({
+    'task_id': taskId, 'user_id': user['id'], 'body': clean['body'],
+    'created_at': DateTime.now().millisecondsSinceEpoch ~/ 1000,
+  });
+  logKanbanActivity((task['project_id'] as num).toInt(), taskId, user['name'].toString(), 'commented', 'Commented on ${task['code']}');
+  return getTaskDetail(taskId)['comments'] as List<dynamic>;
+}
+
+int saveBoardColumn(int projectId, int columnId, String name, String color, int wipLimit) {
+  final user = _requireLead();
+  final clean = Validator.validate({'name': name.trim(), 'wip_limit': wipLimit}, {'name': 'required|min:2|max:40', 'wip_limit': 'integer|min:0|max:50'});
+  final hex = RegExp(r'^#[0-9a-fA-F]{6}$').hasMatch(color.trim()) ? color.trim() : '#6366f1';
+  if (columnId > 0) {
+    Db.table('columns').where('id', columnId).update({'name': clean['name'], 'color': hex, 'wip_limit': clean['wip_limit']});
+    logKanbanActivity(projectId, null, user['name'].toString(), 'updated_column', "Updated column '${clean['name']}' (WIP ${clean['wip_limit']})");
+    return columnId;
+  }
+  final maxPos = Db.table('columns').where('project_id', projectId).orderBy('position', 'desc').first();
+  final slug = clean['name'].toString().toLowerCase().replaceAll(RegExp(r'[^a-z0-9]+'), '_');
+  final newId = Db.table('columns').insertGetId({
+    'project_id': projectId, 'slug': '${slug}_${randomHex(2)}', 'name': clean['name'],
+    'color': hex, 'wip_limit': clean['wip_limit'], 'position': ((maxPos?['position'] as num?)?.toInt() ?? 0) + 10, 'is_done': 0,
+  });
+  logKanbanActivity(projectId, null, user['name'].toString(), 'created_column', "Added board column '${clean['name']}'");
+  return newId;
+}
+
+Map<String, dynamic> loadSprintsOverview([String projectCode = 'SFL']) {
+  final board = loadKanbanBoard(projectCode);
+  final proj = board['project'];
+  if (proj == null) return {'project': null, 'projects': [], 'sprints': [], 'backlog': [], 'activeSprintId': 0};
+  final doneColIds = <int>{};
+  for (final c in board['columns'] as List) {
+    if (c['is_done'] == true) doneColIds.add((c['id'] as num).toInt());
+  }
+  final tasksBySprint = <int, List<Map<String, dynamic>>>{};
+  final backlog = <Map<String, dynamic>>[];
+  for (final raw in board['tasks'] as List) {
+    final t = Map<String, dynamic>.from(raw as Map);
+    t['is_done'] = doneColIds.contains((t['column_id'] as num).toInt());
+    final sid = (t['sprint_id'] as num).toInt();
+    if (sid > 0) {
+      tasksBySprint.putIfAbsent(sid, () => []).add(t);
+    } else {
+      backlog.add(t);
+    }
+  }
+  final sprints = <Map<String, dynamic>>[];
+  for (final raw in board['sprints'] as List) {
+    final s = Map<String, dynamic>.from(raw as Map);
+    final items = tasksBySprint[(s['id'] as num).toInt()] ?? const [];
+    var totalPts = 0;
+    var donePts = 0;
+    for (final it in items) {
+      final pts = (it['story_points'] as num).toInt();
+      totalPts += pts;
+      if (it['is_done'] == true) donePts += pts;
+    }
+    s['tasks'] = items;
+    s['total_pts'] = totalPts;
+    s['done_pts'] = donePts;
+    s['pct'] = totalPts > 0 ? ((donePts / totalPts) * 100).round() : 0;
+    sprints.add(s);
+  }
+  return {'project': proj, 'projects': board['projects'], 'sprints': sprints, 'backlog': backlog, 'activeSprintId': board['activeSprintId']};
+}
+
+bool assignTaskSprint(int taskId, int sprintId) {
+  final user = _requireUser();
+  final task = Db.table('tasks').where('id', taskId).first();
+  if (task == null) throw const RpcError('Task not found.', 404);
+  Db.table('tasks').where('id', taskId).update({'sprint_id': sprintId > 0 ? sprintId : null, 'updated_at': DateTime.now().millisecondsSinceEpoch ~/ 1000});
+  logKanbanActivity((task['project_id'] as num).toInt(), taskId, user['name'].toString(), 'sprint_move', sprintId > 0 ? 'Moved ${task['code']} into sprint #$sprintId' : 'Moved ${task['code']} to backlog');
+  return true;
+}
+
+int createSprint(int projectId, String name, String goal, String startDate, String endDate) {
+  final user = _requireLead();
+  final clean = Validator.validate({'name': name.trim(), 'start_date': startDate.trim(), 'end_date': endDate.trim()}, {'name': 'required|min:2|max:80', 'start_date': 'required', 'end_date': 'required'});
+  final id = Db.table('sprints').insertGetId({
+    'project_id': projectId, 'name': clean['name'], 'goal': goal.trim(),
+    'start_date': clean['start_date'], 'end_date': clean['end_date'], 'status': 'planned',
+  });
+  logKanbanActivity(projectId, null, user['name'].toString(), 'created_sprint', "Planned sprint '${clean['name']}'");
+  return id;
+}
+
+Map<String, dynamic> transitionSprint(int sprintId, String status) {
+  final user = _requireLead();
+  final sprint = Db.table('sprints').where('id', sprintId).first();
+  if (sprint == null) throw const RpcError('Sprint not found.', 404);
+  final pid = (sprint['project_id'] as num).toInt();
+  var rolledOver = 0;
+  Db.transaction(() {
+    if (status == 'active') {
+      Db.table('sprints').where('project_id', pid).where('status', 'active').update({'status': 'completed'});
+      Db.table('sprints').where('id', sprintId).update({'status': 'active'});
+    } else if (status == 'completed') {
+      Db.table('sprints').where('id', sprintId).update({'status': 'completed'});
+      final doneIds = Db.table('columns').where('project_id', pid).where('is_done', 1).get().map((c) => (c['id'] as num).toInt()).toSet();
+      final nextSprint = Db.table('sprints').where('project_id', pid).where('status', 'planned').orderBy('id', 'asc').first();
+      final nextId = nextSprint != null ? (nextSprint['id'] as num).toInt() : null;
+      final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      for (final t in Db.table('tasks').where('sprint_id', sprintId).get()) {
+        if (!doneIds.contains((t['column_id'] as num).toInt())) {
+          Db.table('tasks').where('id', t['id']).update({'sprint_id': nextId, 'updated_at': now});
+          rolledOver++;
+        }
+      }
+    }
+  });
+  logKanbanActivity(pid, null, user['name'].toString(), 'sprint_$status', "Marked '${sprint['name']}' as $status${rolledOver > 0 ? ' ($rolledOver unfinished rolled over)' : ''}");
+  return {'status': status, 'rolledOver': rolledOver};
+}
+
+Map<String, dynamic> loadTeamWorkload() {
+  ensureKanbanBoot();
+  final users = demoUsers();
+  final doneColIds = Db.table('columns').where('is_done', 1).get().map((c) => (c['id'] as num).toInt()).toSet();
+  final tasks = Db.table('tasks').get();
+  final stats = <int, Map<String, int>>{
+    for (final u in users) (u['id'] as num).toInt(): {'open_tasks': 0, 'open_pts': 0, 'done_pts': 0, 'urgent': 0, 'bugs': 0},
+  };
+  var unassignedPts = 0;
+  var unassignedCount = 0;
+  for (final t in tasks) {
+    final aid = (t['assignee_id'] as num?)?.toInt() ?? 0;
+    final isDone = doneColIds.contains((t['column_id'] as num).toInt());
+    final pts = (t['story_points'] as num?)?.toInt() ?? 0;
+    if (aid == 0 || !stats.containsKey(aid)) {
+      if (!isDone) {
+        unassignedCount++;
+        unassignedPts += pts;
+      }
+      continue;
+    }
+    final st = stats[aid]!;
+    if (isDone) {
+      st['done_pts'] = st['done_pts']! + pts;
+    } else {
+      st['open_tasks'] = st['open_tasks']! + 1;
+      st['open_pts'] = st['open_pts']! + pts;
+      if (t['priority'] == 'urgent') st['urgent'] = st['urgent']! + 1;
+      if (t['type'] == 'bug') st['bugs'] = st['bugs']! + 1;
+    }
+  }
+  final members = users.map((u) {
+    final st = stats[(u['id'] as num).toInt()]!;
+    final cap = ((u['capacity_pts'] as num?)?.toInt() ?? 16).clamp(1, 200);
+    final pct = ((st['open_pts']! / cap) * 100).round();
+    return {
+      ...u, ...st,
+      'utilization_pct': pct,
+      'status': pct > 100 ? 'overloaded' : (pct >= 75 ? 'optimal' : 'available'),
+    };
+  }).toList();
+  final mailFile = File('${kanbanDataDir()}/mail.log');
+  final mailPreview = mailFile.existsSync() ? mailFile.readAsStringSync() : '';
+  final recentMails = mailPreview.split('\n---\n').map((s) => s.trim()).where((s) => s.isNotEmpty).toList();
+  return {
+    'members': members,
+    'unassignedCount': unassignedCount,
+    'unassignedPts': unassignedPts,
+    'sentDigestsCount': recentMails.length,
+    'lastDigest': recentMails.isNotEmpty ? (recentMails.last.length > 500 ? recentMails.last.substring(0, 500) : recentMails.last) : '',
+  };
+}
+
+Future<Map<String, dynamic>> sendSprintDigest(String recipientEmail) async {
+  final actor = _requireLead();
+  final clean = Validator.validate({'email': recipientEmail.trim()}, {'email': 'required|email'});
+  final team = loadTeamWorkload();
+  final lines = <String>['SprintFlow Team Workload Digest (triggered by ${actor['name']}):', ''];
+  for (final m in team['members'] as List) {
+    lines.add('- ${m['name']} (${m['title']}): ${m['open_pts']}/${m['capacity_pts']} pts (${m['utilization_pct']}%) · ${m['open_tasks']} open tasks');
+  }
+  lines.add('');
+  lines.add('Unassigned backlog/sprint tasks: ${team['unassignedCount']} (${team['unassignedPts']} pts)');
+  final msg = MailMessage()
+    ..from('digest@sprintflow.io', 'SprintFlow Digest')
+    ..to(clean['email'].toString())
+    ..subject('SprintFlow Workload Digest — ${_isoDateOffset(0)}')
+    ..text(lines.join('\n'))
+    ..html('<h2>SprintFlow Workload Digest</h2><pre>${Html.escape(lines.join('\n'))}</pre>');
+  final jobId = Mailer.queue(msg, queueName: 'mail');
+  await LynQueue.work(queue: 'mail', maxJobs: 3);
+  logKanbanActivity(1, null, actor['name'].toString(), 'sent_digest', 'Queued & delivered sprint digest email to ${clean['email']}');
+  return {'jobId': jobId, 'to': clean['email']};
+}
+
+Map<String, dynamic> loadInsights([String projectCode = 'SFL']) {
+  final board = loadKanbanBoard(projectCode);
+  final proj = board['project'];
+  final pid = proj != null ? (proj['id'] as num).toInt() : 1;
+  final prioCounts = {'urgent': 0, 'high': 0, 'medium': 0, 'low': 0};
+  final typeCounts = {'feature': 0, 'bug': 0, 'chore': 0, 'spike': 0};
+  for (final t in board['tasks'] as List) {
+    final p = t['priority'].toString();
+    final ty = t['type'].toString();
+    if (prioCounts.containsKey(p)) prioCounts[p] = prioCounts[p]! + 1;
+    if (typeCounts.containsKey(ty)) typeCounts[ty] = typeCounts[ty]! + 1;
+  }
+  final activities = Db.table('activities').where('project_id', pid).orderBy('created_at', 'desc').limit(20).get().map((a) => {
+    'id': (a['id'] as num).toInt(),
+    'actor': a['actor_name'].toString(),
+    'action': a['action'].toString(),
+    'summary': a['summary'].toString(),
+    'at': _fmtTime((a['created_at'] as num?)?.toInt() ?? 0),
+  }).toList();
+  final scheduledTasks = LynSchedule.list().map((t) => {
+    'name': t.name,
+    'expression': t.cron.expression,
+    'description': t.name == 'prune-live-events' ? 'Prune expired realtime live() cursor events' : 'Log weekday morning overdue-task audit',
+    'nextRun': _isoDateOffset(0),
+  }).toList();
+  return {
+    'project': proj,
+    'projects': board['projects'],
+    'totalTasks': (board['tasks'] as List).length,
+    'priorities': prioCounts,
+    'types': typeCounts,
+    'activities': activities,
+    'recentJobs': myRecentJobs(8),
+    'scheduledTasks': scheduledTasks,
+  };
+}
+
+Future<Map<String, dynamic>> dispatchAutoBalance(int projectId) async {
+  final actor = _requireLead();
+  final jobId = LynQueue.dispatch('auto_balance_sprint', {'project_id': projectId, 'actor': actor['name'].toString()}, ownerId: actor['id'].toString());
+  await LynQueue.work(queue: 'default', maxJobs: 3);
+  return {'jobId': jobId};
+}
+
+Future<Map<String, dynamic>> dispatchProjectExport(int projectId) async {
+  final actor = _requireUser();
+  final jobId = LynQueue.dispatch('export_project_csv', {'project_id': projectId, 'actor': actor['name'].toString()}, ownerId: actor['id'].toString());
+  await LynQueue.work(queue: 'default', maxJobs: 3);
+  return {'jobId': jobId};
+}
+
+Future<Map<String, dynamic>> processKanbanJobs([int maxJobs = 5]) async {
+  final processed = await LynQueue.work(queue: 'default', maxJobs: maxJobs);
+  return {'processed': processed, 'recent': myRecentJobs(5)};
+}
+
+List<Map<String, dynamic>> myRecentJobs(int limit) {
+  final me = currentUser()?['id']?.toString();
+  if (me == null) return const [];
+  return LynQueue.recentProgress(limit * 4).where((j) => j['ownerId']?.toString() == me).take(limit).map((j) => {
+    'jobId': j['id'],
+    'status': j['status'] ?? 'queued',
+    'progress': j['progress'] ?? 0,
+    'step': j['message'] ?? j['status'],
+  }).toList();
+}
+
+bool ownsJob(String jobId) {
+  final me = currentUser()?['id']?.toString();
+  return me != null && LynQueue.isOwner(jobId, me);
+}
+
+Future<Map<String, dynamic>> triggerScheduledTasks() async {
+  _requireLead();
+  final ran = <String>[];
+  for (final t in LynSchedule.list()) {
+    await t.action();
+    ran.add(t.name);
+  }
+  return {'ran': ran};
+}

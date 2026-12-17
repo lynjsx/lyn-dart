@@ -1,0 +1,19 @@
+/// Plain Dart: pages call it while they render on the server.
+
+@Admin(label: 'Catalog', group: 'Tea Shop', view: 'table')
+List<Map<String, dynamic>> listSiteCatalog() {
+  final out = <Map<String, dynamic>>[];
+  catalog().forEach((sku, item) {
+    out.add({'sku': sku, 'name': item['name'], 'price': money(item['price'] as int), 'about': item['about']});
+  });
+  return out;
+}
+
+Map<String, Map<String, dynamic>> catalog() => const {
+      'green-tea': {'name': 'Green tea', 'price': 450, 'about': 'Sencha from Shizuoka.'},
+      'black-tea': {'name': 'Black tea', 'price': 390, 'about': 'Assam, strong and malty.'},
+      'mug': {'name': 'Mug', 'price': 1200, 'about': 'Stoneware, 350 ml.'},
+      'teapot': {'name': 'Teapot', 'price': 3400, 'about': 'Cast iron, 0.8 l.'},
+    };
+
+String money(int cents) => '\$${(cents / 100.0).toStringAsFixed(2)}';

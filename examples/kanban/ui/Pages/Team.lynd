@@ -1,0 +1,86 @@
+/// SprintFlow Team Capacity & Mailer Workload Digest.
+LynNode TeamPage() {
+  final user = currentUser();
+  if (user == null) Page.redirect('/login');
+  final isLead = const {'admin', 'lead'}.contains(user['role']);
+
+  var team = live(loadTeamWorkload());
+  var toast = context('toast', '');
+  var recipient = state(str(get(user, 'email', 'maya@sprintflow.io')));
+  var sending = state(false);
+  var mailErr = state('');
+
+  Page.title('Team Workload & Email Digest — SprintFlow');
+
+  return (
+    <div class="page">
+      <header class="page-head">
+        <div>
+          <h1>Team Capacity &amp; Digest</h1>
+          <p class="muted">Live story-point utilization · {team['unassignedCount']} unassigned task(s) ({team['unassignedPts']} pts)</p>
+        </div>
+      </header>
+
+      <section class="team-grid">
+        {(get(team, 'members', const []) as List).map((m) => (
+          <article key={m['id']} class="panel">
+            <div class="row-between">
+              <div class="row-gap">
+                <div class="avatar" style={'background:' + str(m['avatar_color'])}>{upper(substring(m['name'], 0, 2))}</div>
+                <div>
+                  <strong>{m['name']}</strong>
+                  <div class="small muted">{m['title']}</div>
+                </div>
+              </div>
+              <span class={'pill pill-' + str(m['status'])}>{upper(m['status'])}</span>
+            </div>
+            <div class="util-bar-wrap">
+              <div class="row-between small">
+                <span>Active Load</span>
+                <strong>{m['open_pts']} / {m['capacity_pts']} pts ({m['utilization_pct']}%)</strong>
+              </div>
+              <div class="progress-track">
+                <div class={toInt(m['utilization_pct']) > 100 ? 'progress-fill fill-danger' : 'progress-fill'} style={'width:' + str(min(100, toInt(m['utilization_pct']))) + '%'}></div>
+              </div>
+            </div>
+            <div class="row-between small muted">
+              <span>{m['open_tasks']} open · {m['done_pts']} pts done</span>
+              <span>{m['urgent']} urgent · {m['bugs']} bugs</span>
+            </div>
+          </article>
+        ))}
+      </section>
+
+      <section class="panel">
+        <div class="row-between">
+          <div>
+            <h2>Queueable Email Digest (Lyn Mailer + Queue)</h2>
+            <p class="small muted">Dispatches an HTML + plain-text workload digest via <code>Mailer.queue()</code> ({team['sentDigestsCount']} sent to dev mail log)</p>
+          </div>
+        </div>
+        {isLead ? (
+          <form class="inline-form" onSubmit={(e) {
+            e.preventDefault();
+            sending = true;
+            mailErr = '';
+            try {
+              final res = sendSprintDigest(recipient);
+              team = loadTeamWorkload();
+              toast = 'Queued & delivered Sprint Digest email (#' + str(res['jobId']) + ') to ' + str(res['to']) + '!';
+            } catch (err) {
+              mailErr = str(err);
+            }
+            sending = false;
+          }}>
+            <input type="email" value={recipient} onInput={(e) { recipient = e.target.value; }} placeholder="recipient@sprintflow.io" required />
+            <button type="submit" class="btn btn-primary" disabled={sending}>{sending ? 'Sending...' : '✉ Send Digest Email'}</button>
+          </form>
+        ) : (
+          <p class="small muted">Switch to Admin or Lead role in the sidebar to trigger team digest emails.</p>
+        )}
+        {mailErr != '' ? <div class="alert alert-danger">{mailErr}</div> : null}
+        {str(get(team, 'lastDigest', '')) != '' ? <pre class="mail-preview">{team['lastDigest']}</pre> : null}
+      </section>
+    </div>
+  );
+}

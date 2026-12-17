@@ -1,0 +1,757 @@
+/// Project discovery, multi-file `.lynd` compilation, cross-file validation, static AOT bundle
+/// generation (`lynd build`), and live Isolate-backed hot-reloadable execution (`lynd serve` & tests).
+library;
+
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:isolate';
+import 'dart:typed_data';
+import 'auth/permissions.dart';
+import 'compiler/analyzer.dart';
+import 'compiler/file_compiler.dart';
+import 'compiler/jsx_ast.dart';
+import 'config/env.dart';
+import 'core/crypto.dart';
+import 'core/errors.dart';
+import 'core/json_util.dart';
+import 'http/request.dart';
+import 'http/response.dart';
+import 'runtime/browser_runtime.dart';
+import 'runtime/source_map.dart';
+
+class DiscoveredPage {
+  final String pattern;
+  final String componentName;
+  final String className;
+  final List<String> layouts;
+  final String file;
+  final bool isNotFound;
+  final CompDef comp;
+
+  const DiscoveredPage({
+    required this.pattern,
+    required this.componentName,
+    required this.className,
+    required this.layouts,
+    required this.file,
+    required this.isNotFound,
+    required this.comp,
+  });
+}
+
+class CheckReport {
+  final int fileCount;
+  final List<Map<String, dynamic>> diagnostics;
+  bool get ok => diagnostics.isEmpty;
+
+  const CheckReport(this.fileCount, this.diagnostics);
+}
+
+class LynProject {
+  static int _buildSeq = 0;
+
+  final LynConfig config;
+  final Map<String, CompiledFile> compiledFiles = {};
+  final Map<String, int> _fileMtimes = {};
+  final List<DiscoveredPage> pages = [];
+  final Map<String, (String, CompDef)> components = {}; // compName -> (className, CompDef)
+  final Map<String, (String, CompDef)> layouts = {}; // layoutKey -> (className, CompDef)
+  final List<(String, FnDef)> endpoints = [];
+  final List<(String, FnDef)> serverFunctions = [];
+  final List<(String, FnDef)> adminFunctions = [];
+  final Set<String> discoveredPermissions = {};
+
+  String versionHash = '';
+  String? lastBundlePath;
+  Isolate? _workerIsolate;
+  SendPort? _workerPort;
+  ReceivePort? _controlPort;
+
+  LynProject(this.config);
+
+  factory LynProject.fromDir(String dir, {bool? dev, bool? admin, bool? studio}) =>
+      LynProject(LynConfig.load(dir, dev: dev, admin: admin, studio: studio))..compileAll();
+
+  List<String> discoverLyndFiles() {
+    final ui = Directory(config.uiDir);
+    if (!ui.existsSync()) return const [];
+    final files = ui
+        .listSync(recursive: true, followLinks: false)
+        .whereType<File>()
+        .where((f) => f.path.endsWith('.lynd'))
+        .map((f) => f.absolute.path)
+        .toList()
+      ..sort();
+    return files;
+  }
+
+  /// Compiles all `.lynd` files into `.lyn-cache/gen/` and discovers pages, layouts, endpoints,
+  /// RPCs, `@Admin` handlers, and RBAC Permission Objects.
+  CheckReport compileAll({bool writeToCache = true}) {
+    compiledFiles.clear();
+    _fileMtimes.clear();
+    pages.clear();
+    components.clear();
+    layouts.clear();
+    endpoints.clear();
+    serverFunctions.clear();
+    adminFunctions.clear();
+    discoveredPermissions.clear();
+    LynSourceMap.clear();
+
+    final paths = discoverLyndFiles();
+    final diags = <Map<String, dynamic>>[];
+    final hashes = <String>[];
+    final seq = ++_buildSeq;
+    var fileIdx = 0;
+
+    // Pass 1: discover all project-wide top-level function names so cross-file RPC calls compile cleanly
+    final projectServerFns = <String>{};
+    final allRawSources = <String, String>{};
+    for (final absPath in paths) {
+      final f = File(absPath);
+      _fileMtimes[absPath] = f.lastModifiedSync().microsecondsSinceEpoch;
+      final src = f.readAsStringSync();
+      allRawSources[absPath] = src;
+      try {
+        final pre = Analyzer(src, absPath).analyze();
+        for (final fn in pre.functions) {
+          if (!fn.isPrivate && !fn.name.startsWith('_') && fn.route == null) {
+            projectServerFns.add(fn.name);
+          }
+        }
+      } catch (_) {}
+    }
+
+    // Pass 2: compile every .lynd file with full project-wide server function awareness
+    final calledAcrossProject = <String>{};
+    for (final absPath in paths) {
+      final cls = 'LynMod_${seq}_${++fileIdx}_${sha1Hex(absPath).substring(0, 8)}';
+      try {
+        final cf = FileCompiler.compileSource(
+          allRawSources[absPath]!,
+          file: absPath,
+          className: cls,
+          extraServerFns: projectServerFns,
+        );
+        compiledFiles[absPath] = cf;
+        hashes.add(cf.hash);
+        LynSourceMap.register('$cls.dart', absPath, _relPath(absPath), cf.lineMap);
+        for (final js in cf.jsComponents.values) {
+          for (final m in RegExp(r'(?:__lyn\.callServer|__pe\.server)\("([A-Za-z_][A-Za-z0-9_]*)"').allMatches(js)) {
+            calledAcrossProject.add(m.group(1)!);
+          }
+        }
+
+        // Register RBAC permissions discovered from JSX/annotations/isAllowed
+        for (final key in cf.analysis.discoveredPermissions) {
+          discoveredPermissions.add(key);
+          Permissions.define(key, source: _relPath(absPath));
+        }
+        for (final comp in cf.analysis.components) {
+          for (final pa in comp.permissions) {
+            Permissions.define(
+              pa.key,
+              label: pa.label,
+              category: pa.group,
+              description: pa.description,
+              source: _relPath(absPath),
+            );
+          }
+          if (components.containsKey(comp.name)) {
+            diags.add(CompileError(
+              'Duplicate component name "${comp.name}"',
+              absPath,
+              comp.line,
+              1,
+            ).toDiagnostic());
+          }
+          components[comp.name] = (cls, comp);
+        }
+
+        for (final fn in cf.analysis.functions) {
+          for (final pa in fn.permissions) {
+            Permissions.define(
+              pa.key,
+              label: pa.label,
+              category: pa.group,
+              description: pa.description,
+              source: _relPath(absPath),
+            );
+          }
+          if (fn.route != null) {
+            endpoints.add((cls, fn));
+          }
+          if (fn.admin != null && fn.route == null) {
+            adminFunctions.add((cls, fn));
+          }
+        }
+      } on CompileError catch (e) {
+        diags.add(e.toDiagnostic());
+      } catch (e) {
+        diags.add(CompileError(e.toString(), absPath, 1, 1).toDiagnostic());
+      }
+    }
+
+    // Collect all RPC server functions (same-file, cross-file handler calls, @Service, or @Admin)
+    for (final cf in compiledFiles.values) {
+      for (final fn in cf.analysis.functions) {
+        if (fn.route == null &&
+            (fn.calledFromHandlers ||
+                calledAcrossProject.contains(fn.name) ||
+                fn.service != null ||
+                fn.admin != null)) {
+          serverFunctions.add((cf.className, fn));
+        }
+      }
+    }
+
+    // Discover file-based layouts & pages under ui/pages/
+    _discoverPagesAndLayouts();
+
+    // Cross-file component reference check
+    _checkComponentRefs(diags);
+
+    versionHash = hashes.isEmpty ? 'empty' : sha1Hex(hashes.join(':')).substring(0, 12);
+
+    if (writeToCache && diags.isEmpty && compiledFiles.isNotEmpty) {
+      lastBundlePath = _writeGeneratedBundle(seq);
+    }
+
+    return CheckReport(paths.length, diags);
+  }
+
+  void _discoverPagesAndLayouts() {
+    final pagesRoot = config.pagesDir;
+    if (pagesRoot == null || !Directory(pagesRoot).existsSync()) return;
+    final absPages = Directory(pagesRoot).absolute.path;
+
+    // 1. Discover layouts (`layout.lynd` or `Layout.lynd`)
+    for (final entry in compiledFiles.entries) {
+      final path = entry.key;
+      final cf = entry.value;
+      if (!path.startsWith(absPages)) continue;
+      final baseName = File(path).uri.pathSegments.last.toLowerCase();
+      if (baseName == 'layout.lynd' && cf.analysis.components.isNotEmpty) {
+        final dir = File(path).parent.absolute.path;
+        final relDir = dir == absPages ? '' : dir.substring(absPages.length + 1).replaceAll('\\', '/');
+        final layoutComp = cf.analysis.components.firstWhere(
+          (c) => c.name.toLowerCase() == 'layout',
+          orElse: () => cf.analysis.components.first,
+        );
+        layouts[relDir] = (cf.className, layoutComp);
+      }
+    }
+
+    // 2. Discover pages
+    for (final entry in compiledFiles.entries) {
+      final path = entry.key;
+      final cf = entry.value;
+      final inPages = path.startsWith(absPages);
+      final baseName = File(path).uri.pathSegments.last.toLowerCase();
+      if (inPages && baseName == 'layout.lynd') continue;
+
+      final stemLower = baseName.endsWith('.lynd')
+          ? baseName.substring(0, baseName.length - 5).replaceAll(RegExp(r'[^a-z0-9]'), '')
+          : baseName;
+
+      // Determine the single file-routed entry component for files in `ui/Pages/`:
+      // If a component name matches the file stem (e.g. `Index` in `Index.lynd`,
+      // `Approvals` in `Approvals.lynd`), only that component claims the file route,
+      // allowing helper components in the same file without duplicate route collisions.
+      CompDef? fileRouteComp;
+      if (inPages) {
+        final unrouted = cf.analysis.components.where((c) => c.route == null).toList();
+        if (unrouted.isNotEmpty) {
+          fileRouteComp = unrouted.firstWhere(
+            (c) => c.name.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '') == stemLower,
+            orElse: () => cf.analysis.components.any((c) => c.route != null)
+                ? unrouted.first // only used if not skipped below
+                : unrouted.first,
+          );
+          // If the file already has an @Route component whose name matches the stem
+          // (e.g. `@Route('/petty-cash') LynNode PettyCash()`), don't register a helper
+          // component in the same file as a duplicate file-based route!
+          final hasStemRouted = cf.analysis.components.any(
+            (c) =>
+                c.route != null &&
+                c.name.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '') == stemLower,
+          );
+          if (hasStemRouted &&
+              fileRouteComp.name.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '') != stemLower) {
+            fileRouteComp = null;
+          }
+        }
+      }
+
+      for (final comp in cf.analysis.components) {
+        if (comp.route == null && comp != fileRouteComp) continue;
+        final isNotFound = inPages &&
+            comp == fileRouteComp &&
+            (baseName == 'not_found.lynd' || baseName == 'notfound.lynd' || baseName == '404.lynd');
+        final pattern = comp.route != null
+            ? comp.route!.path
+            : _filePathToRoutePattern(path, absPages);
+
+        // Collect ancestor layouts from outermost to innermost
+        final matchedLayouts = <String>[];
+        if (inPages) {
+          final dir = File(path).parent.absolute.path;
+          final relDir = dir == absPages ? '' : dir.substring(absPages.length + 1).replaceAll('\\', '/');
+          if (layouts.containsKey('')) matchedLayouts.add('');
+          if (relDir.isNotEmpty) {
+            final segs = relDir.split('/');
+            var acc = '';
+            for (final s in segs) {
+              acc = acc.isEmpty ? s : '$acc/$s';
+              if (layouts.containsKey(acc)) matchedLayouts.add(acc);
+            }
+          }
+        }
+
+        pages.add(DiscoveredPage(
+          pattern: pattern,
+          componentName: comp.name,
+          className: cf.className,
+          layouts: matchedLayouts.map((k) => k.isEmpty ? 'RootLayout' : 'Layout_${k.replaceAll('/', '_')}').toList(),
+          file: path,
+          isNotFound: isNotFound,
+          comp: comp,
+        ));
+      }
+    }
+
+    // Sort static routes before parameterized routes, catch-alls last
+    pages.sort((a, b) => _routeSpecificity(b.pattern).compareTo(_routeSpecificity(a.pattern)));
+  }
+
+  static int _routeSpecificity(String pattern) {
+    if (pattern.contains('[...') || pattern.contains('{...')) return 0;
+    if (pattern.contains('[') || pattern.contains('{')) return 10;
+    return 100 + pattern.length;
+  }
+
+  static String _filePathToRoutePattern(String absFile, String absPagesRoot) {
+    var rel = absFile.substring(absPagesRoot.length).replaceAll('\\', '/');
+    if (rel.startsWith('/')) rel = rel.substring(1);
+    if (rel.endsWith('.lynd')) rel = rel.substring(0, rel.length - 5);
+    final segs = rel.split('/').map((s) {
+      final lower = s.toLowerCase();
+      if (lower == 'index') return '';
+      if (s.startsWith('[') || s.startsWith('{')) return s;
+      return lower;
+    }).where((s) => s.isNotEmpty).toList();
+    return segs.isEmpty ? '/' : '/${segs.join('/')}';
+  }
+
+  void _checkComponentRefs(List<Map<String, dynamic>> diags) {
+    for (final entry in compiledFiles.entries) {
+      final path = entry.key;
+      final cf = entry.value;
+      void walk(JsxNode n) {
+        if (n is JsxElement) {
+          if (n.isComponent && !components.containsKey(n.tag)) {
+            diags.add(CompileError(
+              'Unknown component <${n.tag} /> (not defined in project ui/)',
+              path,
+              n.line,
+              n.col,
+            ).toDiagnostic());
+          }
+          for (final ch in n.children) {
+            walk(ch);
+          }
+        }
+      }
+
+      for (final root in cf.analysis.jsxNodes) {
+        walk(root);
+      }
+    }
+  }
+
+  /// Writes compiled `.dart` modules + `lyn_bundle.dart` + `lyn_worker.dart` + `package_config.json`.
+  String _writeGeneratedBundle(int buildId) {
+    final genDir = Directory('${config.cacheDir}/gen/b$buildId');
+    if (!genDir.existsSync()) genDir.createSync(recursive: true);
+
+    final modFiles = <String>[];
+    for (final cf in compiledFiles.values) {
+      final fileName = '${cf.className}.dart';
+      final code = cf.dartCode.replaceFirst(
+        '// __LYN_SHARED_IMPORT__',
+        "import 'lyn_shared.dart';",
+      );
+      File('${genDir.path}/$fileName').writeAsStringSync(code, flush: true);
+      modFiles.add(fileName);
+    }
+
+    // Generate `lyn_shared.dart` re-exporting all compiled modules for cross-file .lynd symbol sharing
+    final sharedSb = StringBuffer()
+      ..writeln('// Generated shared exports barrel by lyn-dart.')
+      ..writeln('// ignore_for_file: unused_import');
+    for (final mf in modFiles) {
+      sharedSb.writeln("export '$mf';");
+    }
+    File('${genDir.path}/lyn_shared.dart').writeAsStringSync(sharedSb.toString(), flush: true);
+
+    // Generate `lyn_bundle.dart` exporting `LynApp buildLynApp(LynConfig cfg)`
+    final sb = StringBuffer()
+      ..writeln('// Generated project bundle by lyn-dart.')
+      ..writeln('// ignore_for_file: unused_import, unused_local_variable')
+      ..writeln("import 'dart:async';")
+      ..writeln("import 'package:lyn_dart/lyn_dart.dart';");
+    for (final mf in modFiles) {
+      sb.writeln("import '$mf';");
+    }
+    if (config.bootstrap != null && File(config.bootstrap!).existsSync()) {
+      final relBoot = Uri.file(File(config.bootstrap!).absolute.path).toString();
+      sb.writeln("import '$relBoot' as app_bootstrap;");
+    }
+    sb.writeln();
+    sb.writeln('LynApp buildLynApp(LynConfig cfg) {');
+    sb.writeln('  final app = LynApp(cfg);');
+
+    // Instantiate each compiled module class
+    for (final cf in compiledFiles.values) {
+      sb.writeln('  final m_${cf.className} = ${cf.className}();');
+    }
+
+    // Register permissions discovered in .lynd sources
+    for (final pk in discoveredPermissions) {
+      sb.writeln('  Permissions.define(${LynJson.quote(pk)});');
+    }
+
+    // Register components & JS bundles
+    for (final cf in compiledFiles.values) {
+      for (final comp in cf.analysis.components) {
+        final js = cf.jsComponents[comp.name] ?? '';
+        sb.writeln(
+          '  app.registerComponent(${LynJson.dartQuote(comp.name)}, (props, req) => m_${cf.className}.${comp.name}(props), js: ${LynJson.dartQuote(js)});',
+        );
+      }
+    }
+
+    // Register layouts
+    layouts.forEach((relKey, pair) {
+      final layName = relKey.isEmpty ? 'RootLayout' : 'Layout_${relKey.replaceAll('/', '_')}';
+      sb.writeln(
+        "  app.registerLayout(${LynJson.quote(layName)}, (children) => m_${pair.$1}.${pair.$2.name}({'children': children}));",
+      );
+    });
+
+    // Register pages & 404
+    for (final p in pages) {
+      final layList = p.layouts.map(LynJson.quote).join(', ');
+      final authCode = p.comp.auth != null
+          ? 'AuthAnn(${p.comp.auth!.ability != null ? LynJson.quote(p.comp.auth!.ability!) : ''})'
+          : 'null';
+      final permCode = p.comp.permissions
+          .map((pa) => 'PermissionAnn(key: ${LynJson.quote(pa.key)}, fallback: ${LynJson.quote(pa.fallback)}, enforce: ${pa.enforce})')
+          .join(', ');
+      if (p.isNotFound) {
+        sb.writeln(
+          '  app.router.notFoundPage = PageRoute(pattern: \'/404\', regex: RegExp(r\'^/404\$\'), paramNames: const [], componentName: ${LynJson.quote(p.componentName)}, handler: (props, req) => m_${p.className}.${p.componentName}(props), layouts: const [$layList]);',
+        );
+      } else {
+        sb.writeln(
+          '  app.registerPage(${LynJson.quote(p.pattern)}, ${LynJson.quote(p.componentName)}, (props, req) => m_${p.className}.${p.componentName}(props), layouts: const [$layList], auth: $authCode, permissions: const [$permCode]);',
+        );
+      }
+    }
+
+    // Register RPC functions
+    for (final (cls, fn) in serverFunctions) {
+      final pDefs = fn.params
+          .map((p) => 'ParamDef(type: ${LynJson.quote(p.type)}, name: ${LynJson.quote(p.name)}, defaultExpr: ${p.defaultExpr == null ? 'null' : LynJson.quote(p.defaultExpr!)}, isNamed: ${p.isNamed}, isOptionalPositional: ${p.isOptionalPositional}, isRequired: ${p.isRequired})')
+          .join(', ');
+      final callArgs = _emitCallDispatchArgs(fn.params);
+      final authCode = fn.auth != null
+          ? 'AuthAnn(${fn.auth!.ability != null ? LynJson.quote(fn.auth!.ability!) : ''})'
+          : 'null';
+      final rlCode = fn.rateLimits
+          .map((r) => 'RateLimitAnn(${r.max}, ${r.perSeconds}, ${r.by == null ? 'null' : LynJson.quote(r.by!)})')
+          .join(', ');
+      final svcCode = fn.service != null ? 'ServiceAnn(${LynJson.quote(fn.service!.name)})' : 'null';
+      final admCode = fn.admin != null ? _emitAdminAnn(fn.admin!) : 'null';
+      sb.writeln(
+        '  app.rpc.registerFn(${LynJson.quote(fn.name)}, (args, named, req) => m_$cls.${fn.name}($callArgs), params: const [$pDefs], auth: $authCode, rateLimits: const [$rlCode], service: $svcCode, admin: $admCode, docSummary: ${LynJson.quote(fn.docSummary)});',
+      );
+    }
+
+    // Register JSON / Multipart Endpoints
+    for (final (cls, fn) in endpoints) {
+      final methods = fn.route!.methods.map(LynJson.quote).join(', ');
+      final authCode = fn.auth != null
+          ? 'AuthAnn(${fn.auth!.ability != null ? LynJson.quote(fn.auth!.ability!) : ''})'
+          : 'null';
+      final admCode = fn.admin != null ? _emitAdminAnn(fn.admin!) : 'null';
+      final epCall = fn.params.isEmpty
+          ? 'm_$cls.${fn.name}()'
+          : (fn.params.length == 1 && fn.params.first.type == 'LynRequest'
+              ? 'm_$cls.${fn.name}(req)'
+              : 'm_$cls.${fn.name}(${_emitEndpointCallArgs(fn.params)})');
+      sb.writeln(
+        '  app.registerEndpoint(${LynJson.quote(fn.route!.path)}, ${LynJson.quote(fn.name)}, (req) => $epCall, methods: const [$methods], auth: $authCode, admin: $admCode, docSummary: ${LynJson.quote(fn.docSummary)});',
+      );
+    }
+
+    if (config.bootstrap != null && File(config.bootstrap!).existsSync()) {
+      sb.writeln('  app_bootstrap.bootstrap(app);');
+    }
+
+    sb.writeln('  if (cfg.dev) { app.hot(); if (cfg.studio) app.studio(); }');
+    sb.writeln('  if (cfg.admin) { app.admin(allowLoopbackDev: cfg.dev || !Env.isProduction()); }');
+    sb.writeln('  return app;');
+    sb.writeln('}');
+
+    final bundlePath = '${genDir.path}/lyn_bundle.dart';
+    File(bundlePath).writeAsStringSync(sb.toString(), flush: true);
+
+    // Generate `lyn_worker.dart` entrypoint for Isolate.spawnUri hot reload
+    final workerCode = '''
+// ignore_for_file: unused_import
+import 'dart:convert';
+import 'dart:isolate';
+import 'dart:typed_data';
+import 'package:lyn_dart/lyn_dart.dart';
+import 'lyn_bundle.dart';
+
+Future<void> main(List<String> args, SendPort replyTo) async {
+  final cfgMap = jsonDecode(args[0]) as Map<String, dynamic>;
+  if (cfgMap['distDir'] is String && (cfgMap['distDir'] as String).isNotEmpty) {
+    BrowserRuntime.setDistDir(cfgMap['distDir'] as String);
+  }
+  final cfg = LynConfig.load(
+    cfgMap['root'] as String,
+    dev: cfgMap['dev'] as bool?,
+    admin: cfgMap['admin'] as bool?,
+    studio: cfgMap['studio'] as bool?,
+  );
+  final app = buildLynApp(cfg);
+  final inbox = ReceivePort();
+  replyTo.send(inbox.sendPort);
+
+  await for (final msg in inbox) {
+    if (msg is! Map) continue;
+    final SendPort out = msg['reply'] as SendPort;
+    final String op = msg['op'] as String;
+    try {
+      if (op == 'http') {
+        final rawBody = msg['body'] is Uint8List
+            ? msg['body'] as Uint8List
+            : Uint8List.fromList((msg['body'] as List).cast<int>());
+        final req = LynRequest(
+          method: msg['method'] as String,
+          rawUri: msg['rawUri'] as String,
+          headers: Map<String, String>.from(msg['headers'] as Map),
+          rawBody: rawBody,
+          remoteAddr: msg['remoteAddr'] as String? ?? '127.0.0.1',
+          isSecure: msg['isSecure'] as bool? ?? false,
+        );
+        final res = await app.handle(req);
+        out.send({
+          'ok': true,
+          'status': res.status,
+          'headers': res.headers,
+          'setCookies': res.setCookies,
+          'bodyBytes': res.bodyBytes,
+        });
+      }
+    } catch (e, st) {
+      out.send({'ok': false, 'error': e.toString(), 'stack': st.toString()});
+    }
+  }
+}
+''';
+    File('${genDir.path}/lyn_worker.dart').writeAsStringSync(workerCode, flush: true);
+    _ensureCachePackageConfig();
+    return bundlePath;
+  }
+
+  String _emitCallDispatchArgs(List<ParamDef> params) {
+    final parts = <String>[];
+    var posIdx = 0;
+    for (final p in params) {
+      if (p.isNamed) {
+        parts.add(
+          "${p.name}: named.containsKey(${LynJson.quote(p.name)}) ? named[${LynJson.quote(p.name)}] : ${p.defaultExpr ?? 'null'}",
+        );
+      } else {
+        final expr = 'args.length > $posIdx ? args[$posIdx] : ${p.defaultExpr ?? 'null'}';
+        parts.add(expr);
+        posIdx++;
+      }
+    }
+    return parts.join(', ');
+  }
+
+  String _emitEndpointCallArgs(List<ParamDef> params) {
+    final parts = <String>[];
+    for (final p in params) {
+      if (p.type == 'LynRequest') {
+        parts.add('req');
+      } else if (p.type == 'UploadedFile' || p.type == 'UploadedFile?') {
+        parts.add('req.file(${LynJson.quote(p.name)})');
+      } else {
+        final lookup =
+            'req.routeParams[${LynJson.quote(p.name)}] ?? req.query[${LynJson.quote(p.name)}] ?? (req.isJson ? req.jsonMap()[${LynJson.quote(p.name)}] : req.formFields[${LynJson.quote(p.name)}])';
+        parts.add('$lookup ?? ${p.defaultExpr ?? (p.type == 'String' ? "''" : '0')}');
+      }
+    }
+    return parts.join(', ');
+  }
+
+  String _emitAdminAnn(AdminAnn a) =>
+      'AdminAnn(group: ${LynJson.quote(a.group)}, label: ${LynJson.quote(a.label)}, view: ${LynJson.quote(a.view)}, description: ${LynJson.quote(a.description)}, ability: ${LynJson.quote(a.ability)}, order: ${a.order}, confirm: ${a.confirm}, submitLabel: ${LynJson.quote(a.submitLabel)})';
+
+  /// Writes `.lyn-cache/.dart_tool/package_config.json` resolving `package:lyn_dart` so ANY
+  /// standalone `.lynd` directory compiles & runs in `Isolate.spawnUri` with zero extra setup!
+  File _ensureCachePackageConfig() {
+    final toolDir = Directory('${config.cacheDir}/.dart_tool');
+    if (!toolDir.existsSync()) toolDir.createSync(recursive: true);
+    final lynRoot = _findLynDartPackageRoot();
+    final cfgFile = File('${toolDir.path}/package_config.json');
+    final cfgJson = {
+      'configVersion': 2,
+      'packages': [
+        {
+          'name': 'lyn_dart',
+          'rootUri': Uri.directory(lynRoot).toString(),
+          'packageUri': 'lib/',
+          'languageVersion': '3.5',
+        },
+      ],
+    };
+    cfgFile.writeAsStringSync(const JsonEncoder.withIndent('  ').convert(cfgJson), flush: true);
+    return cfgFile;
+  }
+
+  static String _findLynDartPackageRoot() {
+    final home = Platform.environment['LYN_DART_HOME'];
+    if (home != null && File('$home/lib/lyn_dart.dart').existsSync()) {
+      return Directory(home).absolute.path;
+    }
+    for (final start in [
+      File.fromUri(Platform.script).parent.path,
+      Directory.current.path,
+    ]) {
+      var cur = Directory(start).absolute;
+      for (var i = 0; i < 7; i++) {
+        if (File('${cur.path}/lib/lyn_dart.dart').existsSync()) return cur.path;
+        final p = cur.parent;
+        if (p.path == cur.path) break;
+        cur = p;
+      }
+    }
+    return Directory.current.absolute.path;
+  }
+
+  /// Spawns the compiled `.lynd` project in a Dart VM child Isolate for live execution & HMR!
+  Future<void> startWorker() async {
+    if (lastBundlePath == null) {
+      final report = compileAll();
+      if (!report.ok) {
+        throw CompileError(
+          report.diagnostics.first['message']?.toString() ?? 'Compile failed',
+          report.diagnostics.first['file']?.toString() ?? '<project>',
+          (report.diagnostics.first['line'] as int?) ?? 1,
+          (report.diagnostics.first['column'] as int?) ?? 1,
+        );
+      }
+    }
+    final workerUri = Uri.file(
+      '${File(lastBundlePath!).parent.path}/lyn_worker.dart',
+    );
+    final pkgCfgUri = Uri.file('${config.cacheDir}/.dart_tool/package_config.json');
+    final readyPort = ReceivePort();
+    final cfgArg = jsonEncode({
+      'root': config.root,
+      'dev': config.dev,
+      'admin': config.admin,
+      'studio': config.studio,
+      if (BrowserRuntime.resolveDistDir() != null) 'distDir': BrowserRuntime.resolveDistDir(),
+    });
+
+    final iso = await Isolate.spawnUri(
+      workerUri,
+      [cfgArg],
+      readyPort.sendPort,
+      packageConfig: pkgCfgUri,
+    );
+    final sendPort = await readyPort.first as SendPort;
+    readyPort.close();
+
+    final oldIso = _workerIsolate;
+    _workerIsolate = iso;
+    _workerPort = sendPort;
+    oldIso?.kill(priority: Isolate.immediate);
+  }
+
+  /// Checks mtimes of `.lynd` files and hot-swaps the worker Isolate if any changed!
+  Future<bool> reloadIfChanged() async {
+    final paths = discoverLyndFiles();
+    var changed = paths.length != _fileMtimes.length;
+    if (!changed) {
+      for (final p in paths) {
+        final mt = File(p).lastModifiedSync().microsecondsSinceEpoch;
+        if (_fileMtimes[p] != mt) {
+          changed = true;
+          break;
+        }
+      }
+    }
+    if (!changed) return false;
+    final rep = compileAll();
+    if (rep.ok) {
+      await startWorker();
+    }
+    return true;
+  }
+
+  /// Forwards a [LynRequest] to the live compiled `.lynd` worker Isolate and returns its [LynResponse].
+  Future<LynResponse> handleInWorker(LynRequest req) async {
+    if (_workerPort == null) await startWorker();
+    final reply = ReceivePort();
+    _workerPort!.send({
+      'op': 'http',
+      'reply': reply.sendPort,
+      'method': req.method,
+      'rawUri': req.rawUri,
+      'headers': req.headers,
+      'body': req.rawBody,
+      'remoteAddr': req.remoteAddr,
+      'isSecure': req.isSecure,
+    });
+    final res = await reply.first as Map;
+    reply.close();
+    if (res['ok'] != true) {
+      return LynResponse.text('Worker error: ${res['error']}', status: 500);
+    }
+    return LynResponse(
+      status: res['status'] as int,
+      headers: Map<String, String>.from(res['headers'] as Map),
+      setCookies: (res['setCookies'] as List).cast<String>(),
+      bodyBytes: res['bodyBytes'] is Uint8List
+          ? res['bodyBytes'] as Uint8List
+          : Uint8List.fromList((res['bodyBytes'] as List).cast<int>()),
+    );
+  }
+
+  void dispose() {
+    _workerIsolate?.kill(priority: Isolate.immediate);
+    _workerIsolate = null;
+    _workerPort = null;
+    _controlPort?.close();
+    _controlPort = null;
+  }
+
+  String _relPath(String abs) {
+    if (abs.startsWith(config.root)) {
+      final sub = abs.substring(config.root.length);
+      return sub.startsWith('/') || sub.startsWith('\\') ? sub.substring(1) : sub;
+    }
+    return abs;
+  }
+}

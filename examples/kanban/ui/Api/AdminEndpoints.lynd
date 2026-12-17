@@ -1,0 +1,155 @@
+/// SprintFlow Application Admin Console Endpoints & Actions (all 4 groups, charts, tables, forms, CSV import, audit log & diagnostics).
+
+@Admin(group: 'Dashboard', label: 'Tasks by Column', view: 'chart', description: 'Visual distribution of cards across board columns', order: 3)
+List<Map<String, dynamic>> adminColumnChart([String project = 'SFL']) {
+  ensureKanbanBoot();
+  final code = project.trim().toUpperCase();
+  final proj = Db.table('projects').where('code', code).first() ?? Db.table('projects').orderBy('id', 'asc').first();
+  if (proj == null) return const [];
+  final cols = Db.table('columns').where('project_id', proj['id']).orderBy('position', 'asc').get();
+  return cols.map((c) => {
+    'label': c['name'].toString(),
+    'value': Db.table('tasks').where('column_id', c['id']).count(),
+    'color': c['color']?.toString() ?? '',
+  }).toList();
+}
+
+@Admin(group: 'Users & Team', label: 'Workspace Members', view: 'table', description: 'Browse and filter all registered SprintFlow accounts', order: 1)
+List<Map<String, dynamic>> listAdminUsers([String role = '', String search = '']) {
+  ensureKanbanBoot();
+  final rf = role.trim().toLowerCase();
+  final q = search.trim().toLowerCase();
+  return Db.table('users').orderBy('id', 'asc').get().where((r) {
+    if (rf.isNotEmpty && r['role'].toString().toLowerCase() != rf) return false;
+    if (q.isNotEmpty && !'${r['name']} ${r['email']}'.toLowerCase().contains(q)) return false;
+    return true;
+  }).map((r) => {'id': r['id'], 'name': r['name'], 'email': r['email'], 'role': r['role'], 'title': r['title'] ?? ''}).toList();
+}
+
+@Admin(group: 'Users & Team', label: 'Create Member', view: 'form', description: 'Provision a new SprintFlow workspace member (password defaults to demo1234)', order: 2, submitLabel: 'Create Member')
+@Permission('users.manage', label: 'Manage Workspace Users', group: 'Users', description: 'Create, import, and change roles for workspace accounts', enforce: false)
+Map<String, dynamic> createAdminMember(String name, String email, [String role = 'member', String title = 'Engineer']) {
+  ensureKanbanBoot();
+  final clean = Validator.validate(
+    {'name': name.trim(), 'email': email.trim().toLowerCase(), 'role': role.trim().toLowerCase()},
+    {'name': 'required|min:2', 'email': 'required|email', 'role': 'required|in:admin,lead,member'},
+  );
+  if (Db.table('users').where('email', clean['email']).first() != null) {
+    throw RpcError('An account with email ${clean['email']} already exists.', 409);
+  }
+  const colors = ['#6366f1', '#0ea5e9', '#10b981', '#f59e0b', '#ec4899'];
+  final id = Db.table('users').insertGetId({
+    'name': clean['name'], 'email': clean['email'], 'password_hash': Auth.hashPassword('demo1234', iterations: 10000),
+    'role': clean['role'], 'title': title.trim().isNotEmpty ? title.trim() : 'Engineer',
+    'avatar_color': colors[DateTime.now().millisecond % colors.length], 'capacity_pts': 16,
+  });
+  logKanbanActivity(1, null, currentUser()?['name']?.toString() ?? 'Admin', 'member_created', 'Created ${clean['name']} (${clean['role']})');
+  return {'id': id, 'name': clean['name'], 'email': clean['email'], 'role': clean['role'], 'title': title.trim()};
+}
+
+@Admin(group: 'Users & Team', label: 'Import Members CSV', view: 'import', description: 'Bulk import workspace members from CSV', order: 4, submitLabel: 'Import Members CSV')
+Map<String, dynamic> importAdminUsers(List<dynamic> rows) {
+  ensureKanbanBoot();
+  var imported = 0;
+  var skipped = 0;
+  const colors = ['#6366f1', '#0ea5e9', '#10b981', '#f59e0b', '#ec4899'];
+  final pw = Auth.hashPassword('demo1234', iterations: 10000);
+  for (final r in rows) {
+    if (r is! Map) continue;
+    final name = r['name']?.toString().trim() ?? '';
+    final email = r['email']?.toString().trim().toLowerCase() ?? '';
+    final role = (r['role']?.toString().trim().toLowerCase() ?? 'member');
+    final title = r['title']?.toString().trim() ?? 'Engineer';
+    if (name.isEmpty || !email.contains('@') || Db.table('users').where('email', email).first() != null) {
+      skipped++;
+      continue;
+    }
+    Db.table('users').insert({
+      'name': name, 'email': email, 'password_hash': pw,
+      'role': const {'admin', 'lead', 'member'}.contains(role) ? role : 'member',
+      'title': title.isEmpty ? 'Engineer' : title, 'avatar_color': colors[imported % colors.length], 'capacity_pts': 16,
+    });
+    imported++;
+  }
+  return {'imported': imported, 'skipped': skipped};
+}
+
+@Admin(group: 'Tasks & Audit', label: 'Tasks Directory', view: 'table', description: 'Searchable cross-column task inventory', order: 1)
+List<Map<String, dynamic>> listAdminTasks([String project = 'SFL', String priority = '']) {
+  ensureKanbanBoot();
+  final code = project.trim().toUpperCase();
+  final proj = code.isNotEmpty ? Db.table('projects').where('code', code).first() : null;
+  var q = Db.table('tasks').orderBy('id', 'asc');
+  if (proj != null) q = q.where('project_id', proj['id']);
+  final pf = priority.trim().toLowerCase();
+  return q.get().where((t) => pf.isEmpty || t['priority'].toString().toLowerCase() == pf).map((t) => {
+    'id': t['id'], 'code': t['code'], 'title': t['title'], 'priority': t['priority'], 'story_points': t['story_points'], 'due_date': t['due_date'],
+  }).toList();
+}
+
+@Admin(group: 'Tasks & Audit', label: 'Import Tasks CSV', view: 'import', description: 'Bulk import tasks into a project Ready column from CSV', order: 2, submitLabel: 'Import Tasks CSV')
+Map<String, dynamic> importAdminTasks(List<dynamic> rows) {
+  ensureKanbanBoot();
+  final proj = Db.table('projects').where('code', 'SFL').first() ?? Db.table('projects').orderBy('id', 'asc').first();
+  if (proj == null) throw const RpcError('No project found.', 404);
+  final cols = Db.table('columns').where('project_id', proj['id']).orderBy('position', 'asc').get();
+  final targetCol = cols.length > 1 ? cols[1] : cols.first;
+  var seq = (proj['next_seq'] as num).toInt();
+  final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+  var imported = 0;
+  for (final r in rows) {
+    if (r is! Map) continue;
+    final title = r['title']?.toString().trim() ?? '';
+    if (title.isEmpty) continue;
+    final prio = r['priority']?.toString().trim().toLowerCase() ?? 'medium';
+    final pts = (int.tryParse(r['story_points']?.toString() ?? '3') ?? 3).clamp(1, 21);
+    Db.table('tasks').insert({
+      'project_id': proj['id'], 'column_id': targetCol['id'], 'sprint_id': null,
+      'code': '${proj['code']}-${seq++}', 'title': title, 'description': '',
+      'priority': const {'urgent', 'high', 'medium', 'low'}.contains(prio) ? prio : 'medium',
+      'type': 'feature', 'story_points': pts, 'labels': 'csv-import',
+      'position': (imported + 1) * 10, 'checklist_json': '[]', 'created_at': now, 'updated_at': now,
+    });
+    imported++;
+  }
+  if (imported > 0) Db.table('projects').where('id', proj['id']).update({'next_seq': seq});
+  return {'imported': imported};
+}
+
+@Admin(group: 'Tasks & Audit', label: 'Workspace Audit Log', view: 'log', description: 'Chronological stream of board, queue, and admin activity', order: 3)
+List<Map<String, dynamic>> adminActivityLog([int limit = 30]) {
+  ensureKanbanBoot();
+  return Db.table('activities').orderBy('id', 'desc').limit(limit.clamp(1, 200)).get().map((r) => {
+    'id': r['id'], 'actor': r['actor_name'] ?? 'System', 'action': r['action'] ?? '', 'summary': r['summary'] ?? '',
+  }).toList();
+}
+
+@Admin(group: 'Operations', label: 'Workspace Diagnostics', view: 'detail', description: 'Runtime environment, database driver, and queue summary', order: 1)
+Map<String, dynamic> adminWorkspaceInfo() {
+  ensureKanbanBoot();
+  return {
+    'application': 'SprintFlow Kanban (lyn-dart)',
+    'projects': Db.table('projects').count(),
+    'sprints': Db.table('sprints').count(),
+    'tasks': Db.table('tasks').count(),
+    'users': Db.table('users').count(),
+    'activities': Db.table('activities').count(),
+    'queue_stats': LynQueue.stats(),
+  };
+}
+
+@Admin(group: 'Operations', label: 'Run Overdue Task Audit', view: 'action', description: 'Scan all projects for overdue tasks and write an audit log entry', order: 2, submitLabel: 'Run Audit Now')
+Map<String, dynamic> adminRunOverdueAudit() {
+  ensureKanbanBoot();
+  final now = DateTime.now();
+  final today = '${now.year.toString().padLeft(4, '0')}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
+  final overdue = Db.table('tasks').where('due_date', '<', today).count();
+  logKanbanActivity(1, null, currentUser()?['name']?.toString() ?? 'Admin Console', 'overdue_audit', 'Manual admin audit found $overdue overdue task(s)');
+  return {'ok': true, 'date': today, 'overdueTasks': overdue};
+}
+
+@Admin(group: 'Operations', label: 'Prune Live Event Cursors', view: 'action', description: 'Delete expired realtime live() cursor records', order: 3, confirm: true, submitLabel: 'Prune Live Events')
+Map<String, dynamic> adminPruneLiveEvents([int olderThanSeconds = 3600]) {
+  final pruned = Live.prune(olderThanSeconds < 0 ? 0 : olderThanSeconds);
+  return {'ok': true, 'pruned': pruned, 'olderThanSeconds': olderThanSeconds};
+}

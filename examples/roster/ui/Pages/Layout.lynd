@@ -1,0 +1,134 @@
+/// ShiftGrid Persistent SPA Layout with Light/Dark Theme, Live Pending Approvals Badge,
+/// Persona Role Switcher, Lyn Studio shortcut, and Global Toast.
+LynNode Layout({dynamic children}) {
+  final user = current_persona();
+  final accounts = demo_accounts();
+
+  var theme = context('theme', 'light');
+  var toast = context('toast', '');
+  final pending = live(pending_approvals_count());
+  var switcherOpen = state(false);
+
+  Page.title('ShiftGrid — Lyn Employee Shift Roster');
+  Page.head('<meta name="viewport" content="width=device-width, initial-scale=1">');
+  Page.head('<link rel="stylesheet" href="/style.css">');
+  Page.head('<meta name="theme-color" content="' + (theme == 'dark' ? '#0f172a' : '#f8fafc') + '">');
+  if (theme == 'dark') {
+    Page.head('<style>:root{--bg:#0b1120;--surface:#111827;--surface-2:#1e293b;--border:#263248;--text:#f1f5f9;--muted:#94a3b8;--accent:#6366f1;--accent-soft:rgba(99,102,241,.18);--shadow:0 10px 30px rgba(0,0,0,.45)}</style>');
+  }
+
+  final curPath = Page.path;
+  final isLogin = curPath == '/login';
+
+  final toggleTheme = () {
+    theme = theme == 'dark' ? 'light' : 'dark';
+  };
+
+  final doSignOut = () {
+    sign_out_employee();
+    navigate('/login', reload: true);
+  };
+
+  final toastZ = zIndex('toast');
+
+  return (
+    <div class={'app-shell' + (isLogin ? ' auth-shell' : '')}>
+      {!isLogin ? (
+        <aside class="sidebar">
+          <div class="brand">
+            <span class="brand-mark">SG</span>
+            <div>
+              <div class="brand-name">ShiftGrid</div>
+              <div class="brand-sub">Zero-JS Lyn Roster</div>
+            </div>
+          </div>
+
+          <nav class="nav-list">
+            <a href="/" class={'nav-item' + (curPath == '/' ? ' active' : '')}>
+              <span class="nav-ic">▦</span>
+              <span>Weekly Roster</span>
+            </a>
+            <a href="/requests" class={'nav-item' + (curPath == '/requests' ? ' active' : '')}>
+              <span class="nav-ic">⇄</span>
+              <span>Swaps &amp; Time Off</span>
+              {toInt(pending) > 0 ? <span class="nav-badge">{pending}</span> : null}
+            </a>
+            <a href="/staff" class={'nav-item' + (curPath == '/staff' ? ' active' : '')}>
+              <span class="nav-ic">◎</span>
+              <span>Staff &amp; Depts</span>
+            </a>
+            <a href="/analytics" class={'nav-item' + (curPath == '/analytics' ? ' active' : '')}>
+              <span class="nav-ic">◩</span>
+              <span>Budget &amp; Payroll</span>
+            </a>
+          </nav>
+
+          <div class="sidebar-spacer"></div>
+
+          <div class="sidebar-tools">
+            <button type="button" class="btn btn-ghost btn-block" onClick={toggleTheme}>
+              {theme == 'dark' ? '☀ Switch to Light' : '☾ Switch to Dark'}
+            </button>
+            <a href="/_lyn/studio" class="btn btn-ghost btn-block" data-reload>
+              ⚙ Lyn Studio
+            </a>
+          </div>
+
+          <div class="persona-box">
+            {user != null ? (
+              <div>
+                <div class="persona-row">
+                  <div class="avatar">{upper(substring(str(get(user, 'name', '')), 0, 2))}</div>
+                  <div class="persona-meta">
+                    <div class="persona-name">{get(user, 'name', '')}</div>
+                    <div class="persona-role">{upper(str(get(user, 'role', '')))} · {get(user, 'title', '')}</div>
+                  </div>
+                </div>
+                <div class="persona-actions">
+                  <button type="button" class="btn btn-sm btn-ghost" onClick={() { switcherOpen = !switcherOpen; }}>
+                    {switcherOpen ? 'Hide Switcher' : 'Switch Role'}
+                  </button>
+                  <button type="button" class="btn btn-sm btn-ghost" onClick={doSignOut}>
+                    Sign Out
+                  </button>
+                </div>
+                {switcherOpen ? (
+                  <div class="persona-list">
+                    {slice(accounts, 0, 5).map((acc) => (
+                      <button
+                        key={acc['id']}
+                        type="button"
+                        class={'persona-opt' + (acc['id'] == get(user, 'id', 0) ? ' current' : '')}
+                        onClick={() {
+                          switch_persona(toInt(acc['id']));
+                          switcherOpen = false;
+                          navigate(Page.path, reload: true);
+                        }}
+                      >
+                        <span>{acc['name']}</span>
+                        <span class="pill pill-subtle">{acc['role']}</span>
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+            ) : (
+              <a href="/login" class="btn btn-primary btn-block">Sign In</a>
+            )}
+          </div>
+        </aside>
+      ) : null}
+
+      <main class={'main-area' + (isLogin ? ' auth-main' : '')}>
+        {children}
+      </main>
+
+      {toast != '' ? (
+        <div class="toast" style={'z-index:' + str(toastZ)}>
+          <span>{toast}</span>
+          <button type="button" class="toast-close" onClick={() { toast = ''; }}>×</button>
+        </div>
+      ) : null}
+    </div>
+  );
+}
