@@ -40,6 +40,7 @@ lynd serve --dir examples/kanban --port 8764
 
 - A folder name without `--dir` is ignored: `lynd serve examples/kanban` serves the current folder. See
   [Getting Started](getting-started.md#make-an-app).
+- When the port is taken, the command ends with `Can't listen on 127.0.0.1:8080`.
 - `--host 0.0.0.0` lets other devices in your network open the app. Studio still answers this computer only.
 - An unknown option is ignored. Values can be written `--port 9000` or `--port=9000`.
 - The app runs with the folder you are in as its working directory, also with `--dir`.

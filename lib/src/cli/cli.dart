@@ -307,7 +307,14 @@ LynNode HomePage() {
       err.writeln('The app failed while starting: $e\n${e.stack}');
       return 1;
     }
-    final server = await HttpServer.bind(host, port);
+    final HttpServer server;
+    try {
+      server = await HttpServer.bind(host, port);
+    } on SocketException catch (e) {
+      err.writeln("Can't listen on $host:$port: ${e.osError?.message ?? e.message}. Choose another port with --port.");
+      project.dispose(); // its worker would keep the command alive
+      return 1;
+    }
     out.writeln('Lyn Dart dev server running at http://$host:$port');
     if (cfg.studio && !Env.isProduction()) {
       out.writeln('  Lyn Studio:    http://$host:$port/_lyn/studio');

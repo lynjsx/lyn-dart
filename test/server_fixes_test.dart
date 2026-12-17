@@ -861,6 +861,21 @@ void bootstrap(LynApp app) {
       }
     });
 
+    test('a port in use ends the command', () async {
+      final dir = Directory.systemTemp.createTempSync('lyn_fixes_');
+      _write(dir, {'ui/pages/index.lynd': 'LynNode Index() { return (<p>x</p>); }'});
+      final other = await ServerSocket.bind('127.0.0.1', 8776);
+      final served = await _Served.start(dir, 8776);
+      try {
+        expect(await served.process.exitCode.timeout(const Duration(seconds: 30)), 1);
+        await served.until("Can't listen on 127.0.0.1:8776", seconds: 1);
+      } finally {
+        await served.stop();
+        await other.close();
+        dir.deleteSync(recursive: true);
+      }
+    });
+
     test('requests run side by side, a stream arrives event by event, and an uncaught error does not stop the app', () async {
       final dir = Directory.systemTemp.createTempSync('lyn_fixes_');
       _write(dir, {
