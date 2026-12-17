@@ -38,7 +38,7 @@ class LynCli {
         case 'build':
           return _cmdCompile(rest, stdoutSink, stderrSink);
         case 'list':
-          return _cmdList(rest, stdoutSink);
+          return _cmdList(rest, stdoutSink, stderrSink);
         case 'serve':
           return await _cmdServe(rest, stdoutSink, stderrSink);
         case 'make':
@@ -123,7 +123,7 @@ class LynCli {
           stdoutSink.writeln('Ran ${ran.length} scheduled task(s): ${ran.join(', ')}');
           return 0;
         case 'split:plan':
-          return _cmdSplitPlan(rest, stdoutSink);
+          return _cmdSplitPlan(rest, stdoutSink, stderrSink);
         case 'service:keygen':
           final svcName = rest.isNotEmpty ? rest.first : 'gateway';
           final kp = Ed25519.generateKeyPair();
@@ -238,8 +238,8 @@ LynNode HomePage() {
   }
 
   static int _cmdCheck(List<String> args, StringSink out, StringSink err) {
-    final dir = _opt(args, '--dir') ??
-        (args.isNotEmpty && !args.first.startsWith('--') ? args.first : Directory.current.path);
+    final dir = _appDir('check', args, err);
+    if (dir == null) return 1;
     final proj = LynProject(LynConfig.load(dir));
     final report = proj.compileAll(writeToCache: true);
     if (report.ok) {
@@ -254,15 +254,15 @@ LynNode HomePage() {
   }
 
   static int _cmdCompile(List<String> args, StringSink out, StringSink err) {
-    final target = args.isNotEmpty && !args.first.startsWith('--')
-        ? args.first
-        : (_opt(args, '--dir') ?? Directory.current.path);
-    if (FileSystemEntity.isFileSync(target)) {
+    final target = _positional(args);
+    if (target != null && FileSystemEntity.isFileSync(target)) {
       final cf = FileCompiler.compileFile(target);
       out.writeln('Compiled $target -> ${cf.className} (${cf.analysis.components.length} components, ${cf.analysis.functions.length} functions)');
       return 0;
     }
-    final proj = LynProject(LynConfig.load(target));
+    final dir = _appDir('build', args, err);
+    if (dir == null) return 1;
+    final proj = LynProject(LynConfig.load(dir));
     final report = proj.compileAll(writeToCache: true);
     if (!report.ok) {
       for (final d in report.diagnostics) {
@@ -274,9 +274,9 @@ LynNode HomePage() {
     return 0;
   }
 
-  static int _cmdList(List<String> args, StringSink out) {
-    final dir = _opt(args, '--dir') ??
-        (args.isNotEmpty && !args.first.startsWith('--') ? args.first : Directory.current.path);
+  static int _cmdList(List<String> args, StringSink out, StringSink err) {
+    final dir = _appDir('list', args, err);
+    if (dir == null) return 1;
     final proj = LynProject(LynConfig.load(dir))..compileAll(writeToCache: false);
     out.writeln('Pages (${proj.pages.length}):');
     for (final p in proj.pages) {
@@ -300,7 +300,8 @@ LynNode HomePage() {
   }
 
   static Future<int> _cmdServe(List<String> args, StringSink out, StringSink err) async {
-    final dir = _opt(args, '--dir') ?? Directory.current.path;
+    final dir = _appDir('serve', args, err);
+    if (dir == null) return 1;
     final host = _opt(args, '--host') ?? '127.0.0.1';
     final port = int.tryParse(_opt(args, '--port') ?? '8080') ?? 8080;
     final enableAdmin = args.contains('--admin');
@@ -361,8 +362,9 @@ LynNode HomePage() {
     return 0;
   }
 
-  static int _cmdSplitPlan(List<String> args, StringSink out) {
-    final dir = _opt(args, '--dir') ?? Directory.current.path;
+  static int _cmdSplitPlan(List<String> args, StringSink out, StringSink err) {
+    final dir = _appDir('split:plan', args, err);
+    if (dir == null) return 1;
     final replicas = int.tryParse(_opt(args, '--replicas') ?? '1') ?? 1;
     final proj = LynProject(LynConfig.load(dir))..compileAll(writeToCache: false);
     final byService = <String, List<String>>{};
@@ -484,6 +486,39 @@ final migration = Migration(
     return 0;
   }
 
+  /// Options that take the next argument as their value.
+  static const _valueOptions = {'--dir', '--host', '--port', '--service', '--replicas'};
+
+  /// The first argument that is neither an option nor an option's value.
+  static String? _positional(List<String> args) {
+    for (var i = 0; i < args.length; i++) {
+      if (_valueOptions.contains(args[i])) {
+        i++;
+      } else if (!args[i].startsWith('-')) {
+        return args[i];
+      }
+    }
+    return null;
+  }
+
+  /// The app's folder: `lynd serve my-app`, `--dir my-app`, or the current one. Null (and a message) when it isn't one.
+  static String? _appDir(String command, List<String> args, StringSink err) {
+    final given = _opt(args, '--dir') ?? _positional(args);
+    final dir = given ?? Directory.current.path;
+    if (!Directory(dir).existsSync()) {
+      err.writeln('There is no folder "$dir".');
+      return null;
+    }
+    if (!File('$dir${Platform.pathSeparator}lyn.json').existsSync()) {
+      err.writeln('There is no lyn.json in ${Directory(dir).absolute.path}, so this is not the folder of a Lyn app.');
+      err.writeln(given == null
+          ? 'Go to the folder that has one, or name it: lynd $command <folder>'
+          : 'Name the folder that has one (`lynd new <name>` makes a new app).');
+      return null;
+    }
+    return dir;
+  }
+
   static String? _opt(List<String> args, String flag) {
     for (var i = 0; i < args.length; i++) {
       if (args[i] == flag && i + 1 < args.length) return args[i + 1];
@@ -500,7 +535,7 @@ Usage: lynd <command> [options]
 
 Commands:
   new <name> [--minimal|--api|--saas]  Scaffold a new Lyn Dart project
-  serve [--dir DIR] [--port 8080]      Start dev server with Isolate HMR & Studio
+  serve [dir] [--port 8080]            Start dev server with Isolate HMR & Studio
         [--host 127.0.0.1] [--admin] [--service NAME]
   check [dir]                          Compile & type-check all .lynd files
   build [dir] | compile <file|dir>     Compile .lynd files to Dart + JS bundles

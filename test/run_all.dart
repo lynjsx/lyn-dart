@@ -2,12 +2,14 @@
 import 'dart:io';
 import 'admin_rbac_test.dart';
 import 'batteries_e2e_test.dart';
+import 'cli_test.dart';
 import 'compiler_test.dart';
 import 'hardening_test.dart';
 import 'harness.dart';
 
 Future<void> main() async {
   registerCompilerTests();
+  registerCliTests();
   registerHardeningTests();
   registerAdminRbacTests();
   registerBatteriesAndE2eTests();

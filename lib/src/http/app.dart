@@ -279,11 +279,13 @@ class LynApp {
       final name = path.substring('/_lyn/assets/'.length, path.length - 3);
       final js = BrowserRuntime.assetJs(name);
       if (js.isEmpty) return LynResponse.text('Asset Not Found', status: 404);
+      // Kept for good only under this runtime's own version: a page from before or after an upgrade asks with another
+      final current = request.query['v'] == BrowserRuntime.version();
       return LynResponse(
         status: 200,
-        headers: const {
+        headers: {
           'Content-Type': 'application/javascript; charset=utf-8',
-          'Cache-Control': 'public, max-age=31536000, immutable',
+          'Cache-Control': current ? 'public, max-age=31536000, immutable' : 'no-cache',
           'X-Content-Type-Options': 'nosniff',
         },
         body: js,
