@@ -95,8 +95,8 @@ print([rows, one, title, total, any]);
 | `update(map)`, `delete()` | Returns the number of rows. **Without a `where` they change every row** |
 | `upsert(map, ['email'])` | Insert, or update the row with the same `email` |
 
-> **Always write the operator:** `where('email', '=', value)`. The short form `where('email', value)` isn't safe yet for values that come
-> from a visitor.
+`where('email', value)` is short for `where('email', '=', value)`: with two arguments the second is always the value. With `null`, `=` finds rows
+without a value and `!=` those with one; the other operators find nothing.
 
 Conditions are joined with `AND` and `OR` from left to right, without parentheses. For anything the builder can't say, write SQL with
 `?` for values:

@@ -243,4 +243,78 @@ void registerServerFixesTests() {
       }, config: {'admin': true});
     });
   });
+
+  group('Database', () {
+    test('where(column, value) never takes the value for an operator', () {
+      Db.connect('sqlite::memory:');
+      try {
+        Schema.create('users', (t) { t.id(); t.string('token').nullable(); });
+        Db.table('users').insert({'token': 'abc'});
+        Db.table('users').insert({'token': '!='});
+        Db.table('users').insert({'token': null});
+        for (final (value, found) in [('!=', 1), ('<>', 0), ('>', 0), ('LIKE', 0), ('abc', 1), (null, 1)]) {
+          expect(Db.table('users').where('token', value).count(), found, 'where token $value');
+          expect(Db.table('users').where('token', 'none').orWhere('token', value).count(), found, 'orWhere token $value');
+          expect(Model.query(_User.new).where('token', value).count(), found, 'model $value');
+        }
+        expect(Db.table('users').where('token', '!=', 'abc').count(), 1);
+        expect(Db.table('users').where('token', '!=', null).count(), 2);
+        expect(Db.table('users').where('token', '=', null).count(), 1);
+        expect(Db.table('users').where('token', '>', null).count(), 0);
+        expect(Validator.validate({'t': '<>'}, {'t': 'unique:users,token'}), {'t': '<>'});
+      } finally {
+        Db.disconnectAll();
+      }
+    });
+  });
+
+  group('Service nodes', () {
+    const app = {
+      'ui/pages/index.lynd': """
+@Service('billing') @RateLimit(max: 1, perSeconds: 60) Dict charge(int n) => {'n': n, 'by': Mesh.selfName()};
+LynNode Index() { var r = state(null); return (<button onClick={() { r = charge(1); }}>go</button>); }
+""",
+    };
+
+    test('lynd serve --service starts a node that answers signed calls only, and counts their visitors', () async {
+      final dir = Directory.systemTemp.createTempSync('lyn_fixes_');
+      _write(dir, app);
+      final proc = await Process.start('bin/lynd', ['serve', '--dir', dir.path, '--port', '8776', '--service', 'billing'],
+          environment: {'INTERNAL_SERVICE_KEY': 'k' * 40});
+      final client = HttpClient();
+      Future<(int, String)> call(Map<String, String> headers) async {
+        final req = await client.postUrl(Uri.parse('http://127.0.0.1:8776/_lyn/rpc'));
+        final all = {..._json, 'x-lyn-rpc': '1', ...headers};
+        all.forEach(req.headers.set);
+        req.write('{"fn":"charge","args":[1]}');
+        final res = await req.close();
+        return (res.statusCode, await utf8.decodeStream(res));
+      }
+
+      try {
+        await proc.stdout.transform(utf8.decoder).firstWhere((l) => l.contains('running at'));
+        expect((await call({})).$1, 401);
+        Env.set('INTERNAL_SERVICE_KEY', 'k' * 40);
+        Future<(int, String)> signed(String ip) => call({
+              'authorization': 'Bearer ${ServiceAuth.issue(callerService: 'gateway', targetService: 'billing', rawBody: '{"fn":"charge","args":[1]}', clientIp: ip)}',
+            });
+        final (status, body) = await signed('203.0.113.1');
+        expect(status, 200, body);
+        expectContains(body, '"by":"billing"');
+        expect((await signed('203.0.113.1')).$1, 429);
+        expect((await signed('203.0.113.2')).$1, 200, 'another visitor has a count of their own');
+      } finally {
+        client.close(force: true);
+        proc.kill();
+        await proc.exitCode;
+        Env.reset();
+        dir.deleteSync(recursive: true);
+      }
+    });
+  });
+}
+
+class _User extends Model {
+  @override
+  String get table => 'users';
 }

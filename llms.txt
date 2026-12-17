@@ -58,7 +58,7 @@ LynNode Index() {                               // the page is the component nam
 - **Server functions** can't be called from a function inside a component; call them in the handler itself.
 - **Endpoints**: `@Route('/api/x/{id}', methods: ['POST'])` with `String` parameters, `UploadedFile? file`, or `LynRequest req` (`jsonMap()`, `query`, `routeParams`, `formFields`, `files`, `clientIp`). Return a map or list, or `LynResponse.json/text/bytes/redirect`. Throw `RpcError('message', 404)`.
 - **Errors**: `validate()` throws 422; `fieldErrors(err)` reads it in the browser.
-- **Database**: `Db.connect('sqlite:/abs/path')`, `Db.table('x').where('id', '=', id).first()` (always write the operator), `insertGetId`, `update`, `paginate`, `Schema.create`, `Migrator([...]).run()` in the bootstrap file, `Db.transaction(() { … })` (never async).
+- **Database**: `Db.connect('sqlite:/abs/path')`, `Db.table('x').where('id', id).first()` (or `where('n', '>', 5)`), `insertGetId`, `update`, `paginate`, `Schema.create`, `Migrator([...]).run()` in the bootstrap file, `Db.transaction(() { … })` (never async).
 - **Jobs and schedules** run inside the app: a `Timer.periodic` in the bootstrap file calls `LynQueue.work()` and `LynSchedule.runDue()`. They are in memory.
 
 ## Security

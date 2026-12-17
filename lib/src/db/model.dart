@@ -249,7 +249,7 @@ class ModelQuery<T extends Model> {
     _query = Db.table(_proto.table);
   }
 
-  ModelQuery<T> where(String col, dynamic opOrVal, [dynamic val]) {
+  ModelQuery<T> where(String col, dynamic opOrVal, [dynamic val = WhereValue.notGiven]) {
     _query.where(col, opOrVal, val);
     return this;
   }

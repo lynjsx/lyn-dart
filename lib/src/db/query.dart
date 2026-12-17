@@ -14,6 +14,12 @@ class _WhereClause {
   const _WhereClause(this.boolean, this.sql, this.bindings);
 }
 
+/// Stands for a third argument that `where(column, value)` wasn't given: null is a value like any other.
+class WhereValue {
+  static const notGiven = WhereValue._();
+  const WhereValue._();
+}
+
 class Query {
   static const Set<String> _allowedOps = {
     '=', '!=', '<>', '<', '<=', '>', '>=', 'LIKE', 'NOT LIKE', 'ILIKE',
@@ -41,11 +47,13 @@ class Query {
     return this;
   }
 
-  Query where(String column, dynamic opOrVal, [dynamic value]) {
+  /// `where('id', 5)`, or with an operator `where('id', '>', 5)`. With two arguments the second is always the value, also
+  /// when it looks like an operator.
+  Query where(String column, dynamic opOrVal, [dynamic value = WhereValue.notGiven]) {
     return _addWhere('AND', column, opOrVal, value);
   }
 
-  Query orWhere(String column, dynamic opOrVal, [dynamic value]) {
+  Query orWhere(String column, dynamic opOrVal, [dynamic value = WhereValue.notGiven]) {
     return _addWhere('OR', column, opOrVal, value);
   }
 
@@ -53,7 +61,7 @@ class Query {
     final qCol = _conn.quoteIdentifier(column);
     String op;
     dynamic val;
-    if (value == null && !_isExplicitOperator(opOrVal)) {
+    if (identical(value, WhereValue.notGiven)) {
       op = '=';
       val = opOrVal;
     } else {
@@ -65,16 +73,18 @@ class Query {
     }
     if (column == 'id' && op == '=') _trackedRowId = val;
     if (val == null) {
-      final nullOp = (op == '!=' || op == '<>') ? 'IS NOT NULL' : 'IS NULL';
-      _wheres.add(_WhereClause(boolOp, '$qCol $nullOp', const []));
+      // (nothing is less than, greater than or like null)
+      final sql = switch (op) {
+        '=' => '$qCol IS NULL',
+        '!=' || '<>' => '$qCol IS NOT NULL',
+        _ => '1 = 0',
+      };
+      _wheres.add(_WhereClause(boolOp, sql, const []));
     } else {
       _wheres.add(_WhereClause(boolOp, '$qCol $op ?', [val]));
     }
     return this;
   }
-
-  static bool _isExplicitOperator(dynamic v) =>
-      v is String && _allowedOps.contains(v.trim().toUpperCase());
 
   Query whereIn(String column, List<dynamic> values) {
     final qCol = _conn.quoteIdentifier(column);
