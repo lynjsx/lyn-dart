@@ -46,12 +46,13 @@ class ErrorLog {
   }
 
   static const _hidden = '••••••';
-  static final _bearer = RegExp(r'\b(Bearer|Basic)\s+[^\s,;"]+', caseSensitive: false);
+  // (Each starts at most once per place and looks a bounded way ahead: a message may be what a visitor sent)
+  static final _bearer = RegExp(r'\b(Bearer|Basic)\s{1,3}[^\s,;"]{1,2000}', caseSensitive: false);
   static final _named = RegExp(
-    r'''([\w-]*(?:password|passwd|pwd|secret|token|api[_-]?key|authorization|cookie)[\w-]*["']?\s*[=:]\s*)("[^"]*"|'[^']*'|[^\s,;&)}\]]+)''',
-    caseSensitive: false,
+    r'''(?<![\w-])([\w-]{1,60})(["']?\s{0,3}[=:]\s{0,3})("[^"]{0,2000}"|'[^']{0,2000}'|[^\s,;&)}\]]{1,2000})''',
   );
-  static final _inUrl = RegExp(r'://[^/\s:@]+:[^/\s@]+@');
+  static final _secretName = RegExp(r'password|passwd|pwd|secret|token|api[_-]?key|authorization|cookie', caseSensitive: false);
+  static final _inUrl = RegExp(r'://[^/\s:@]{1,200}:[^/\s@]{1,200}@');
   static final _long = RegExp(r'[A-Za-z0-9_\-]{40,}');
 
   /// [message] on lines that can't be taken for ones of their own, without the secrets of the environment and what looks
@@ -63,7 +64,7 @@ class ErrorLog {
     }
     return text
         .replaceAllMapped(_bearer, (m) => '${m[1]} $_hidden')
-        .replaceAllMapped(_named, (m) => '${m[1]}$_hidden')
+        .replaceAllMapped(_named, (m) => _secretName.hasMatch(m[1]!) ? '${m[1]}${m[2]}$_hidden' : m[0]!)
         .replaceAll(_inUrl, '://$_hidden@')
         .replaceAll(_long, _hidden)
         .replaceAll(RegExp(r'[\x00-\x08\x0B-\x1F\x7F]'), ' ')

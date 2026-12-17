@@ -26,6 +26,7 @@ What Lyn Dart does by itself, and what you must do.
 | Endpoints | Form requests from other sites are refused. At most 50 MB and 1000 form parts |
 | Redirects | `Page.redirect` and `LynResponse.redirect` stay on the site unless you pass `external: true` |
 | Headers | Line breaks in names or values are refused |
+| Caches | Answers to a request with a cookie or a token, or that set a cookie, have `Cache-Control: private, no-cache`, unless your code says otherwise. Server functions: `no-store` |
 | Static files | Only files really inside `public/`. Names that start with a dot are hidden, except `.well-known` |
 
 The page has a token in `<meta name="csrf-token">`, and the browser sends it along, but the server doesn't check it: the checks above are

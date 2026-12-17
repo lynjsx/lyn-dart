@@ -293,7 +293,7 @@ class LynRouter {
         for (var i = 0; i < ep.rateLimits.length; i++) {
           final rl = ep.rateLimits[i];
           RateLimiter.enforce(
-            'ep:${ep.name}:$i:${r.clientIp}',
+            'ep:${ep.name}:$i:${r.clientNetwork}',
             max: rl.max,
             perSeconds: rl.perSeconds,
           );

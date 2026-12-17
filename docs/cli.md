@@ -12,7 +12,7 @@ another one as an argument, or with `--dir`; the others with `--dir`.
 | `lynd check [dir]` | Finds mistakes in markup, and code that the browser can't run |
 | `lynd build [dir]` | Writes the app as Dart code, for [a binary](building-and-deploying.md) and [tests](testing.md). `lynd compile` is the same |
 | `lynd list [dir]` | Shows pages, endpoints, server functions and permissions |
-| `lynd make <Component>`, `lynd make:page <name>` | Writes `ui/components/<Component>.lynd` or `ui/pages/<name>.lynd`. **An existing file is replaced** |
+| `lynd make <Component>`, `lynd make:page <name>` | Writes `ui/components/<Component>.lynd` or `ui/pages/<name>.lynd`. An existing file is kept, here and below |
 | `lynd make:model <Name>` | Writes a [model](database.md#models) to `lib/models/` |
 | `lynd make:migration <name>` | Writes a [migration](database.md#migrations) to `migrations/` |
 | `lynd ui:list`, `ui:add`, `ui:crud`, `ui:export`, `ui:install` | [UI components](ui-components.md) |

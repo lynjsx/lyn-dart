@@ -65,7 +65,7 @@ class LynCli {
           return 0;
         case 'ui:crud':
           if (rest.isEmpty) {
-            stderrSink.writeln('Usage: lynd ui:crud <ResourceName> [field1,field2,...] [--dir DIR]');
+            stderrSink.writeln('Usage: lynd ui:crud <ResourceName> [field1,field2,...] [--dir DIR] [--force]');
             return 1;
           }
           final dir = _opt(rest, '--dir') ?? Directory.current.path;
@@ -76,6 +76,7 @@ class LynCli {
           final outDir = Directory('$dir/ui/pages');
           if (!outDir.existsSync()) outDir.createSync(recursive: true);
           final outFile = File('${outDir.path}/${rest.first.toLowerCase()}.lynd');
+          if (!rest.contains('--force') && _exists(outFile, stderrSink)) return 1;
           outFile.writeAsStringSync(src, flush: true);
           stdoutSink.writeln('Generated CRUD page -> ${outFile.path}');
           return 0;
@@ -407,6 +408,13 @@ LynNode HomePage() {
     return 0;
   }
 
+  /// Nothing of yours is replaced.
+  static bool _exists(File f, StringSink err) {
+    if (FileSystemEntity.typeSync(f.path, followLinks: false) == FileSystemEntityType.notFound) return false;
+    err.writeln('${f.path} exists already. Delete it first, or choose another name.');
+    return true;
+  }
+
   static int _cmdMakeComponent(List<String> args, StringSink out, StringSink err) {
     if (args.isEmpty) {
       err.writeln('Usage: lynd make <ComponentName> [--dir DIR]');
@@ -416,6 +424,7 @@ LynNode HomePage() {
     final dir = _opt(args, '--dir') ?? Directory.current.path;
     final compDir = Directory('$dir/ui/components')..createSync(recursive: true);
     final f = File('${compDir.path}/$name.lynd');
+    if (_exists(f, err)) return 1;
     f.writeAsStringSync('''LynNode $name({String title = '$name'}) {
   return (
     <section class="card">
@@ -438,6 +447,7 @@ LynNode HomePage() {
     final dir = _opt(args, '--dir') ?? Directory.current.path;
     final pagesDir = Directory('$dir/ui/pages')..createSync(recursive: true);
     final f = File('${pagesDir.path}/${raw.toLowerCase()}.lynd');
+    if (_exists(f, err)) return 1;
     f.writeAsStringSync('''LynNode $pascal() {
   Page.title('$pascal');
   return (
@@ -461,6 +471,7 @@ LynNode HomePage() {
     final dir = _opt(args, '--dir') ?? Directory.current.path;
     final modelsDir = Directory('$dir/lib/models')..createSync(recursive: true);
     final f = File('${modelsDir.path}/${name.toLowerCase()}.dart');
+    if (_exists(f, err)) return 1;
     f.writeAsStringSync('''import 'package:lyn_dart/lyn_dart.dart';
 
 /// A row of `$table`: `Model.create($name.new, {'name': 'A'})`, `Model.find($name.new, 1)`,

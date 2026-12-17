@@ -2,7 +2,8 @@
 
 ## Signing in
 
-`Auth.login(user)` signs a user in for the session; `Auth.user()` gives that user back. The user is a map you choose. For passwords,
+`Auth.login(user)` signs a user in for the session; `Auth.user()` gives that user back. The user is a map you choose. It stays as it was at the sign-in, so ask the
+database for what may change meanwhile, such as a role. For passwords,
 tell `Auth` how to find the user, in the bootstrap file:
 
 ```dart
@@ -154,7 +155,7 @@ To send visitors to a sign-in page instead of a bare 401, redirect in the page a
 `@RateLimit(max: 30, perSeconds: 60)` counts calls per function, endpoint or page and client address. On a server function `by: 'email'` counts
 per value of that argument instead. Several may stand together, as on `signIn`. In code, `RateLimiter.enforce(key, max: …, perSeconds: …)` throws the same 429.
 
-Counts are kept in memory, per process, for up to 10,000 keys. `RateLimiter.useDirectory('/srv/app/limits')` keeps them in files, which
+IPv6 visitors are counted by their network (`/64`). Counts are kept in memory, per process, for up to 10,000 keys. `RateLimiter.useDirectory('/srv/app/limits')` keeps them in files, which
 survive a restart. Behind a proxy, name it in [`LYN_TRUSTED_PROXIES`](security.md#behind-a-proxy); otherwise all visitors share one
 address.
 
@@ -228,7 +229,7 @@ final notice = Session.getFlash('notice');
 print([filter, notice]);
 ```
 
-The session is in the server's memory. To keep it when the app is restarted, call `Session.useDirectory('/srv/app/sessions')` in the bootstrap
+A session starts when something is kept in it, or a page is shown. It is in the server's memory. To keep it when the app is restarted, call `Session.useDirectory('/srv/app/sessions')` in the bootstrap
 file: sessions are then written to files as well, as JSON. (`lynd serve` does so in development.) Sessions aren't shared between processes: send a
 visitor's requests to the same one, or use tokens. A session lasts two hours from the sign-in, or from the last time something was stored in it;
 set `Session.maxLifetimeSeconds` for another time. The cookie `lyn_session` is `HttpOnly` and `SameSite=Lax`, and `Secure` over HTTPS and in production. Signing

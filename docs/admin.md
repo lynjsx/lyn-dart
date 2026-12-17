@@ -159,7 +159,7 @@ With `ability:`, the console's sign-in page at `/_lyn/admin/login` takes the acc
 
 With a password from the environment, the name is `LYN_ADMIN_USER`, or `admin`. Better than the password itself is its hash in
 `LYN_ADMIN_PASSWORD_HASH`, made with `Auth.hashPassword`. Someone who signed in this way may use every item. More than 10 attempts a minute
-from one address get 429.
+from one address, or 30 in 15 minutes at one name from anywhere, get 429.
 
 ## The API
 
@@ -194,7 +194,7 @@ curl -b jar -H 'X-Lyn-Admin: 1' -H 'Content-Type: application/json' \
 
 Errors look like `{"ok":false,"error":"Forbidden"}`, with 401 for nobody signed in, 403 for not allowed and 422 for failed validation.
 
-In CSV, a value in quotes may contain commas and line breaks, and `""` is a quote.
+Exported cells that start like a formula (`=1+1`) get a `'` in front, so a spreadsheet shows them and doesn't run them. In CSV for an import, a value in quotes may contain commas and line breaks, and `""` is a quote.
 
 ## Roles and Permission Objects
 

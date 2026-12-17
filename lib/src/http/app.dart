@@ -281,16 +281,21 @@ class LynApp {
         return Auth.withRequestAuth(request, () {
           return Context.runScoped(() {
             return ZIndex.runScoped(() {
-              return MiddlewarePipeline(effectiveMiddlewares).run(
-                request,
-                _dispatchCore,
-              );
+              return Permissions.runScoped(() {
+                return MiddlewarePipeline(effectiveMiddlewares).run(
+                  request,
+                  _dispatchCore,
+                );
+              });
             });
           });
         });
       });
 
-      return res;
+      // What was made for one visitor isn't for a cache that others share, unless the app says so
+      if (request.path == '/_lyn/rpc') return res.withHeaderIfAbsent('Cache-Control', 'no-store');
+      final personal = res.setCookies.isNotEmpty || request.header('cookie') != null || request.header('authorization') != null;
+      return personal ? res.withHeaderIfAbsent('Cache-Control', 'private, no-cache') : res;
     } catch (e, st) {
       Profiler.noteError(e);
       ErrorLog.report(_routeOf(request), e, st);
@@ -430,7 +435,7 @@ class LynApp {
         final rl = route.rateLimits[i];
         try {
           RateLimiter.enforce(
-            'page:${route.pattern}:$i:${r.clientIp}',
+            'page:${route.pattern}:$i:${r.clientNetwork}',
             max: rl.max,
             perSeconds: rl.perSeconds,
           );

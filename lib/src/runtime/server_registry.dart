@@ -328,7 +328,7 @@ class ServerRegistry {
           // @RateLimit (repeatable + optional `by: 'argName'`) (H-14)
           for (var i = 0; i < entry.rateLimits.length; i++) {
             final rl = entry.rateLimits[i];
-            var bucketKey = 'rpc:$fnName:$i:${req.clientIp}';
+            var bucketKey = 'rpc:$fnName:$i:${req.clientNetwork}';
             if (rl.by != null && rl.by!.isNotEmpty) {
               final argVal = _extractNamedArgValue(entry.params, posArgs, namedArgs, rl.by!);
               bucketKey = 'rpc:$fnName:$i:by:${rl.by}=$argVal';

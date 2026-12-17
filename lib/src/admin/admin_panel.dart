@@ -250,7 +250,7 @@ class AdminPanel {
     }
     // Rate-limit admin login attempts (H-14)
     try {
-      RateLimiter.enforce('admin:login:${request.clientIp}', max: 10, perSeconds: 60);
+      RateLimiter.enforce('admin:login:${request.clientNetwork}', max: 10, perSeconds: 60);
     } on RpcError catch (e) {
       return LynResponse.json({'ok': false, 'error': e.message}, status: 429);
     }
@@ -258,6 +258,12 @@ class AdminPanel {
     final body = request.jsonMap();
     final username = (body['username'] ?? body['email'] ?? '').toString().trim();
     final password = (body['password'] ?? '').toString();
+    // From however many addresses: guesses at one account
+    try {
+      RateLimiter.enforce('admin:login:account:${username.toLowerCase()}', max: 30, perSeconds: 900);
+    } on RpcError catch (e) {
+      return LynResponse.json({'ok': false, 'error': e.message}, status: 429);
+    }
 
     if (authenticate != null) {
       final user = await authenticate!(username, password, request);
@@ -802,7 +808,9 @@ class AdminPanel {
     if (first is! Map) return rows.map((r) => r.toString()).join('\n');
     final cols = first.keys.map((k) => k.toString()).toList();
     String esc(dynamic v) {
-      final s = (v ?? '').toString();
+      var s = (v ?? '').toString();
+      // A cell that starts like a formula would be run by a spreadsheet
+      if (RegExp(r'^\s*[=+\-@]').hasMatch(s) && num.tryParse(s) == null) s = "'$s";
       if (s.contains(',') || s.contains('"') || s.contains('\n')) {
         return '"${s.replaceAll('"', '""')}"';
       }

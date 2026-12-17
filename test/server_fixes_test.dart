@@ -1420,6 +1420,123 @@ void bootstrap(LynApp app) {
     }
   });
 
+  group('From the second round of hardening', () {
+    LynApp app() => LynApp(LynConfig.load(Directory.systemTemp.path));
+
+    test('ErrorLog.clean takes time in proportion to the message', () {
+      for (final text in ['password' * 250, 'a-' * 1000, 'x=' * 1000, '://a:' * 400, 'Bearer ' * 300]) {
+        final watch = Stopwatch()..start();
+        ErrorLog.clean(text);
+        expectTrue(watch.elapsedMilliseconds < 200, '${text.substring(0, 10)}: ${watch.elapsedMilliseconds} ms');
+      }
+      for (final secret in ['password=hunter2x', '"api_key": "hunter2x"', 'DB_PASSWORD: hunter2x', "{token: 'hunter2x'}", 'Authorization: Basic hunter2x',
+        'https://me:hunter2x@example.com/x', 'x-session-token=hunter2x']) {
+        expectNotContains(ErrorLog.clean(secret), 'hunter2x', secret);
+      }
+      expect(ErrorLog.clean('Not found: key 5 of design: blue'), 'Not found: key 5 of design: blue');
+    });
+
+    test('personal answers are not for shared caches', () async {
+      final a = app()
+        ..registerEndpoint('/in', 'in', (r) { Session.put('x', 1); return {}; })
+        ..registerEndpoint('/plain', 'plain', (r) => {})
+        ..registerEndpoint('/public', 'public', (r) => LynResponse.json({}).withHeader('Cache-Control', 'public, max-age=60'))
+        ..registerPage('/', 'Home', (p, r) => const LynNode('<p>x</p>'));
+      final t = AppTester(a);
+      expect((await t.get('/plain')).header('cache-control'), null);
+      expect((await t.get('/')).header('cache-control'), 'private, no-cache', 'it has a token of the session');
+      expect((await t.get('/in')).header('cache-control'), 'private, no-cache');
+      expect((await t.get('/plain')).header('cache-control'), 'private, no-cache', 'asked with a cookie');
+      expect((await t.get('/public')).header('cache-control'), 'public, max-age=60', 'as the app says');
+      expect((await t.rpc('none')).header('cache-control'), 'no-store');
+    });
+
+    test('a session starts when something is kept in it, and its cookie is never in an answer for shared caches', () async {
+      final a = app()
+        ..registerEndpoint('/plain', 'plain', (r) => {'x': Session.get('x')})
+        ..registerEndpoint('/mixed', 'mixed', (r) {
+          Session.put('x', 1);
+          return LynResponse.json({}).withHeader('Cache-Control', 'public, max-age=60');
+        })
+        ..registerPage('/news', 'News', (p, r) {
+          Page.header('Cache-Control', 'public, max-age=60');
+          return const LynNode('<p>x</p>');
+        });
+      for (final path in ['/plain', '/news', '/_lyn/health', '/nope', '/_lyn/assets/lyn.js?v=${BrowserRuntime.version()}']) {
+        final res = await AppTester(a).get(path);
+        expect([for (final c in res.setCookies) if (c.contains('lyn_session')) c], const [], path);
+      }
+      expect((await AppTester(a).get('/news')).header('cache-control'), 'public, max-age=60');
+      final mixed = await AppTester(a).get('/mixed');
+      expect(mixed.setCookies.length, 1);
+      expect(mixed.header('cache-control'), 'private, no-cache');
+    });
+
+    test('permissions granted in a request stay in it', () async {
+      Permissions.reset();
+      final t = AppTester(app()
+        ..registerEndpoint('/grant', 'grant', (r) { Permissions.grant(['a.b']); return {'may': Permissions.allowed('a.b')}; })
+        ..registerEndpoint('/may', 'may', (r) => {'may': Permissions.allowed('a.b')}));
+      expect((await t.get('/grant')).json(), {'may': true});
+      expect((await t.get('/may')).json(), {'may': false});
+      Permissions.reset();
+    });
+
+    test('rules check the type they are given', () {
+      for (final (rule, value) in [
+        ('numeric', double.nan), ('numeric', 'NaN'), ('numeric', 'Infinity'), ('numeric|max:5', '1e999'), ('max:3', {'a': 1}), ('min:1', true),
+        ('email', ['a@b.c']), ('integer', '12\n x'), ('required|max:2', [1, 2, 3]), ('between:1,9', {'a': 1}),
+      ]) {
+        expectThrows<ValidationError>(() => validate({'v': value}, {'v': rule}));
+      }
+      expect(validate({'v': '5.5'}, {'v': 'numeric|min:1'}), {'v': 5.5});
+    });
+
+    test('exported cells are text to a spreadsheet, never formulas', () {
+      expect(AdminPanel.toCsv([{'=h': '=HYPERLINK("http://x")', 'b': '+1-2', 'c': '@x', 'd': -5, 'e': '-5', 'f': 'ok'}]).trim().split('\n'),
+          ["'=h,b,c,d,e,f", "\"'=HYPERLINK(\"\"http://x\"\")\",'+1-2,'@x,-5,-5,ok"]);
+      final page = File('lib/src/admin/resources/admin.html').readAsStringSync();
+      final fn = RegExp(r'^  const escCsv = .*;$', multiLine: true).firstMatch(page)![0]!;
+      final ran = Process.runSync('node', ['-e', '$fn console.log([escCsv("=1"), escCsv("-5"), escCsv(-5), escCsv("\\t=1"), escCsv("a")].join("|"))']);
+      expect('${ran.stdout}'.trim(), '"\'=1"|"-5"|"-5"|"\'\t=1"|"a"');
+    });
+
+    test('guesses at the console are limited by account, and by network for IPv6', () async {
+      Env.set('LYN_ADMIN_PASSWORD', 'right');
+      RateLimiter.reset();
+      try {
+        final t = AppTester(app()..admin());
+        Future<int> guess(String name, String ip, [String password = 'no']) async => (await t.fromIp(ip).postJson(
+            '/_lyn/admin/api/login', {'username': name, 'password': password}, headers: const {'x-lyn-admin': '1'})).status;
+        final codes = [for (var i = 0; i < 40; i++) await guess('admin', '198.51.100.$i')];
+        expect([codes.first, codes.last], [401, 429]);
+        RateLimiter.reset();
+        final v6 = [for (var i = 0; i < 12; i++) await guess('u$i', '2001:db8::${i + 1}')];
+        expect(v6.last, 429);
+        expect(await guess('u99', '2001:db8:1::1'), 401);
+      } finally {
+        Env.reset();
+        RateLimiter.reset();
+      }
+    });
+
+    test('files that exist are kept, and links are not followed', () async {
+      final dir = Directory.systemTemp.createTempSync('lyn_fixes_');
+      final outside = File('${dir.path}/outside.txt');
+      try {
+        _write(dir, {'ui/components/Card.lynd': 'mine', 'ui/pages/about.lynd': 'mine'});
+        Link('${dir.path}/ui/components/Box.lynd').createSync(outside.path);
+        expect(await _lynd(['make', 'Card', '--dir', dir.path]), 1);
+        expect(await _lynd(['make:page', 'about', '--dir', dir.path]), 1);
+        expect(File('${dir.path}/ui/components/Card.lynd').readAsStringSync(), 'mine');
+        expectThrows<Object>(() => UiKit.installBundle({'format': 'lyn-dart-ui-bundle/v1', 'name': 'Box', 'source': 'LynNode Box() { return (<p>x</p>); }'}, dir.path));
+        expect(outside.existsSync(), false);
+      } finally {
+        dir.deleteSync(recursive: true);
+      }
+    });
+  });
+
   test('one version everywhere', () {
     String read(String path) => File(path).readAsStringSync();
     expectContains(read('pubspec.yaml'), '\nversion: $lynVersion\n');
@@ -1511,6 +1628,8 @@ LynNode Button() { var r = state(''); return (<button onClick={() { r = str(call
     });
   });
 }
+
+Future<int> _lynd(List<String> args) async => (await Process.run('bin/lynd', args)).exitCode;
 
 /// `lynd serve` in a process of its own.
 class _Served {

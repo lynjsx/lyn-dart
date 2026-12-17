@@ -174,7 +174,7 @@ needed when a rule contains `|`.
 | `required` | Present and not empty (`''`, blanks and `[]` are empty) |
 | `nullable` | An empty value is kept as `null` |
 | `string`, `integer` (`int`), `numeric`, `boolean` (`bool`), `list` (`array`) | The type fits. Numbers and booleans in text are converted: `'5'`, `'true'`, `'1'` |
-| `min:n`, `max:n`, `between:a,b` | With `integer` or `numeric`: the number. Otherwise the length of the text or list |
+| `min:n`, `max:n`, `between:a,b` | With `integer` or `numeric`: the number. Otherwise the length of the text or list. Maps and booleans have none, and fail |
 | `email`, `url`, `uuid`, `date`, `alpha`, `alpha_num` | The text has that form. `url` means http or https |
 | `in:a,b,c`, `not_in:a,b` | One of these, or none of them |
 | `regex:^[a-z]+$` | Matches |

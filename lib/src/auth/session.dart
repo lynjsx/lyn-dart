@@ -136,12 +136,19 @@ class Session {
       ));
     }
 
-    if (sess.dirty || !isNew || sess.data.isNotEmpty) {
+    // A new session with nothing but the token of the page in it isn't worth one in an answer that caches may share: they
+    // would hand out its cookie to everybody
+    final shared = RegExp(r'\bpublic\b|\bs-maxage\b').hasMatch(response.header('cache-control') ?? '');
+    if (isNew && shared && sess.data.keys.every((k) => k == _csrfKey)) {
+      _store.remove(sess.id);
+      return response;
+    }
+    if (sess.dirty || !isNew) {
       _store[sess.id] = sess;
-      if (isNew || sess.dirty) {
+      if (sess.dirty) {
         _save(sess);
         sess.dirty = false;
-        return response.withCookie(LynCookie(
+        return (shared ? response.withHeader('Cache-Control', 'private, no-cache') : response).withCookie(LynCookie(
           name: cookieName,
           value: sess.id,
           maxAge: maxLifetimeSeconds,
@@ -165,8 +172,7 @@ class Session {
 
   static SessionData _createNew() {
     final id = randomHex(24);
-    final s = SessionData(id, <String, dynamic>{_csrfKey: randomHex(32)});
-    return s;
+    return SessionData(id, <String, dynamic>{});
   }
 
   static bool _validId(String id) =>

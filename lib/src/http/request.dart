@@ -191,6 +191,15 @@ class LynRequest {
   }
 
   /// Resolves real client IP reading X-Forwarded-For right-to-left ONLY from trusted proxies (H-12).
+  /// The address that limits count by: of IPv6 only the network, as a visitor has all addresses of one.
+  String get clientNetwork {
+    final ip = InternetAddress.tryParse(clientIp);
+    if (ip == null || ip.type != InternetAddressType.IPv6) return clientIp;
+    final bytes = ip.rawAddress;
+    final v4 = bytes.take(10).every((b) => b == 0) && bytes[10] == 255 && bytes[11] == 255;
+    return v4 ? bytes.skip(12).join('.') : '${[for (var i = 0; i < 8; i += 2) (bytes[i] << 8 | bytes[i + 1]).toRadixString(16)].join(':')}::/64';
+  }
+
   String get clientIp {
     // Allow isolated service mesh node to inject verified visitor IP (finding #7)
     final meshIp = attributes['_lyn_mesh_client_ip'] as String?;

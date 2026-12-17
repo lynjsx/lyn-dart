@@ -76,6 +76,12 @@ class UiKit {
     return f.existsSync() ? f.readAsStringSync() : null;
   }
 
+  /// Not through a link, which could lead out of the project.
+  static void _write(File file, String source) {
+    if (FileSystemEntity.isLinkSync(file.path)) throw StateError('${file.path} is a link');
+    file.writeAsStringSync(source, flush: true);
+  }
+
   /// Copies a built-in UI Kit component into `<projectDir>/ui/components/<Name>.lynd`.
   static String addToProject(String name, String projectDir, {bool overwrite = false}) {
     final src = sourceOf(name);
@@ -89,7 +95,7 @@ class UiKit {
     if (dest.existsSync() && !overwrite) {
       throw StateError('${dest.path} already exists (pass overwrite: true to replace)');
     }
-    dest.writeAsStringSync(src, flush: true);
+    _write(dest, src);
     return dest.path;
   }
 
@@ -181,7 +187,7 @@ $inputs
     final destDir = Directory('$projectDir/ui/components');
     if (!destDir.existsSync()) destDir.createSync(recursive: true);
     final out = File('${destDir.path}/$clean.lynd');
-    out.writeAsStringSync(source, flush: true);
+    _write(out, source);
     return out.path;
   }
 

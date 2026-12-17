@@ -7,6 +7,9 @@ on:
 
 # What can't run here: a real browser (the tests run the JavaScript in Node.js, with an imitation of the document), macOS and
 # Windows, and the HTTP services behind mail, S3 and OAuth (tested against fakes).
+permissions:
+  contents: read
+
 jobs:
   test:
     name: Dart ${{ matrix.sdk }}
@@ -18,11 +21,11 @@ jobs:
         # The oldest that pubspec.yaml allows, and the newest
         sdk: ['3.5.0', stable]
     steps:
-      - uses: actions/checkout@v4
-      - uses: dart-lang/setup-dart@v1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dart-lang/setup-dart@cee4e449d4fea02e63936d7de06aebedcd436e91 # v1.9.0
         with:
           sdk: ${{ matrix.sdk }}
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
       - name: SQLite

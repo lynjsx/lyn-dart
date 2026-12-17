@@ -7,10 +7,16 @@
 ///   - Effective access inspector for `/_lyn/admin#rbac/*`
 library;
 
+import 'dart:async';
 import '../db/db.dart';
 import '../db/schema.dart';
 import '../runtime/lyn_base.dart';
 import 'auth.dart';
+
+class _Grants {
+  bool set = false;
+  List<String>? keys;
+}
 
 typedef PermissionResolver = List<String> Function(dynamic user);
 
@@ -49,7 +55,17 @@ class Permissions {
 
   static final Map<String, PermissionObjectDef> _defined = {};
   static PermissionResolver? _resolver;
-  static List<String>? _grantedOverride;
+  static List<String>? _grantedToAll;
+  static final _requestKey = Object();
+
+  /// What [grant] gave: in this request, or to all.
+  static List<String>? get _grantedOverride {
+    final request = Zone.current[_requestKey] as _Grants?;
+    return request != null && request.set ? request.keys : _grantedToAll;
+  }
+
+  /// Runs a request: what it grants with [grant] ends with it.
+  static R runScoped<R>(R Function() fn) => runZoned(fn, zoneValues: {_requestKey: _Grants()});
   static final Map<String, List<String>> _cache = {};
   static bool _tablesEnsured = false;
 
@@ -137,10 +153,18 @@ class Permissions {
     clearCache();
   }
 
+  /// Gives whoever asks these permissions instead of their own: during a request for the rest of it, else (in a test, or a
+  /// program without users) to all. Null takes that back.
   static void grant(List<String>? permissions) {
-    _grantedOverride = permissions == null
-        ? null
-        : normalizeList(permissions);
+    final keys = permissions == null ? null : normalizeList(permissions);
+    final request = Zone.current[_requestKey] as _Grants?;
+    if (request == null) {
+      _grantedToAll = keys;
+    } else {
+      request
+        ..set = keys != null
+        ..keys = keys;
+    }
     clearCache();
   }
 
@@ -149,7 +173,7 @@ class Permissions {
   static void reset() {
     _defined.clear();
     _resolver = null;
-    _grantedOverride = null;
+    _grantedToAll = null;
     _cache.clear();
     _tablesEnsured = false;
     _memSeq = 1;
