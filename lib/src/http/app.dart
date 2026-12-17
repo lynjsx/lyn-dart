@@ -314,11 +314,13 @@ class LynApp {
       final name = path.substring('/_lyn/assets/'.length, path.length - 3);
       final js = BrowserRuntime.assetJs(name);
       if (js.isEmpty) return LynResponse.text('Asset Not Found', status: 404);
+      // Kept for good only under this runtime's own version: a page from before or after an upgrade asks with another
+      final current = request.query['v'] == BrowserRuntime.version();
       return LynResponse(
         status: 200,
-        headers: const {
+        headers: {
           'Content-Type': 'application/javascript; charset=utf-8',
-          'Cache-Control': 'public, max-age=31536000, immutable',
+          'Cache-Control': current ? 'public, max-age=31536000, immutable' : 'no-cache',
           'X-Content-Type-Options': 'nosniff',
         },
         body: js,
@@ -429,6 +431,7 @@ class LynApp {
           () async {
             Page.status(defaultStatus);
             final ctx = ComponentContext(
+              defaultTitle: config.title,
               componentJsMap: _componentJs,
               componentLookup: (name, props) {
                 final fn = _components[name];
@@ -441,18 +444,20 @@ class LynApp {
             final bodyNode = await ComponentContext.runScoped(ctx, () async {
               final mergedProps = <String, dynamic>{...r.query, ...params};
               var inner = await route.handler(mergedProps, r);
+              // Layouts render after the page, and give a title only to one without
+              final title = Page.current.titleValue;
               for (final layoutName in route.layouts.reversed) {
                 final lay = _layouts[layoutName];
                 if (lay != null) {
                   inner = lay(LynNode('<lyn-slot data-pe-slot="$layoutName">${inner.html}</lyn-slot>'));
                 }
               }
+              if (title.isNotEmpty) Page.current.titleValue = title;
               return inner;
             });
 
             final doc = ctx.renderDocument(
               bodyHtml: bodyNode.html,
-              defaultTitle: config.title,
               navigation: config.navigation,
               layouts: route.layouts,
               csrfToken: Session.csrfToken(),

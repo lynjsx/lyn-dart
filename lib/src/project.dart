@@ -379,6 +379,17 @@ class LynProject {
       for (final root in cf.analysis.jsxNodes) {
         walk(root);
       }
+      for (final (tag, line) in cf.aliveIn) {
+        if (components[tag]?.$2.isInteractive ?? false) {
+          diags.add(CompileError(
+            'This markup stands inside <$tag>, which has state or handlers of its own, so what it shows of the state here and '
+            'its handlers would not work. Put it in a component of its own, with its state, and that one inside <$tag>',
+            path,
+            line,
+            1,
+          ).toDiagnostic());
+        }
+      }
     }
   }
 

@@ -60,7 +60,6 @@
   "floor": "floor:o=>Math.floor(toNum(o))",
   "ceil": "ceil:a=>Math.ceil(toNum(a))",
   "formatNumber": "formatNumber(t,m){const i=null==m?2:Math.max(0,Math.trunc(toNum(m)));return toNum(t).toLocaleString(\"en-US\",{minimumFractionDigits:i,maximumFractionDigits:i})}",
-  "fmt": "fmt(t){return toNum(t).toLocaleString(\"en-US\",{maximumFractionDigits:3})}",
   "range": "range(t,r){const u=Math.trunc(toNum(t)),n=Math.trunc(toNum(r)),o=[];for(let t=u;t<=n;t++)o.push(t);return o}",
   "slice": "slice(t,a,r){if(!Array.isArray(t))return[];const n=t.length,h=Math.max(0,Math.min(n,Math.trunc(toNum(a)))),u=null==r?n:Math.max(h,Math.min(n,Math.trunc(toNum(r))));return t.slice(h,u)}",
   "unique": "unique(r){if(!Array.isArray(r))return[];const o=[];for(const e of r)o.some(r=>dart.eq(r,e))||o.push(e);return o}",
@@ -74,6 +73,27 @@
   "zIndex": "zIndex:(o,t)=>(({base:0,dropdown:1e3,sticky:1100,overlay:1200,modal:1300,popover:1400,toast:1500,tooltip:1600}[dart.str(o||\"base\")]??0)+toNum(t))",
   "zIndexNext": "zIndexNext(l){const a=global.__lynZ||(global.__lynZ={}),d=dart.str(l||\"modal\"),n=(void 0!==a[d]?a[d]:dart.zIndex(d,0))+1;return a[d]=n,n}",
   "zIndexRelease": "zIndexRelease(l,a){const n=global.__lynZ||(global.__lynZ={}),e=dart.str(l||\"modal\");return n[e]===a&&(n[e]=Math.max(dart.zIndex(e,0),a-1)),null}",
+  "fmt": "fmt(r){const e=dart.formatNumber(r,3);return e.includes(\".\")?e.replace(/0+$/,\"\").replace(/\\.$/,\"\"):e}",
+  "x_text": "x_text:t=>null==t?\"null\":Array.isArray(t)?\"[\"+t.map(dart.x_text).join(\", \")+\"]\":isMap(t)&&Object.getPrototypeOf(t)===Object.prototype?\"{\"+Object.keys(t).map(e=>e+\": \"+dart.x_text(t[e])).join(\", \")+\"}\":String(t)",
+  "x_double": "x_double:e=>\"number\"==typeof e&&Number.isInteger(e)&&Math.abs(e)<1e21?e.toFixed(1):e",
+  "x_mod": "x_mod(a,o){const r=a%o;return r<0?r+Math.abs(o):r+0}",
+  "x_round": "x_round:o=>o<0?-Math.round(-o):Math.round(o)",
+  "x_compare": "x_compare:(a,o)=>a<o?-1:a>o?1:0",
+  "x_parse": "x_parse(r,t,e){const i=dart.str(r).trim();if(\"int\"===t?/^[+-]?(\\d+|0x[\\da-f]+)$/i.test(i):/^[+-]?(\\d+\\.?\\d*|\\.\\d+)(e[+-]?\\d+)?$/i.test(i))return/^-0x/i.test(i)?-Number(i.slice(1)):Number(i);if(e)return null;throw new Error(\"FormatException: Invalid \"+(\"int\"===t?\"number\":\"double\")+' \"'+i+'\"')}",
+  "x_first": "x_first(e,r){if(!e||!e.length)throw new Error(\"Bad state: No element\");return r?e[e.length-1]:e[0]}",
+  "x_firstWhere": "x_firstWhere(r,e,t,o){const n=o?r.slice().reverse():r;for(const r of n)if(e(r))return r;if(t)return t();throw new Error(\"Bad state: No element\")}",
+  "x_join": "x_join:(o,a)=>o.map(dart.x_text).join(void 0===a?\"\":a)",
+  "x_has": "x_has:(e,s)=>s instanceof RegExp?s.test(e):e.includes(s)",
+  "x_replace": "x_replace:(e,a,p,c)=>a instanceof RegExp?e.replace(c?a:new RegExp(a.source,a.flags.replace(\"g\",\"\")+\"g\"),()=>p):c?e.replace(a,()=>p):e.split(a).join(p)",
+  "x_sort": "x_sort:(r,o)=>(r.sort(o||dart.x_compare),null)",
+  "x_each": "x_each:(r,a)=>(Array.isArray(r)?r.forEach((r,c)=>2===a.length?a(c,r):a(r)):Object.keys(r).forEach(c=>a(c,r[c])),null)",
+  "x_map": "x_map(r,e){if(Array.isArray(r)&&2!==e.length)return r.map(r=>e(r));const t={};for(const a of Object.keys(r)){const n=e(a,r[a]);php.setKey(t,n.key,n.value)}return t}",
+  "x_entries": "x_entries:e=>Array.isArray(e)?e.map((e,a)=>({key:a,value:e})):Object.keys(e).map(a=>({key:a,value:e[a]}))",
+  "x_addAll": "x_addAll(r,e){if(Array.isArray(r))r.push(...e);else for(const s of Object.keys(e))php.setKey(r,s,e[s]);return null}",
+  "x_remove": "x_remove(r,e){if(Array.isArray(r)){const t=r.indexOf(e);return t>=0&&r.splice(t,1),t>=0}const t=Object.prototype.hasOwnProperty.call(r,e)?r[e]:null;return delete r[e],t}",
+  "x_removeWhere": "x_removeWhere(e,r,l){if(Array.isArray(e))for(let o=e.length-1;o>=0;o--)!r(e[o])==!!l&&e.splice(o,1);else for(const o of Object.keys(e))!r(o,e[o])==!!l&&delete e[o];return null}",
+  "x_clear": "x_clear(e){if(Array.isArray(e))e.length=0;else for(const r of Object.keys(e))delete e[r];return null}",
+  "x_putIfAbsent": "x_putIfAbsent:(t,e,p)=>(Object.prototype.hasOwnProperty.call(t,e)||php.setKey(t,e,p()),t[e])",
   "is_allowed": "is_allowed(t){const r=dart.str(t).trim().toLowerCase();if(!r)return!1;const e=r.split(/[|,]+/).map(t=>t.trim()).filter(Boolean);if(!e.length)return!1;const s=lynPermissions();for(let t=0;t<e.length;t++){const r=e[t];for(let t=0;t<s.length;t++){const e=dart.str(s[t]).trim().toLowerCase();if(e){if(\"*\"===e||e===r)return!0;if(e.endsWith(\".*\")&&r.startsWith(e.slice(0,-1)))return!0;if(e.endsWith(\":*\")&&r.startsWith(e.slice(0,-1)))return!0}}}return!1}",
   "isAllowed": "isAllowed:l=>dart.is_allowed(l)"
  },
@@ -237,9 +257,6 @@
   "formatNumber": [
    "toNum"
   ],
-  "fmt": [
-   "toNum"
-  ],
   "range": [
    "toNum"
   ],
@@ -281,6 +298,37 @@
    "str",
    "zIndex"
   ],
+  "fmt": [
+   "formatNumber"
+  ],
+  "x_text": [
+   "isMap"
+  ],
+  "x_double": [],
+  "x_mod": [],
+  "x_round": [],
+  "x_compare": [],
+  "x_parse": [
+   "str"
+  ],
+  "x_first": [],
+  "x_firstWhere": [],
+  "x_join": [
+   "x_text"
+  ],
+  "x_has": [],
+  "x_replace": [],
+  "x_sort": [
+   "x_compare"
+  ],
+  "x_each": [],
+  "x_map": [],
+  "x_entries": [],
+  "x_addAll": [],
+  "x_remove": [],
+  "x_removeWhere": [],
+  "x_clear": [],
+  "x_putIfAbsent": [],
   "is_allowed": [
    "str",
    "lynPermissions"

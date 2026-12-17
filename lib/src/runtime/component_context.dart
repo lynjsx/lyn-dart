@@ -4,6 +4,7 @@ library;
 
 import 'dart:async';
 import 'dart:collection';
+import '../core/crypto.dart';
 import '../core/json_util.dart';
 import '../core/page.dart';
 import 'browser_runtime.dart';
@@ -19,6 +20,17 @@ class IslandRecord {
   final Map<String, dynamic> props;
   final Map<String, dynamic> live;
   final Map<String, dynamic> calls;
+
+  /// What the browser starts the island with, as JSON that is safe inside markup (H-27).
+  String stateScript() {
+    final payload = <String, dynamic>{
+      'state': state,
+      'props': props,
+      if (live.isNotEmpty) 'live': live,
+      if (calls.isNotEmpty) 'calls': calls,
+    };
+    return '<script type="application/json" data-pe-state="${Html.escape(id)}">${LynJson.encodeEmbedded(payload)}</script>';
+  }
 
   const IslandRecord({
     required this.id,
@@ -41,7 +53,11 @@ class ComponentContext {
   final LinkedHashSet<String> usedComponents = LinkedHashSet<String>();
   int _islandSeq = 0;
 
+  /// The title of a page that sets none.
+  final String defaultTitle;
+
   ComponentContext({
+    this.defaultTitle = 'Lyn Dart App',
     this.componentLookup,
     this.componentJsMap = const {},
   });
@@ -52,7 +68,38 @@ class ComponentContext {
   static R runScoped<R>(ComponentContext ctx, R Function() fn) =>
       runZoned(fn, zoneValues: {_zoneKey: ctx});
 
-  String nextIslandId() => 'i${++_islandSeq}';
+  /// The title as it is now, for a component that sets another only while its state says so.
+  static String get title => Page.current.titleValue.isNotEmpty ? Page.current.titleValue : current?.defaultTitle ?? '';
+
+  /// Ids are of this rendering alone: navigation puts islands of several pages into one document.
+  String nextIslandId() => 'i${++_islandSeq}-$_rendering';
+  final String _rendering = randomHex(4);
+
+  /// Registers an island and returns its markup with its state right after it, so that one goes where the other does
+  /// (navigation swaps in a part of the page).
+  static LynNode island(
+    LynNode markup, {
+    required String id,
+    required String component,
+    required Map<String, dynamic> state,
+    required Map<String, dynamic> props,
+    Map<String, dynamic> live = const {},
+    Iterable<String> modules = const [],
+    Iterable<String> dartHelpers = const [],
+  }) {
+    final context = current;
+    if (context == null) return markup;
+    context.registerIsland(
+      id: id,
+      component: component,
+      state: state,
+      props: props,
+      live: live,
+      modules: modules,
+      dartHelpers: dartHelpers,
+    );
+    return LynNode('${markup.html}${context.islands.last.stateScript()}');
+  }
 
   void registerIsland({
     required String id,
@@ -77,42 +124,56 @@ class ComponentContext {
     this.dartHelpers.addAll(dartHelpers);
   }
 
-  /// Minimal state projection (finding #14): projects a server map or list of maps
-  /// down to only the specific keys that browser handlers/bindings actually read.
+  /// Whether the page gets something: [yes] when the server decided a condition as true, [no] when as false. A condition
+  /// that wasn't asked, or failed, gives only what both have.
+  static bool when(bool? decided, bool yes, bool no) => decided == null ? yes && no : (decided ? yes : no);
+
+  /// Minimal state projection (finding #14): a server map, or a list of maps, with only the [keys] that browser code
+  /// reads.
   static dynamic projectKeys(dynamic value, List<String> keys) {
     if (keys.isEmpty || value == null) return null;
-    if (value is Map) {
-      final out = <String, dynamic>{};
-      for (final k in keys) {
-        if (value.containsKey(k)) {
-          out[k] = value[k];
-        }
-      }
-      return out;
-    }
-    if (value is List) {
-      return value.map((item) => item is Map ? projectKeys(item, keys) : item).toList();
-    }
-    return value;
+    if (value is Iterable) return value.map((item) => item is Map ? projectKeys(item, keys) : item).toList();
+    final map = _asMap(value);
+    if (map == null) return value;
+    return <String, dynamic>{
+      for (final k in keys)
+        if (map.containsKey(k)) k: map[k],
+    };
   }
 
-  /// Emits `<script type="application/json" data-pe-state="iN">...</script>` blocks
-  /// with safe embedded JSON escaping (H-27).
-  String renderStateScripts() {
-    if (islands.isEmpty) return '';
-    final sb = StringBuffer();
-    for (final isl in islands) {
-      final payload = <String, dynamic>{
-        'state': isl.state,
-        'props': isl.props,
-        if (isl.live.isNotEmpty) 'live': isl.live,
-        if (isl.calls.isNotEmpty) 'calls': isl.calls,
-      };
-      sb.writeln(
-        '<script type="application/json" data-pe-state="${Html.escape(isl.id)}">${LynJson.encodeEmbedded(payload)}</script>',
-      );
+  /// In the shape [project] gets: every item of a list, or every value of a map.
+  static const each = '\u0000each';
+
+  /// In the shape [project] gets: how many items it has is read.
+  static const size = '\u0000size';
+
+  /// The part of [value] that browser code reads: [shape] is true for all of it, or says what of which field. What isn't
+  /// read is left out, or null where the number of items counts.
+  static dynamic project(dynamic value, Object? shape) {
+    if (value == null || shape == true) return value;
+    shape = shape as Map<String, Object>? ?? const <String, Object>{};
+    final item = shape[each];
+    final sized = shape.containsKey(size) || item != null;
+    if (value is Iterable) return [for (final x in value) item == null ? null : project(x, item)];
+    if (value is String || value is num || value is bool) return sized || shape.isNotEmpty ? value : true;
+    final map = _asMap(value);
+    if (map == null) return value;
+    return <String, dynamic>{
+      if (sized)
+        for (final k in map.keys) '$k': item == null ? null : project(map[k], item),
+      for (final MapEntry(key: name, value: part) in shape.entries)
+        if (name != each && name != size && map.containsKey(name)) name: project(map[name], part),
+    };
+  }
+
+  static Map? _asMap(dynamic value) {
+    if (value is Map) return value;
+    try {
+      final json = (value as dynamic).toJson();
+      return json is Map ? json : null;
+    } catch (_) {
+      return null;
     }
-    return sb.toString();
   }
 
   String renderComponentJs() {
@@ -130,7 +191,6 @@ class ComponentContext {
   /// RBAC permissions meta, and tree-shaken runtime script tags (0 bytes on static pages).
   String renderDocument({
     required String bodyHtml,
-    String defaultTitle = 'Lyn Dart App',
     String navigation = 'spa',
     List<String> layouts = const [],
     String version = '',
@@ -186,7 +246,6 @@ class ComponentContext {
       dev: dev,
       spa: spa,
       hasIslands: hasIslands,
-      stateHtml: renderStateScripts(),
       nonce: nonce,
     );
 

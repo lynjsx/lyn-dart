@@ -45,7 +45,6 @@ class LynIslandAdapter {
       compJs: ctx.renderComponentJs(),
       assetBase: assetBase,
       hasIslands: ctx.islands.isNotEmpty,
-      stateHtml: ctx.renderStateScripts(),
     );
     return '${node.html}\n$scripts';
   }
