@@ -64,6 +64,12 @@ class LynStudio {
   LynResponse? refuseRequest(LynRequest request) {
     final hErr = hostError(request);
     if (hErr != null) return hErr;
+    if (guard == null && !request.isLocal(hosts: _allowedHostNames())) {
+      return LynResponse.json(
+        {'error': 'Lyn Studio is restricted to localhost unless an explicit guard is configured'},
+        status: 403,
+      );
+    }
 
     final sfs = request.header('sec-fetch-site')?.trim().toLowerCase();
     if (sfs == 'cross-site') {
@@ -86,9 +92,7 @@ class LynStudio {
     if (name != null && allowed.contains(name)) return null;
     if (name != null &&
         guard == null &&
-        (name == 'localhost' ||
-            name.endsWith('.localhost') ||
-            InternetAddress.tryParse(name) != null)) {
+        LynRequest.isLocalHostName(name)) {
       return null;
     }
 
@@ -130,27 +134,12 @@ class LynStudio {
     return null;
   }
 
-  static bool isLoopbackIp(String ip) {
-    final clean = ip.trim().toLowerCase();
-    return clean == '127.0.0.1' ||
-        clean == '::1' ||
-        clean == '::ffff:127.0.0.1' ||
-        clean == 'localhost';
-  }
-
   Future<LynResponse> handle(LynRequest request) async {
     final refused = refuseRequest(request);
     if (refused != null) return refused;
 
-    if (guard != null) {
-      if (guard!(request) != true) {
-        return LynResponse.json({'error': 'Forbidden'}, status: 403);
-      }
-    } else if (!isLoopbackIp(request.remoteAddr)) {
-      return LynResponse.json(
-        {'error': 'Lyn Studio is restricted to localhost unless an explicit guard is configured'},
-        status: 403,
-      );
+    if (guard != null && guard!(request) != true) {
+      return LynResponse.json({'error': 'Forbidden'}, status: 403);
     }
 
     final sub = request.path.substring(prefix.length);

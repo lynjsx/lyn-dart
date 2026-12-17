@@ -6,12 +6,14 @@ import 'compiler_test.dart';
 import 'docs_test.dart';
 import 'hardening_test.dart';
 import 'harness.dart';
+import 'server_fixes_test.dart';
 
 Future<void> main() async {
   registerCompilerTests();
   registerHardeningTests();
   registerAdminRbacTests();
   registerBatteriesAndE2eTests();
+  registerServerFixesTests();
   registerDocsTests();
 
   final sw = Stopwatch()..start();

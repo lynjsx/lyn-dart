@@ -21,7 +21,6 @@ import '../auth/session.dart';
 import '../config/env.dart';
 import '../core/crypto.dart';
 import '../core/errors.dart';
-import '../dev/studio.dart';
 import '../http/request.dart';
 import '../http/response.dart';
 import '../http/router.dart';
@@ -108,7 +107,7 @@ class AdminPanel {
         ability == null &&
         authenticate == null &&
         !hasEnvCredentials() &&
-        !LynStudio.isLoopbackIp(request.remoteAddr)) {
+        !request.isLocal()) {
       return _withAdminSecurityHeaders(LynResponse.json(
         {'ok': false, 'error': 'Lyn Admin is restricted to localhost in dev mode'},
         status: 403,
@@ -185,7 +184,7 @@ class AdminPanel {
     }
 
     // Dev loopback mode
-    if (allowLoopbackDev && !Env.isProduction() && LynStudio.isLoopbackIp(request.remoteAddr)) {
+    if (allowLoopbackDev && !Env.isProduction() && request.isLocal()) {
       return null;
     }
 
@@ -261,7 +260,7 @@ class AdminPanel {
 
   LynResponse _apiDevLogin(LynRequest request) {
     // H-02: Localhost Quick Sign-In is STRICTLY disabled in production!
-    if (Env.isProduction() || !allowLoopbackDev || !LynStudio.isLoopbackIp(request.remoteAddr)) {
+    if (Env.isProduction() || !allowLoopbackDev || !request.isLocal()) {
       return LynResponse.json(
         {'ok': false, 'error': 'Dev Quick Sign-In is disabled outside local dev mode'},
         status: 403,
@@ -724,7 +723,7 @@ class AdminPanel {
       .replaceAll('__LYN_ADMIN_TITLE__', title);
 
   String _renderLoginHtml(LynRequest request) {
-    final devQuick = (!Env.isProduction() && allowLoopbackDev && LynStudio.isLoopbackIp(request.remoteAddr))
+    final devQuick = (!Env.isProduction() && allowLoopbackDev && request.isLocal())
         ? 'true'
         : 'false';
     return _loadResource('login.html')

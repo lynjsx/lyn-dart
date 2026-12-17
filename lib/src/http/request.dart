@@ -203,6 +203,47 @@ class LynRequest {
 
   String? header(String name) => headers[name.toLowerCase()];
 
+  /// Headers that say the request came through a proxy, so the socket's address isn't the visitor's.
+  static const Set<String> _proxyHeaders = {
+    'forwarded', 'via', 'x-forwarded-for', 'x-forwarded-host', 'x-forwarded-proto', 'x-forwarded-port',
+    'x-forwarded-server', 'x-real-ip', 'x-client-ip', 'true-client-ip', 'cf-connecting-ip',
+  };
+
+  /// Whether the request was made on this machine, straight to the app: a loopback peer, no proxy in between, and a local
+  /// `Host` (or one of [hosts]). A reverse proxy on the same machine is a loopback peer too, for visitors from anywhere.
+  bool isLocal({Iterable<String> hosts = const []}) {
+    if (!isLoopbackAddress(remoteAddress)) return false;
+    if (_proxyHeaders.any(headers.containsKey)) return false;
+    final host = hostName;
+    return host == null || isLocalHostName(host) || hosts.contains(host);
+  }
+
+  /// The name in the `Host` header, without port and brackets, in small letters. Null when there is none.
+  String? get hostName {
+    final raw = (header('host') ?? '').trim().toLowerCase();
+    if (raw.isEmpty) return null;
+    if (raw.startsWith('[')) {
+      final close = raw.indexOf(']');
+      return close > 1 ? raw.substring(1, close) : raw;
+    }
+    return ':'.allMatches(raw).length == 1 ? raw.substring(0, raw.indexOf(':')) : raw;
+  }
+
+  static bool isLocalHostName(String name) =>
+      name == 'localhost' || name.endsWith('.localhost') || isLoopbackAddress(name);
+
+  static bool isLoopbackAddress(String address) {
+    final ip = InternetAddress.tryParse(address.trim());
+    if (ip == null) return false;
+    if (ip.isLoopback) return true;
+    final raw = ip.rawAddress; // ::ffff:127.0.0.1
+    return raw.length == 16 &&
+        raw.take(10).every((b) => b == 0) &&
+        raw[10] == 0xff &&
+        raw[11] == 0xff &&
+        raw[12] == 127;
+  }
+
   String? cookie(String name) => cookies[name];
 
   String get body => utf8.decode(bodyBytes, allowMalformed: true);

@@ -131,8 +131,8 @@ The first of these that is set decides:
 Other settings: `title`, `prefix: '/back-office'`, `builtInLogin: false` (403 instead of a redirect to the sign-in page), and `allowedHosts`,
 or `LYN_ADMIN_HOSTS`, for the host names it answers to.
 
-The development rules are for your own computer only. **Run every copy of the app that others can reach, a test site too, with
-`APP_ENV=production`**, even when a password is set.
+The development rules are for your own computer only: a request that came through a proxy, or for another host name than `localhost`, isn't
+let in by them. Still, run every copy of the app that others can reach, a test site too, with `APP_ENV=production`.
 
 ### Signing in
 

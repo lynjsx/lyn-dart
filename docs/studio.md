@@ -66,8 +66,8 @@ Impersonation is for a browser session: send its cookie along. `Auth.isImpersona
 
 ## Who can open it
 
-Only this computer. Studio refuses other addresses (`Lyn Studio is restricted to localhost unless an explicit guard is configured`),
-requests from other sites, and unknown host names:
+Only this computer. Studio refuses other addresses and requests that came through a proxy (`Lyn Studio is restricted to localhost unless an
+explicit guard is configured`), requests from other sites, and unknown host names:
 
 ```text
 Lyn Studio doesn't answer to host 'dev.test' (DNS rebinding protection). Add LYN_STUDIO_HOSTS=dev.test to .env to allow it.
