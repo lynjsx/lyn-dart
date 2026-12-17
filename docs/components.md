@@ -104,13 +104,16 @@ shows the first `count` forever. Share a value that changes with [`context()`](c
 ## Static and interactive
 
 A component without `state()`, `context()`, `live()`, `call()`, event handlers or a title that depends on them is **static**: the
-server renders it and the browser gets no code for it. Any other component is an **island**: the page carries its state, its props
-and the JavaScript of its handlers.
+server renders it and the browser gets no code for it. Any other component is an **island**: the page carries its state, the JavaScript of
+its handlers and changing markup, and what that code reads:
 
-- All props of an interactive component are in the page's source, whether the browser uses them or not. Pass
-  `name={user['name']}`, not `user={user}`.
-- A variable of the component that isn't state is sent when browser code reads it, and often as a whole even if only one field is read.
-  Take the field out first, so only that can be sent: `final name = user['name'];`, and use `name` in the markup.
+- Of props and other variables, only what code in the browser reads. Of a map or a list of maps, only the fields it reads: with
+  `{user['name']}` in a handler or in markup that changes, the page has the name and nothing else of `user`.
+- **Whole values** where the code uses them as a whole: passed to a server function, put in state, spread with `...`, or read with a key that
+  isn't a constant.
+- State, from its first value on, as a whole. Don't put a row with a `password_hash` in `state()`.
+- The code of all handlers and all markup that can change, with the text written in it, also for visitors who never get to see it. Keep
+  secrets in variables, not in the markup of a branch.
 
 ## State
 
@@ -154,29 +157,86 @@ LynNode Todo() {
 ```
 
 - State holds what JSON can hold: strings, numbers, booleans, `null`, lists, and maps with string keys.
-- **Derived values**: a variable computed from state (`open` above) is computed again in the browser when the state changes. It
-  must be one expression the browser can run; see [Dart in the Browser](browser-stdlib.md).
+- **Derived values**: a variable computed from state (`open` above) is computed again in the browser when the state changes. It may be
+  set in [`if` and `else`](#conditions-if) too.
 - Lists and maps can be changed in place (`items.add(x)`, `row['done'] = true`) or replaced. Both update the page.
 - `var rows = state([{'id': 1}])` has the type that Dart infers, here `List<Map<String, int>>`. Write the type on the left when the
   list will hold other things: `List<dynamic> rows = state([...])`. `state<List<dynamic>>([...])` doesn't change it.
 
-### Text after a value
-
-In 0.8.1, plain text that follows a changing value in the same element disappears at the first update:
-
-<!-- no-check -->
-```dart
-<p>{count} items</p>            // "3 items" becomes "4"
-<p><b>{count}</b> items</p>     // works
-<p>{'$count items'}</p>         // works
-```
-
-Text before the value is fine. `{a}{b}` is fine too.
-
 ## Conditions: `if`
 
-An `if` in the body of a component runs once, on the server, while the page renders. It doesn't run again in the browser when state
-changes. Choose between markup that follows state with a conditional expression in the markup: `{open ? <p>Open</p> : null}`.
+An `if` that reads state works the way it reads: when the state changes, the browser follows the other branch.
+
+```dart
+// ui/pages/inbox.lynd
+List<Dict> loadMessages(String user) => [{'id': 1, 'subject': 'Hi', 'body': 'How are you, $user?'}];
+
+LynNode Inbox(String user) {
+  var messages = state(loadMessages(user));
+  var open = state<Map<String, dynamic>?>(null);
+
+  var label = 'No messages';
+  if (messages.length > 9) {
+    label = 'Lots of messages';
+  } else if (messages.isNotEmpty) {
+    label = '${messages.length} messages';
+  }
+
+  if (open != null) {
+    return (<article><button onClick={() { open = null; }}>Back</button><p>{open['body']}</p></article>);
+  }
+  return (
+    <section>
+      <h2>{label}</h2>
+      <ul>{messages.map((m) => <li key={m['id']} onClick={() { open = m; }}>{m['subject']}</li>)}</ul>
+    </section>
+  );
+}
+```
+
+This goes for `if`, `else if` and `else`, `switch` with constants (`case 1 || 2:`, `> 3`, `when …`, `_`), `? :`, `&&`, `||`, `+=`, `++`, and
+`return null;`. When state chooses the `return`, the browser puts it in a `<div style="display:contents">`, which adds no box to the layout.
+`Page.title()`, `Page.head()` and `Page.redirect()` follow the same paths.
+
+### Branches for some visitors only
+
+A condition that reads no state is decided by the server. The page gets the answer, and nothing that only the other branch reads:
+
+```dart
+// ui/pages/salaries.lynd
+List<Dict> loadSalaries() => [{'name': 'Ada', 'salary': 5200}];
+
+LynNode Salaries() {
+  final isAdmin = Auth.can('salaries.view');
+  var open = state(false);
+  if (!isAdmin) {
+    return (<p onClick={() { open = !open; }}>{open ? 'Ask your manager for access.' : 'Not for you'}</p>);
+  }
+  final rows = loadSalaries();
+  if (open) {
+    return (<ul>{rows.map((r) => <li key={r['name']}>{r['name']}: {r['salary']}</li>)}</ul>);
+  }
+  return (<button onClick={() { open = true; }}>Show salaries</button>);
+}
+```
+
+A visitor who isn't an admin gets no `rows`. `isAdmin && open` works the same way, also in markup and handlers. Test `isAdmin` itself: the
+compiler doesn't see that `role == 'x'` and `role == 'y'` exclude each other, and then sends what both sides read.
+
+The server decides once, when it renders the page.
+
+### What can't follow state
+
+Each of these is a compile error at its line when the browser needs the value:
+
+| Code | Instead |
+| --- | --- |
+| A variable that state changes in a loop, in a `try`, or with a method such as `rows.add(x)` | One expression (`where`, `fold`, a list with `if` and `for`), or `=` in `if` and `else` |
+| A `return` in a loop or `try` that state decides | Find the value first, return after the loop |
+| A server function in a value or markup that depends on state | Call it before that `if`, or in a handler, and keep the result in state |
+| `state()`, `context()`, `live()` or `call()` in an `if` | The top of the component |
+| A component in markup that the browser renders again: `{open ? <Cart /> : null}` | Keep it there always, in an element with `hidden={!open}` |
+| Markup with state or handlers inside a component that has state itself | A component of its own: `<Card><SaveButton /></Card>` |
 
 ## Events
 
@@ -208,14 +268,13 @@ LynNode Events() {
 }
 ```
 
-Handlers are translated to JavaScript, so they can use the browser (`window.localStorage`, `setTimeout`, `confirm(…)`) and the part
-of Dart described in [Dart in the Browser](browser-stdlib.md). Read that page before writing longer ones: what can't be translated
-isn't reported, and breaks the page's script.
+Handlers are translated to JavaScript, and mean there what they mean in Dart. They can use the browser as well: `window.localStorage`,
+`setTimeout`, `confirm(…)`. What can't be translated is a compile error; see [Dart in the Browser](browser-stdlib.md).
 
 `onclick={…}` in small letters is an error: `Lowercase event attribute "onclick={...}" is forbidden; use camelCase "onClick={...}".`
 
-A function inside the component, like `clear`, runs in the browser. Use it to share code between handlers. It can't call a server
-function: do that in the handler itself.
+A function inside the component, like `clear`, runs in the browser. Use it to share code between handlers. It can call server functions
+too.
 
 ### onMount
 
@@ -274,7 +333,7 @@ LynNode Subscribe() {
 ```
 
 - The call waits for the answer; the next line runs after it. The function may be `async` and return a `Future`.
-- Arguments go **by position**: `save(id, title)`. A named argument in a handler's call breaks the page's script.
+- Arguments go **by position**: `save(id, title)`. A named argument in a handler's call is a compile error.
 - It may live in any `.lynd` file of the app.
 - Arguments are checked against the parameter types. `save("x")` for an `int` is refused with `Argument "id" must be int`.
 - Arguments and results are JSON. Return maps, lists, strings and numbers, not objects of your classes.
@@ -392,42 +451,13 @@ LynNode Toolbar() {
 This hides; it doesn't protect. The function behind the button must check too. See
 [Auth and Middleware](auth-and-middleware.md#permissions).
 
-## What doesn't work in 0.8.1
-
-- **A component inside markup that the browser renders.** In `{open ? <Counter start={1} /> : null}`, with `open` in state, the
-  browser writes an empty `<counter>` element, also at page load. Keep components in markup that stays, and hide them with
-  `style` or `hidden={!open}`.
-- **Handlers in the children of a component.** In `<Card><button onClick={…}>…</button></Card>` the handler is dropped without an
-  error, and values in the children don't update. Make a component of the children (`<Card><SaveButton /></Card>`).
-- **State used only inside the rows of a constant list.** `{tabs.map((t) => <li class={t == tab ? 'on' : ''}>…)}` doesn't update when
-  `tabs` isn't state. Read the state in the function, before the markup:
-
-```dart
-// ui/components/tabs.lynd
-LynNode Tabs() {
-  var tab = state('info');
-  final tabs = ['info', 'price'];
-  return (
-    <ul>
-      {tabs.map((t) {
-        final on = t == tab;
-        return <li class={on ? 'on' : ''} onClick={() { tab = t; }}>{t}</li>;
-      }).toList()}
-    </ul>
-  );
-}
-```
-
-- **A value that only a derived value uses.** With `final total = rows.length;` from a prop and `final last = min(total, page * 10);`
-  from state, the browser reports `total is not defined`: `total` isn't sent, as no markup or handler reads it. Write the expression out:
-  `min(rows.length, page * 10)`.
-
 ## Common mistakes
 
 | What you see | Cause |
 | --- | --- |
-| Nothing on the page reacts; `Uncaught SyntaxError` in the console | A handler or changing markup uses Dart the browser can't run. See [Dart in the Browser](browser-stdlib.md#when-a-page-stops-reacting) |
-| `[Lyn] <Index> rendering block 0 failed: ReferenceError: kinds is not defined` | Markup that changes reads a top-level variable. Copy it into the component: `final list = kinds;` |
-| `Uncaught SyntaxError: Unexpected identifier '__lyn'` | Markup that changes, or a local function, calls a server function. Call it in the handler and keep the result in state |
+| `<Kid> stands in markup the browser renders again when the state changes, and only the server renders components` | See [What can't follow state](#what-cant-follow-state) |
+| `twice() runs on the server, and this is computed in the browser when the state changes` | The same |
+| `[Lyn] <Index> click handler failed: ReferenceError: twise is not defined` in the browser's console | A misspelled name. Names and types in handlers [aren't checked](browser-stdlib.md#names-and-types-in-handlers) |
 | `A value of type 'List<dynamic>' can't be assigned to a variable of type 'List<Map<String, int>>'` | Give the state variable a type: `List<dynamic> rows = state([...])` |
 | `Unknown component <X />` | Misspelled, or its file is outside `ui/` |
+| A child component doesn't follow the parent's state | [Props are fixed](#props) |

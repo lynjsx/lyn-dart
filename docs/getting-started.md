@@ -21,7 +21,7 @@ git clone https://github.com/lynjsx/lyn-dart
 cd lyn-dart && dart pub get
 export PATH="$PWD/bin:$PATH"
 lynd version
-# lyn-dart 0.8.1 (.lynd)
+# lyn-dart 0.1.0 (.lynd)
 ```
 
 Add the folder to `PATH` rather than linking the script from somewhere else: `bin/lynd` finds the framework from its own location.
@@ -33,20 +33,17 @@ lynd new hello
 # Created Lyn Dart (default) app in ./hello
 #   cd hello && lynd serve
 cd hello
-sed -i.bak 's/"spa"/"ssr"/' lyn.json      # see Configuration below
 lynd serve
 # Lyn Dart dev server running at http://127.0.0.1:8080
 #   Lyn Studio:    http://127.0.0.1:8080/_lyn/studio
 #   Admin Console: http://127.0.0.1:8080/_lyn/admin
 ```
 
-Open `http://127.0.0.1:8080/`. `lynd serve` serves the app in the **current folder**. To serve another one, name it with `--dir`:
+Open `http://127.0.0.1:8080/`. `lynd serve` serves the app in the current folder, or in the one you name:
 
 ```bash
-lynd serve --dir examples/kanban --port 8764
+lynd serve examples/kanban --port 8764
 ```
-
-`lynd serve examples/kanban` doesn't do that: the name is ignored and the current folder is served.
 
 ## The first page
 
@@ -88,9 +85,6 @@ Save it and reload the page. What happens here:
   request (`POST /_lyn/rpc`) and waits for the answer. There is no `await` to write.
 - `Add one` makes no request at all.
 
-Write a value that changes as the only or the last thing in its element: `Clicked <b>{count}</b>`, not `{count} clicks`. See
-[Text after a value](components.md#text-after-a-value).
-
 ## Project layout
 
 ```text
@@ -119,15 +113,12 @@ in all the others without an import. Names must therefore be unique: two compone
 | `pages` | the folder `pages` (or `Pages`) in `ui` | Folder whose files are pages; `false` turns file-based pages off |
 | `public` | `public` | Folder with static files |
 | `cache` | `.lyn-cache` | Folder for generated code. Don't commit it |
-| `navigation` | `spa` | `ssr`: links load pages normally. `spa`: they swap the page in place. Use `ssr`, see below |
+| `navigation` | `spa` | `ssr`: links load pages normally. `spa`: they swap the page in place. See [Navigation](pages.md#navigation) |
 | `bootstrap` | none | A Dart file with `void bootstrap(LynApp app)`, for example `bootstrap.dart` |
 | `admin` | `false` | Mount the [admin console](admin.md) with its default settings |
 | `storage` | `storage` | Available as `app.config.storageDir` |
 
 `migrations`, `services` and `dev` are read too, but `lynd serve` makes no use of them. Other keys are ignored.
-
-`lynd new` writes `"navigation": "spa"`. **Change it to `"ssr"`**: in 0.8.1, interactive pages reached through a link don't work with
-`spa`. See [Navigation](pages.md#navigation).
 
 ## The bootstrap file
 
@@ -210,8 +201,8 @@ dart analyze .lyn-cache/gen/b1
 # No issues found!
 ```
 
-`lynd check` finds mistakes in markup. The second command finds mistakes in the Dart code, which `lynd check` doesn't look at. Run
-both in CI ([CLI](cli.md#checking-in-ci)).
+`lynd check` finds mistakes in markup, and code that the browser can't run. The second command finds mistakes in the Dart code, which
+`lynd check` doesn't look at. Run both in CI ([CLI](cli.md#checking-in-ci)).
 
 For errors and completion in `bootstrap.dart` and `lib/` in your editor, give the app a `pubspec.yaml` and run `dart pub get`:
 

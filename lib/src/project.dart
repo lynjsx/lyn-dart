@@ -13,6 +13,7 @@ import 'compiler/jsx_ast.dart';
 import 'config/env.dart';
 import 'core/crypto.dart';
 import 'core/errors.dart';
+import 'core/file_stamp.dart';
 import 'core/json_util.dart';
 import 'dev/error_page.dart';
 import 'dev/hmr.dart';
@@ -771,7 +772,7 @@ Future<void> main(List<String> args, SendPort replyTo) => runLynWorker(args, rep
   }
 
   /// The files whose change makes another app: .lynd files, Dart code of the app, and its configuration.
-  Map<String, int> _sources() {
+  Map<String, String> _sources() {
     final files = [
       ...discoverLyndFiles().map(File.new),
       if (config.bootstrap != null) File(config.bootstrap!),
@@ -782,12 +783,12 @@ Future<void> main(List<String> args, SendPort replyTo) => runLynWorker(args, rep
     ];
     return {
       for (final f in files)
-        if (f.existsSync()) f.absolute.path: f.lastModifiedSync().microsecondsSinceEpoch,
+        if (f.existsSync()) f.absolute.path: FileStamp.of(f),
     };
   }
 
   /// What the running app is made of, or of what it couldn't be made.
-  Map<String, int> _running = const {};
+  Map<String, String> _running = const {};
 
   /// Why the last change isn't running. Pages show it instead of the old app, until it is fixed.
   Object? failure;

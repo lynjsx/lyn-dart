@@ -5,6 +5,7 @@ library;
 import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 class BrowserRuntime {
   static const List<String> moduleOrder = [
@@ -40,6 +41,13 @@ class BrowserRuntime {
     final home = Platform.environment['LYN_DART_HOME'];
     if (home != null && home.trim().isNotEmpty) {
       candidates.add('$home${Platform.pathSeparator}runtime${Platform.pathSeparator}dist');
+    }
+    // Next to the package, for a program that imports it (a test of an app). A compiled one has no packages
+    try {
+      final lib = Isolate.resolvePackageUriSync(Uri.parse('package:lyn_dart/lyn_dart.dart'));
+      if (lib != null) candidates.add(File.fromUri(lib.resolve('../runtime/dist')).path);
+    } on UnsupportedError {
+      // compiled
     }
     // Walk up from current script and package root
     for (final start in [

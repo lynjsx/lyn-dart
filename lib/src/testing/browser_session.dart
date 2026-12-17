@@ -5,6 +5,7 @@ library;
 
 import 'dart:convert';
 import 'dart:io';
+import '../runtime/browser_runtime.dart';
 
 class BrowserEvalResult {
   final bool ok;
@@ -23,9 +24,13 @@ class BrowserEvalResult {
 }
 
 class BrowserSession {
+  /// The folder of the browser scripts. By default those of the package.
   final String runtimeDistDir;
 
-  const BrowserSession({required this.runtimeDistDir});
+  BrowserSession({String? runtimeDistDir})
+      : runtimeDistDir = runtimeDistDir ??
+            BrowserRuntime.resolveDistDir() ??
+            (throw StateError('The folder runtime/dist of lyn-dart was not found: set LYN_DART_HOME to your copy of lyn-dart'));
 
   /// Runs [scriptBody] against a hydrated HTML document using Node.js + fake DOM shim,
   /// verifying zero `lyn:error` / `console.error` events.

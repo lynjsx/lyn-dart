@@ -9,7 +9,7 @@ import 'dart:io' hide HttpException;
 import '../../lyn_dart.dart';
 
 class LynCli {
-  static const String version = '0.8.1';
+  static const String version = lynVersion;
 
   static Future<int> run(List<String> args, {StringSink? out, StringSink? err}) async {
     final stdoutSink = out ?? stdout;

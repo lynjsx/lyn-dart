@@ -27,7 +27,7 @@ literal.
 
 The value lives as long as the page in the browser. Loading another page starts again with what the server renders, so save what must last
 on the server, in the [session](auth-and-middleware.md#sessions) for example. (With `"navigation": "spa"` the value survives following
-links, but see [Navigation](pages.md#navigation) first.)
+links: see [Navigation](pages.md#navigation).)
 
 Use it also when a child must follow its parent: props don't change after the page is rendered.
 

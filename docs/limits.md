@@ -1,43 +1,24 @@
 # Limits
 
-What version 0.8.1 doesn't do, or does differently than you may expect. Known errors are marked **bug**.
+What version 0.1.0 doesn't do, or does differently than you may expect.
 
 ## Markup and state
 
-| | |
-| --- | --- |
-| Text after a changing value in the same element disappears (**bug**) | [Text after a value](components.md#text-after-a-value) |
-| Components in markup that the browser renders become empty elements (**bug**) | [Components](components.md#what-doesnt-work-in-081) |
-| Handlers in the children of a component are dropped (**bug**) | [Components](components.md#what-doesnt-work-in-081) |
-| A variable used only by a derived value isn't sent (**bug**) | [Components](components.md#what-doesnt-work-in-081) |
-| Props don't follow the parent's state | Use [`context()`](context.md) |
-| `if` in a component's body | [Conditions](components.md#conditions-if) |
-| A `Page.title` in a layout replaces the page's | [Layouts](pages.md#layouts) |
-
-## Dart in the browser
-
-- Only a part of Dart is translated, and the rest isn't reported (**bug**): [Dart in the Browser](browser-stdlib.md).
-- Named arguments in a call to a server function, and calls to server functions from a function inside the component, break the page's
-  script (**bug**).
-- The helper `fmt` is missing in the browser (**bug**).
+- Components can't stand in markup that the browser renders again, and props don't follow the parent's state. The first is a compile error:
+  [What can't follow state](components.md#what-cant-follow-state). Use [`context()`](context.md) for a value that changes.
+- A part of Dart can't run in the browser. It is a compile error: [Dart in the Browser](browser-stdlib.md).
+- Names and types in handlers aren't checked before they run:
+  [Names and types](browser-stdlib.md#names-and-types-in-handlers).
 - Generated JavaScript has no source maps.
-
-## Navigation and reloading
-
-- With `"navigation": "spa"`, an interactive page reached through a link has no state (**bug**): [Navigation](pages.md#navigation).
-- `lynd serve <folder>` ignores the folder: [Command Line](cli.md#serving).
 
 ## Streams
 
 Server-sent events work; there are no WebSockets. [Live updates](live.md) don't use a stream: they ask the server from time to time.
 
-## What isn't safe yet
+## One process
 
-Follow [the list in Security](security.md#check-these-first) until these are fixed:
-
-- More of a row than the markup reads may reach the page: [Components](components.md#static-and-interactive).
-
-Sessions are one process's: [Sessions](auth-and-middleware.md#sessions).
+Sessions, jobs without a database, caches and rate limits are one process's:
+[One process](building-and-deploying.md#one-process).
 
 ## Requests
 
@@ -65,7 +46,6 @@ Sessions are one process's: [Sessions](auth-and-middleware.md#sessions).
 
 ## Tools
 
-- `BrowserSession` doesn't work (**bug**): [Testing](testing.md).
 - The VS Code extension has no language server client: [Editors](editors.md#vs-code).
 
 ## Packages
@@ -75,4 +55,4 @@ Sessions are one process's: [Sessions](auth-and-middleware.md#sessions).
 
 ## Platforms
 
-The tests run on Linux. On Windows, `bin/lynd`, a shell script, doesn't run by itself: use `dart run bin/lynd.dart`. Windows isn't tested.
+The tests run on Linux and macOS, with Dart 3.5 and the latest. On Windows, `bin/lynd`, a shell script, doesn't run by itself: use `dart run bin/lynd.dart`. Windows isn't tested.

@@ -119,7 +119,7 @@ LynNode Inbox() {
 // ui/pages/layout.lynd
 LynNode Layout(LynNode children) {
   Page.stylesheet('/app.css');
-  if (Page.title().isEmpty) Page.title('Tea shop');
+  Page.title('Tea shop');
   var open = state(false);
 
   return (
@@ -137,8 +137,7 @@ LynNode Layout(LynNode children) {
 
 Layouts nest: a page in `ui/pages/blog/` gets the one of `ui/pages/blog/` inside the one of `ui/pages/`.
 
-The page is rendered before its layouts. A plain `Page.title('Tea shop')` in a layout therefore replaces the title of every page: set
-it only when there is none, as above, or use `title` in `lyn.json`.
+A title that a layout sets is for pages that set none.
 
 ## Not found
 
@@ -163,10 +162,8 @@ Links are plain links: `<a href="/about">`. What a click does depends on `naviga
 | `"ssr"` | Loads the page, as on any website |
 | `"spa"` (the default) | Fetches the page and swaps what is inside the innermost layout both pages share |
 
-**Use `"ssr"` in 0.8.1.** With `"spa"`, a page reached through a link starts without its state: the new page's `state()`, `live()` and
-props don't arrive in the browser. A counter that should start at 1 shows `NaN`, a live list stays as it was, and some buttons do nothing
-(`the "blocks" runtime module is not on the page`). A reload repairs the page. `"spa"` is safe only when every page you link to is static;
-the layout may be interactive, and it keeps its state while the pages change.
+With `"spa"` the layout keeps its state while the pages change, and so do the values of [`context()`](context.md). A page starts afresh each
+time, also when the visitor goes back to it.
 
 With `"ssr"` a page without interactive parts has no `<script>` at all in production. With `"spa"` every page loads two small ones.
 
@@ -203,10 +200,9 @@ LynNode Go() {
 
 ## Errors
 
-An exception while a page renders is a 500. `lynd serve` shows a page with the message and the stack trace; its lines are those of
-the generated file in `.lyn-cache/gen`, whose code is nearly the same as yours. In production visitors see
-`500 Internal Server Error` and nothing else. Nothing is logged, so add a
-[middleware](auth-and-middleware.md#middleware) that does.
+An exception while a page renders is a 500. `lynd serve` shows a page with the message and the line of the `.lynd` file. In production
+visitors see `500 Internal Server Error` and nothing else. Both write it to the terminal: see
+[Errors](building-and-deploying.md#errors).
 
 ## Common mistakes
 

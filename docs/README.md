@@ -1,7 +1,7 @@
 # Documentation
 
-The guides for Lyn Dart 0.8.1. New here? Read [Getting Started](getting-started.md), then [Components](components.md) and
-[Pages](pages.md), and keep [Limits](limits.md) at hand: this is a preview, and some parts don't work yet.
+The guides for Lyn Dart 0.1.0. New here? Read [Getting Started](getting-started.md), then [Components](components.md) and
+[Pages](pages.md), and look at [Limits](limits.md) for what it doesn't do.
 
 ## Start
 
@@ -18,7 +18,7 @@ The guides for Lyn Dart 0.8.1. New here? Read [Getting Started](getting-started.
 | [Components](components.md) | Markup, state, events, server functions, `call()`, drag and drop |
 | [Pages, Layouts and Navigation](pages.md) | URLs, parameters, titles, layouts, 404 |
 | [Shared Context](context.md) | State that several components share; layers |
-| [Dart in the Browser](browser-stdlib.md) | What handlers can use, and what to write instead of the rest |
+| [Dart in the Browser](browser-stdlib.md) | What handlers and changing markup can use |
 | [UI Components](ui-components.md) | `Pagination`, `CrudPanel`, `DataTable`, `VirtualList` |
 
 ## Server
@@ -49,6 +49,6 @@ The guides for Lyn Dart 0.8.1. New here? Read [Getting Started](getting-started.
 | [Hot Reloading](hot-reloading.md) | What `lynd serve` picks up |
 | [Lyn Studio](studio.md) | Routes, database, jobs and requests while developing |
 | [Editors](editors.md) | The language server, VS Code, Neovim, Helix |
-| [Testing](testing.md) | `AppTester` |
+| [Testing](testing.md) | `AppTester`, `BrowserSession` |
 | [Building and Deploying](building-and-deploying.md) | One binary, what to copy, production mode |
-| [Limits](limits.md) | What doesn't work yet |
+| [Limits](limits.md) | What this version doesn't do |

@@ -25,6 +25,7 @@ import '../queue/queue.dart';
 import '../runtime/server_registry.dart';
 import '../service/mesh.dart';
 import '../ui/uikit.dart';
+import '../version.dart';
 import 'profiler.dart';
 
 typedef StudioGuard = bool Function(LynRequest request);
@@ -353,7 +354,7 @@ class LynStudio {
     final entries = profiler.entries();
     return {
       'framework': 'lyn-dart',
-      'version': '0.8.1',
+      'version': lynVersion,
       'runtime': 'Dart ${Platform.version.split(' ').first}',
       'root': config.root,
       'navigation': config.navigation,

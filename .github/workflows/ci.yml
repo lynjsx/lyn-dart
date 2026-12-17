@@ -5,26 +5,38 @@ on:
     branches: [main]
   pull_request:
 
+# What can't run here: a real browser (the tests run the JavaScript in Node.js, with an imitation of the document), macOS and
+# Windows, and the HTTP services behind mail, S3 and OAuth (tested against fakes).
 jobs:
   test:
+    name: Dart ${{ matrix.sdk }}
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest that pubspec.yaml allows, and the newest
+        sdk: ['3.5.0', stable]
     steps:
       - uses: actions/checkout@v4
       - uses: dart-lang/setup-dart@v1
         with:
-          sdk: stable
+          sdk: ${{ matrix.sdk }}
       - uses: actions/setup-node@v4
         with:
-          node-version: '20'
-      - name: Install runtime build deps & verify dist
-        run: npm ci && npm run build
-      - name: Get Dart dependencies (zero external runtime deps)
-        run: dart pub get
-      - name: Static analysis
-        run: dart analyze lib/ bin/ test/
-      - name: Run full test suite (Compiler, Hardening H-01..H-35, Batteries, Admin, RBAC, Studio, LSP, Browser Hydration)
+          node-version: '24'
+      - name: SQLite
+        run: sudo apt-get update && sudo apt-get install -y libsqlite3-0
+      - name: The browser runtime in runtime/dist is built from its sources
+        run: |
+          npm ci
+          npm run build
+          git diff --exit-code runtime/dist
+      - run: dart pub get
+      - run: dart analyze lib/ bin/ test/
+      - name: All tests (compiler, server, admin, Studio, CLI, a compiled binary, the code in the guides)
         run: dart run test/run_all.dart
-      - name: Verify showcase example apps compile & analyze cleanly
+      - name: The example apps compile, and their code has no warnings
         run: |
           for ex in site kanban coop roster; do
             ./bin/lynd check "examples/$ex"

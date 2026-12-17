@@ -1,4 +1,4 @@
-/// What the guides of 0.8.1 listed as not safe or not working yet, on the server's side. Each test fails without its fix.
+/// What wasn't safe or didn't work on the server's side before 0.1.0. Each test fails without its fix.
 library;
 
 import 'dart:async';
@@ -912,7 +912,7 @@ void bootstrap(LynApp app) {
           expectTrue(await events.moveNext().timeout(const Duration(seconds: 3)));
           expectContains(events.current, '"channel":"news"');
         }
-        await events.cancel();
+        unawaited(events.cancel()); // (before Dart 3.6 it waits for the end of the stream)
       } finally {
         await served.stop();
         dir.deleteSync(recursive: true);
@@ -975,9 +975,25 @@ void bootstrap(LynApp app) {
         final css = await next();
         expectTrue(css['css'] != first['css']);
         expect((await served.get('/api/me', {'cookie': cookie})).$2, '{"user":{"id":7}}');
-        await events.cancel();
+        unawaited(events.cancel()); // (before Dart 3.6 it waits for the end of the stream)
       } finally {
         await served.stop();
+        dir.deleteSync(recursive: true);
+      }
+    });
+
+    test('a second change within the same second is seen', () async {
+      final dir = Directory.systemTemp.createTempSync('lyn_fixes_');
+      final project = LynProject(_write(dir, {'ui/pages/index.lynd': 'LynNode Index() { return (<p>a</p>); }'}, const {}, true))..compileAll();
+      try {
+        final file = File('${dir.path}/ui/pages/index.lynd');
+        final time = file.lastModifiedSync();
+        file
+          ..writeAsStringSync('LynNode Index() { return (<p>b</p>); }')
+          ..setLastModifiedSync(time);
+        expect(await project.reloadIfChanged(), true);
+      } finally {
+        project.dispose();
         dir.deleteSync(recursive: true);
       }
     });
@@ -1323,6 +1339,99 @@ LynNode Order(int id, {int page = 1, double? max, bool open = false, List<String
         expect(await seen('/any?a=1'), '200 1');
       });
     });
+  });
+
+  test("the guide's example of BrowserSession runs, from the folder of an app", () async {
+    final dir = Directory.systemTemp.createTempSync('lyn_fixes_');
+    final example = RegExp(r'```dart\n(// test/browser_test\.dart\n.*?)```', dotAll: true).firstMatch(File('docs/testing.md').readAsStringSync())![1]!;
+    _write(dir, {
+      'ui/pages/index.lynd': 'LynNode Index() { var n = state(0); return (<button onClick={() { n++; }}>{n} clicks</button>); }',
+      'test/browser_test.dart': example,
+    });
+    try {
+      expect((await Process.run('bin/lynd', ['build', dir.path])).exitCode, 0);
+      final ran = await Process.run(Platform.resolvedExecutable,
+          ['--packages=.lyn-cache/.dart_tool/package_config.json', 'test/browser_test.dart'], workingDirectory: dir.path);
+      expect('${ran.stdout}${ran.stderr}'.trim(), '1 clicks');
+    } finally {
+      dir.deleteSync(recursive: true);
+    }
+  });
+
+  test('an app built as the guide says runs alone, in production, with its database, console and errors', () async {
+    final root = Directory.current.path;
+    final dir = Directory(Directory.systemTemp.createTempSync('lyn_fixes_').resolveSymbolicLinksSync());
+    final guide = File('docs/building-and-deploying.md').readAsStringSync();
+    final entry = RegExp(r'```dart\n(// bin/server\.dart\n.*?)```', dotAll: true).firstMatch(guide)![1]!;
+    final script = RegExp(r'```bash\n(#!/bin/sh\n.*?)```', dotAll: true).firstMatch(guide)![1]!;
+    _write(dir, {
+      'bin/server.dart': entry,
+      'build.sh': script.replaceFirst('LYN=../lyn-dart ', 'LYN=$root '),
+      'public/app.css': 'p{}',
+      'bootstrap.dart': """
+import 'package:lyn_dart/lyn_dart.dart';
+void bootstrap(LynApp app) {
+  Db.connect('sqlite:\${app.config.root}/data.sqlite');
+  Schema.create('notes', (t) { t.id(); t.string('body'); });
+  Db.table('notes').insert({'body': 'stored'});
+  app.admin(title: 'Shop admin');
+}
+""",
+      'ui/pages/index.lynd': "LynNode Index() { var n = state(0); return (<main><button onClick={() { n++; }}>{n}</button>{Db.table('notes').first()!['body']}</main>); }",
+      'ui/api/a.lynd': "@Route('/api/crash') Dict crash() =>\n  throw StateError('kaput');",
+    });
+    final env = {'PATH': '$root/bin:${Platform.environment['PATH']}', 'APP_ENV': 'production', 'PORT': '8777',
+      'APP_KEY': 'k' * 40, 'LYN_ADMIN_PASSWORD': 'secret'};
+    Process? server;
+    final client = HttpClient();
+    try {
+      final built = await Process.run('sh', ['build.sh'], workingDirectory: dir.path, environment: env);
+      expect(built.exitCode, 0, '${built.stdout}${built.stderr}');
+      // Away from the sources and the repository
+      final alone = Directory('${dir.path}/dist').renameSync('${dir.path}_dist');
+      server = await Process.start('./server', const [], workingDirectory: alone.path, environment: env);
+      final output = StringBuffer();
+      server.stdout.transform(utf8.decoder).listen(output.write);
+      server.stderr.transform(utf8.decoder).listen(output.write);
+      for (var i = 0; i < 100 && !'$output'.contains('Listening'); i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      }
+      Future<(int, String)> get(String path) async {
+        final res = await (await client.getUrl(Uri.parse('http://127.0.0.1:8777$path'))).close();
+        return (res.statusCode, await utf8.decodeStream(res));
+      }
+
+      final (status, page) = await get('/');
+      expect(status, 200);
+      expectContains(page, 'stored');
+      for (final path in [RegExp(r'src="(/_lyn/assets/lyn\.js[^"]*)"').firstMatch(page)![1]!, '/app.css', '/_lyn/health']) {
+        expect((await get(path)).$1, 200, path);
+      }
+      expectContains((await get('/_lyn/admin/login')).$2, 'Sign in to Shop admin');
+      expect((await get('/_lyn/studio')).$1, 404);
+      expectNotContains((await get('/api/crash')).$2, 'kaput');
+      expectContains('$output', 'GET /api/crash: Bad state: kaput\n    at ui/api/a.lynd:');
+      alone.deleteSync(recursive: true);
+    } finally {
+      client.close(force: true);
+      server?.kill();
+      await server?.exitCode;
+      dir.deleteSync(recursive: true);
+    }
+  });
+
+  test('one version everywhere', () {
+    String read(String path) => File(path).readAsStringSync();
+    expectContains(read('pubspec.yaml'), '\nversion: $lynVersion\n');
+    expect(jsonDecode(read('editors/vscode/package.json'))['version'], lynVersion);
+    expectContains(read('llms.txt'), '# Lyn Dart (.lynd · v$lynVersion)');
+    expectContains(read('SECURITY.md'), '| ${lynVersion.split('.').take(2).join('.')}.x ');
+    for (final path in ['README.md', 'docs/README.md', 'docs/limits.md', 'docs/getting-started.md', 'docs/editors.md']) {
+      expectContains(read(path), lynVersion, path);
+    }
+    for (final file in Directory('docs').listSync().whereType<File>()) {
+      expectNotContains(file.readAsStringSync(), '0.8.1', file.path);
+    }
   });
 
   group('Errors', () {

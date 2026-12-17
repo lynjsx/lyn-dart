@@ -118,31 +118,32 @@ Call `Mailer.fake()` after `buildLynApp`, because the bootstrap file may choose 
 
 ## In the browser
 
-`AppTester` doesn't run JavaScript, and neither `lynd check` nor the Dart compiler looks at the code made for the browser. A quick check that
-it is at least valid JavaScript, with Node:
+`BrowserSession` runs a page's JavaScript in Node.js, without a browser. It gets the HTML of a page and a script, and gives back what the
+script returns:
 
 ```dart
-// test/browser_code.dart
+// test/browser_test.dart
 import 'dart:io';
 import 'package:lyn_dart/lyn_dart.dart';
+import '../.lyn-cache/gen/b1/lyn_bundle.dart';
 
-void main() {
-  final project = LynProject(LynConfig.load(Directory.current.path))..compileAll(writeToCache: false);
-  for (final file in project.compiledFiles.values) {
-    file.jsComponents.forEach((name, code) {
-      if (code.isEmpty) return;
-      final script = File('${Directory.systemTemp.path}/$name.js')..writeAsStringSync(code);
-      final result = Process.runSync('node', ['--check', script.path]);
-      if (result.exitCode != 0) {
-        print('${file.file}: <$name> has code the browser cannot run\n${result.stderr}');
-        exitCode = 1;
-      }
-    });
-  }
+Future<void> main() async {
+  final app = buildLynApp(LynConfig.load(Directory.current.path));
+  final page = await AppTester(app).get('/');
+  final ran = await BrowserSession().runScript(
+    html: page.body,
+    scriptBody: """
+      document.querySelector('button').click();
+      await flush();
+      return { text: document.querySelector('button').textContent };
+    """,
+  );
+  if (ran.consoleErrors.isNotEmpty) throw StateError('${ran.consoleErrors}');
+  print(ran.data['text']);
+  exit(0);
 }
 ```
 
-It finds what breaks a whole page, such as a `switch` in a handler. A method that JavaScript doesn't have shows up only when it runs, so test
-important pages with a browser tool such as Playwright against `lynd serve`.
-
-The class `BrowserSession` in the package doesn't work in 0.8.1.
+`flush()` waits until the page has been updated. The document is a small imitation: elements, attributes, text and events, without layout,
+styles and real network. A call of a server function needs a `fetch` of yours: `globalThis.fetch = async () => …`. Test important pages with
+a browser tool such as Playwright against `lynd serve` as well.

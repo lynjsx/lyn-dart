@@ -82,3 +82,4 @@ export 'src/worker.dart';
 export 'src/testing/app_tester.dart';
 export 'src/testing/browser_session.dart';
 export 'src/ui/uikit.dart';
+export 'src/version.dart';

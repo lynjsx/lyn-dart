@@ -7,6 +7,7 @@ import 'dart:convert';
 import 'dart:io';
 import '../config/env.dart';
 import '../core/crypto.dart';
+import '../core/file_stamp.dart';
 import '../http/request.dart';
 import '../http/response.dart';
 
@@ -52,8 +53,7 @@ class HmrManager {
     if (dir.existsSync()) {
       for (final f in dir.listSync(recursive: true, followLinks: false).whereType<File>()) {
         if (!endings.any(f.path.endsWith)) continue;
-        final stat = f.statSync();
-        lines.add('${f.path}:${stat.size}:${stat.modified.microsecondsSinceEpoch}');
+        lines.add('${f.path}:${FileStamp.of(f)}');
       }
     }
     lines.sort();

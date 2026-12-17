@@ -65,7 +65,7 @@ class DartEmitter {
     final sb = StringBuffer();
     _mark(sb, 0, false);
     sb.writeln('// Generated from ${_analysis.file} by lyn-dart (.lynd) compiler.');
-    sb.writeln('// ignore_for_file: unused_import, unused_local_variable, unused_element, unnecessary_cast, non_constant_identifier_names, prefer_typing_uninitialized_variables, dead_code');
+    sb.writeln('// ignore_for_file: unused_import, unused_local_variable, unused_element, unnecessary_cast, non_constant_identifier_names, prefer_typing_uninitialized_variables, dead_code, unnecessary_null_comparison');
     sb.writeln("import 'dart:async';");
     sb.writeln("import 'dart:math' as math;");
     sb.writeln("import 'package:lyn_dart/lyn_dart.dart';");

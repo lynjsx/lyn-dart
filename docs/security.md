@@ -1,12 +1,12 @@
 # Security
 
-What Lyn Dart does by itself, what you must do, and where this version has gaps.
+What Lyn Dart does by itself, and what you must do.
 
 ## Check these first
 
 1. Put `@Auth` on every server function, endpoint and page that isn't for everyone. Functions that handlers call are open by default.
 2. A page's parameters come from the URL, all of them. Never decide access by one.
-3. Pick the fields a page needs before its markup uses them: see [Components](components.md#static-and-interactive).
+3. Keep whole rows out of `state()`, `context()`, `live()` and the results of server functions: those reach the browser as they are. See [Components](components.md#static-and-interactive).
 4. Set `APP_ENV=production` and an `APP_KEY` of at least 32 bytes wherever others can reach the app, test sites included.
 
 ## Output
@@ -15,7 +15,7 @@ What Lyn Dart does by itself, what you must do, and where this version has gaps.
 - URL attributes with a scheme other than `http`, `https`, `mailto`, `tel`, `sms` or `blob` become `about:blank` (images may use
   `data:image/…`).
 - `srcdoc={…}` and `onclick={…}` are compile errors.
-- Everything the browser works with is in the page's source: state, the props of interactive components, and the code and text of
+- Everything the browser works with is in the page's source: state, what of props and variables its code reads, and the code and text of
   handlers and of markup that changes. Keep secrets out of all of these.
 
 ## Requests

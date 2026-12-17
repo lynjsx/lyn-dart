@@ -33,7 +33,7 @@ dart compile exe --packages=.lyn-cache/.dart_tool/package_config.json bin/server
 ```
 
 For an app with a `pubspec.yaml` that names `lyn_dart` ([Getting Started](getting-started.md#checking-the-code)), leave `--packages` out. To
-build for a Linux server on another system, add `--target-os=linux --target-arch=x64` (or `arm64`).
+build for a Linux server on another system, add `--target-os=linux --target-arch=x64` (or `arm64`), which needs a newer Dart than 3.5.
 
 `lynd build` has no option for another output folder, and doesn't make the binary itself. `dart compile exe` reports mistakes in Dart code
 that `lynd build` didn't notice.

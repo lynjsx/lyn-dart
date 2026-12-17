@@ -2,14 +2,14 @@
 
 `lynd` makes, checks, runs and builds apps. [Getting Started](getting-started.md#install) has the installation.
 
-Commands work on the app in the current folder. Most take another one with `--dir`; `check`, `build` and `list` take it as their first
-argument.
+Commands work on the app in the current folder, the one with `lyn.json`. `serve`, `check`, `build`, `list` and `split:plan` take the folder of
+another one as an argument, or with `--dir`; the others with `--dir`.
 
 | Command | Does |
 | --- | --- |
 | `lynd new <name> [--minimal\|--api\|--saas]` | Makes an app. See [below](#new-apps) |
-| `lynd serve [--dir DIR] [--port 8080] [--host 127.0.0.1] [--admin] [--service NAME]` | Runs the app and [compiles it again](hot-reloading.md) when a file changes |
-| `lynd check [dir]` | Finds mistakes in markup |
+| `lynd serve [dir] [--port 8080] [--host 127.0.0.1] [--admin] [--service NAME]` | Runs the app and [compiles it again](hot-reloading.md) when a file changes |
+| `lynd check [dir]` | Finds mistakes in markup, and code that the browser can't run |
 | `lynd build [dir]` | Writes the app as Dart code, for [a binary](building-and-deploying.md) and [tests](testing.md). `lynd compile` is the same |
 | `lynd list [dir]` | Shows pages, endpoints, server functions and permissions |
 | `lynd make <Component>`, `lynd make:page <name>` | Writes `ui/components/<Component>.lynd` or `ui/pages/<name>.lynd`. **An existing file is replaced** |
@@ -35,15 +35,14 @@ These start your app without serving it, and work with its database, jobs and ta
 lynd serve
 # Lyn Dart dev server running at http://127.0.0.1:8080
 #   Lyn Studio:    http://127.0.0.1:8080/_lyn/studio
-lynd serve --dir examples/kanban --port 8764
+lynd serve examples/kanban --port 8764
 ```
 
-- A folder name without `--dir` is ignored: `lynd serve examples/kanban` serves the current folder. See
-  [Getting Started](getting-started.md#make-an-app).
+- A folder without `lyn.json` is refused: `There is no lyn.json in /srv, so this is not the folder of a Lyn app.`
 - When the port is taken, the command ends with `Can't listen on 127.0.0.1:8080`.
 - `--host 0.0.0.0` lets other devices in your network open the app. Studio still answers this computer only.
 - An unknown option is ignored. Values can be written `--port 9000` or `--port=9000`.
-- The app runs with the folder you are in as its working directory, also with `--dir`.
+- The app runs with the folder you are in as its working directory, also when it is another app's.
 - `APP_ENV=production lynd serve` runs in [production mode](building-and-deploying.md#what-production-mode-changes), without watching.
 
 ## New apps
@@ -70,9 +69,9 @@ dart --packages=.lyn-cache/.dart_tool/package_config.json test/app_test.dart
 
 | Step | Finds |
 | --- | --- |
-| `lynd check` | Unclosed tags, unknown components, `onclick={…}`. Ends with status 1 and lines like `/app/ui/pages/index.lynd:4:12: Mismatched closing tag </div> (expected </p>)` |
+| `lynd check` | Unclosed tags, unknown components, `onclick={…}`, Dart that the browser can't run. Ends with status 1 and lines like `/app/ui/pages/index.lynd:4:12: Mismatched closing tag </div> (expected </p>)` |
 | `dart analyze` | Mistakes in the Dart code, with lines of the generated files. The first line of each names the `.lynd` file |
-| Your tests | The rest. [Testing](testing.md#in-the-browser) has a check for the browser code as well |
+| Your tests | The rest, also [in a browser](testing.md#in-the-browser) |
 
 `lynd check` also writes the code that the second step reads.
 
