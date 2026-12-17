@@ -512,8 +512,8 @@ class ComponentCompiler {
           for (final MapEntry(key: d, value: v) in _flow.valDecisions.entries)
             if (d.used && !v.everywhere && v.after == null) '${d.name} = ${_valueAt(v, r.info.env, orNull: true)} == true; ',
         ].join();
-    return () => '${decided()}$shared$lines'
-        '__ctx?.registerIsland(id: __lynId, component: ${LynJson.quote(comp.name)}, state: __lynState, props: __lynCapture, '
+    return () => '${decided()}$shared${lines}return ComponentContext.island(__out, id: __lynId, component: ${LynJson.quote(comp.name)}, '
+        'state: __lynState, props: __lynCapture, '
         'live: __lynLive, modules: __metaModules(${LynJson.quote(comp.name)}), dartHelpers: __metaDart(${LynJson.quote(comp.name)}));';
   }
 
@@ -866,7 +866,7 @@ class ComponentCompiler {
     } else {
       out = _wrapper(u, [_dart.replaceStaticJsx(code)]);
     }
-    return 'final __out = $out; $registration return __out;';
+    return 'final __out = $out; $registration';
   }
 
   String _wrapper(_Unit u, List<String> children) =>

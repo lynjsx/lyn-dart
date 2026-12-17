@@ -66,7 +66,7 @@ LynNode $name() {
 
   static String _text(String html) => _plain(html
       .substring(html.indexOf('<main>') + 6, html.indexOf('</main>'))
-      .replaceAll(RegExp(r'<!--.*?-->|<[^>]*>', dotAll: true), ''));
+      .replaceAll(RegExp(r'<!--.*?-->|<script.*?</script>|<[^>]*>', dotAll: true), ''));
   static String _title(String html) => _plain(RegExp(r'<title>(.*?)</title>').firstMatch(html)![1]!);
   static String _plain(String text) => text
       .replaceAll('&lt;', '<')
@@ -86,7 +86,8 @@ for (const [, key] of code.matchAll(/\bp\.(\w+)/g)) {
     get() { missing.add(key); }, set(v) { Object.defineProperty(this, key, { value: v, writable: true, enumerable: true, configurable: true }); }, configurable: true,
   });
 }
-const look = () => out.push([document.querySelector('main').textContent, document.title]);
+const text = (n) => n.nodeType === 3 ? n.nodeValue : n.nodeType === 8 || n.nodeName === 'SCRIPT' ? '' : [...n.childNodes].map(text).join('');
+const look = () => out.push([text(document.querySelector('main')), document.title]);
 look();
 for (let i = 0; i < 9; i++) {
   const b = document.querySelector(i % 4 === 3 ? '#tog' : '#inc');

@@ -4,6 +4,7 @@ library;
 
 import 'dart:async';
 import 'dart:collection';
+import '../core/crypto.dart';
 import '../core/json_util.dart';
 import '../core/page.dart';
 import 'browser_runtime.dart';
@@ -19,6 +20,17 @@ class IslandRecord {
   final Map<String, dynamic> props;
   final Map<String, dynamic> live;
   final Map<String, dynamic> calls;
+
+  /// What the browser starts the island with, as JSON that is safe inside markup (H-27).
+  String stateScript() {
+    final payload = <String, dynamic>{
+      'state': state,
+      'props': props,
+      if (live.isNotEmpty) 'live': live,
+      if (calls.isNotEmpty) 'calls': calls,
+    };
+    return '<script type="application/json" data-pe-state="${Html.escape(id)}">${LynJson.encodeEmbedded(payload)}</script>';
+  }
 
   const IslandRecord({
     required this.id,
@@ -59,7 +71,35 @@ class ComponentContext {
   /// The title as it is now, for a component that sets another only while its state says so.
   static String get title => Page.current.titleValue.isNotEmpty ? Page.current.titleValue : current?.defaultTitle ?? '';
 
-  String nextIslandId() => 'i${++_islandSeq}';
+  /// Ids are of this rendering alone: navigation puts islands of several pages into one document.
+  String nextIslandId() => 'i${++_islandSeq}-$_rendering';
+  final String _rendering = randomHex(4);
+
+  /// Registers an island and returns its markup with its state right after it, so that one goes where the other does
+  /// (navigation swaps in a part of the page).
+  static LynNode island(
+    LynNode markup, {
+    required String id,
+    required String component,
+    required Map<String, dynamic> state,
+    required Map<String, dynamic> props,
+    Map<String, dynamic> live = const {},
+    Iterable<String> modules = const [],
+    Iterable<String> dartHelpers = const [],
+  }) {
+    final context = current;
+    if (context == null) return markup;
+    context.registerIsland(
+      id: id,
+      component: component,
+      state: state,
+      props: props,
+      live: live,
+      modules: modules,
+      dartHelpers: dartHelpers,
+    );
+    return LynNode('${markup.html}${context.islands.last.stateScript()}');
+  }
 
   void registerIsland({
     required String id,
@@ -105,25 +145,6 @@ class ComponentContext {
       return value.map((item) => item is Map ? projectKeys(item, keys) : item).toList();
     }
     return value;
-  }
-
-  /// Emits `<script type="application/json" data-pe-state="iN">...</script>` blocks
-  /// with safe embedded JSON escaping (H-27).
-  String renderStateScripts() {
-    if (islands.isEmpty) return '';
-    final sb = StringBuffer();
-    for (final isl in islands) {
-      final payload = <String, dynamic>{
-        'state': isl.state,
-        'props': isl.props,
-        if (isl.live.isNotEmpty) 'live': isl.live,
-        if (isl.calls.isNotEmpty) 'calls': isl.calls,
-      };
-      sb.writeln(
-        '<script type="application/json" data-pe-state="${Html.escape(isl.id)}">${LynJson.encodeEmbedded(payload)}</script>',
-      );
-    }
-    return sb.toString();
   }
 
   String renderComponentJs() {
@@ -196,7 +217,6 @@ class ComponentContext {
       dev: dev,
       spa: spa,
       hasIslands: hasIslands,
-      stateHtml: renderStateScripts(),
       nonce: nonce,
     );
 

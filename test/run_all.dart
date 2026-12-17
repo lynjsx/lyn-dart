@@ -6,12 +6,14 @@ import 'cli_test.dart';
 import 'compiler_test.dart';
 import 'flow_test.dart';
 import 'hardening_test.dart';
+import 'page_test.dart';
 import 'harness.dart';
 
 Future<void> main() async {
   registerCompilerTests();
   registerCliTests();
   registerFlowTests();
+  registerPageTests();
   registerHardeningTests();
   registerAdminRbacTests();
   registerBatteriesAndE2eTests();

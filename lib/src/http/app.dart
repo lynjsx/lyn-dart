@@ -403,12 +403,15 @@ class LynApp {
             final bodyNode = await ComponentContext.runScoped(ctx, () async {
               final mergedProps = <String, dynamic>{...r.query, ...params};
               var inner = await route.handler(mergedProps, r);
+              // Layouts render after the page, and give a title only to one without
+              final title = Page.current.titleValue;
               for (final layoutName in route.layouts.reversed) {
                 final lay = _layouts[layoutName];
                 if (lay != null) {
                   inner = lay(LynNode('<lyn-slot data-pe-slot="$layoutName">${inner.html}</lyn-slot>'));
                 }
               }
+              if (title.isNotEmpty) Page.current.titleValue = title;
               return inner;
             });
 
