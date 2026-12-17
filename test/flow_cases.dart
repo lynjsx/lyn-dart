@@ -109,12 +109,15 @@ const flowCases = <String, String>{
   'HandlerLater': "var got = state('-'); if (n > 0 && !admin) return <section>${_buttons}<button id=\"go\" onClick={() { if (m) { got = other; } else if (n > 5) { got = secret; } }}>go</button></section>; return VIEW<{n}>VIEW;",
   'HandlerSwitch': "var got = state('-'); return <section>${_buttons}<button id=\"go\" onClick={() { switch (n) { case 0: got = 'a'; case 1: got = other; default: for (final r in rows) { if (r == 2) continue; got = '\$got\$r'; } } }}>go</button></section>;",
 
+  'HandlerAsks': "var got = state('-'); void act() { if (admin && m) got = (allow(admin) ? rows.isNotEmpty : rows.length > 5) ? 'b' : 'c'; } return <section>${_buttons}<button id=\"go\" onClick={() { act(); }}>go</button></section>;",
+
   // Conditions the server may not come to
   'LateCondition': "if (n > 1) return VIEW<many>VIEW; if (admin) { return VIEW<{secret} {n}>VIEW; } return VIEW<guest {n}>VIEW;",
   'LateCall': "final user = admin ? {'role': 'boss'} : null; if (n == 0) return VIEW<zero>VIEW; "
       "if (user != null && user['role'] == 'boss') return VIEW<{secret}>VIEW; return VIEW<guest>VIEW;",
   'GuardedByNull': "final user = admin ? {'name': secret} : null; return VIEW<{user != null && user['name']!.isNotEmpty && n > 0 ? user['name'] : 'no'}>VIEW;",
   'Asked': "if (n > 0 && allow(admin)) return VIEW<{secret}>VIEW; return VIEW<b>VIEW;",
+  'CombinedLate': "var show = rows.isEmpty; if (n > 0 && !m) { show |= allow(admin); } final body = VIEW<{rows.isNotEmpty && show ? secret : 'b'}>VIEW; return body;",
   'AskedLate': "if (n == 1) return VIEW<one>VIEW; if (allow(admin) && m) return VIEW<{secret}>VIEW; return VIEW<{allow(!admin) && m ? other : 'b'}>VIEW;",
   'ListInside': "return VIEW<{rows.map((r) => admin && r == n ? <b>{secret}{r}</b> : <i>{r}</i>)}>VIEW;",
   'FieldsOnly': "final user = {'name': other, 'key': secret}; return VIEW<{m ? user['name'] : 'x'}{admin && m ? user['key'] : 'y'}>VIEW;",

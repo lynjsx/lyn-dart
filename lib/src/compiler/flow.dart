@@ -964,6 +964,7 @@ class Flow {
         final op = (e as Step).op[0];
         value = Bin(e.src, e.start, e.end, op, target, Lit(e.src, e.start, e.end, 1))..made = '(${target.text} $op 1)';
       }
+      if (!identical(value, e is Assign ? e.value : null)) combined[s] = value;
       if (old.kind == VK.state) {
         if (c.late || reads(value, c.env).reactive) {
           throw error(
@@ -992,6 +993,9 @@ class Flow {
   static bool _callsPage(Node e) =>
       e is Call && const {'Page.title', 'Page.head', 'Page.redirect', 'Page.redirectLocal'}.contains(e.dotted) ||
       e is! Lambda && e.kids.any(_callsPage);
+
+  /// What `x += 1` and `x++` give x, as an expression.
+  final Map<Stmt, Expr> combined = Map.identity();
 
   /// Statements of the body that set state: (statement, name)
   final List<(Stmt, String)> stateSets = [];

@@ -638,10 +638,12 @@ class ComponentCompiler {
       case Loop() || Try() || Jump():
         return '';
       case FnDecl():
-        return _askExpr(s.fn, inf.after.containsKey(s.name) ? Scope(inf.after, before: inf.before) : scope, true);
+        return _askExpr(s.fn, Scope(inf.after, before: inf.before).inHandler(0), true);
       case VarDecl():
-        return s.vars.map((v) => v.$2 == null ? '' : _askExpr(v.$2!, scope, forced)).join();
+        // (a function is called by handlers, where a server function is asked anew)
+        return s.vars.map((v) => v.$2 == null ? '' : _askExpr(v.$2!, Flow.bare(v.$2!) is Lambda ? scope.inHandler(0) : scope, forced)).join();
       case RecordDecl() || ExprStmt() || Return():
+        if (_flow.combined[s] case final value?) return _askExpr(value, scope, forced);
         return s.exprs.map((e) => _askExpr(e, scope, forced)).join();
     }
   }
@@ -724,7 +726,7 @@ class ComponentCompiler {
         walk(_flow.jsx[e.id]);
         return out.toString();
       case Call() when e.function == 'call' || e.function == 'live':
-        return all(e.kids, scope, true);
+        return e.args.map((a) => _askExpr(a.value, Flow.bare(a.value) is Lambda ? scope.inHandler(0) : scope, true)).join();
       default:
         return all(e.kids, scope, forced);
     }
