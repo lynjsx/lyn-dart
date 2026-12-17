@@ -540,14 +540,11 @@ class LynProject {
 
     // Register RPC functions
     for (final (cls, fn) in serverFunctions) {
-      final pDefs = fn.params
-          .map((p) => 'ParamDef(type: ${LynJson.quote(p.type)}, name: ${LynJson.quote(p.name)}, defaultExpr: ${p.defaultExpr == null ? 'null' : LynJson.quote(p.defaultExpr!)}, isNamed: ${p.isNamed}, isOptionalPositional: ${p.isOptionalPositional}, isRequired: ${p.isRequired})')
-          .join(', ');
       final callArgs = _emitCallDispatchArgs(fn.params);
       final svcCode = fn.service != null ? 'ServiceAnn(${LynJson.quote(fn.service!.name)})' : 'null';
       final admCode = fn.admin != null ? _emitAdminAnn(fn.admin!) : 'null';
       sb.writeln(
-        '  app.rpc.registerFn(${LynJson.quote(fn.name)}, (args, named, req) => m_$cls.${fn.name}($callArgs), params: const [$pDefs], auth: ${_authCode(fn.auth)}, permissions: ${_permissionsCode(fn.permissions)}, rateLimits: ${_rateLimitsCode(fn.rateLimits)}, middlewares: ${middlewares(['$cls.${fn.name}'])}, service: $svcCode, admin: $admCode, docSummary: ${LynJson.quote(fn.docSummary)});',
+        '  app.rpc.registerFn(${LynJson.quote(fn.name)}, (args, named, req) => m_$cls.${fn.name}($callArgs), params: ${_paramsCode(fn.params)}, auth: ${_authCode(fn.auth)}, permissions: ${_permissionsCode(fn.permissions)}, rateLimits: ${_rateLimitsCode(fn.rateLimits)}, middlewares: ${middlewares(['$cls.${fn.name}'])}, service: $svcCode, admin: $admCode, docSummary: ${LynJson.quote(fn.docSummary)});',
       );
     }
 
@@ -559,9 +556,9 @@ class LynProject {
           ? 'm_$cls.${fn.name}()'
           : (fn.params.length == 1 && fn.params.first.type == 'LynRequest'
               ? 'm_$cls.${fn.name}(req)'
-              : 'm_$cls.${fn.name}(${_emitEndpointCallArgs(fn.params)})');
+              : '(() { final a = EndpointArgs.bind(req, ${_paramsCode(fn.params)}); return m_$cls.${fn.name}(${_emitEndpointCallArgs(fn.params)}); })()');
       sb.writeln(
-        '  app.registerEndpoint(${LynJson.quote(fn.route!.path)}, ${LynJson.quote(fn.name)}, (req) => $epCall, methods: const [$methods], auth: ${_authCode(fn.auth)}, permissions: ${_permissionsCode(fn.permissions)}, rateLimits: ${_rateLimitsCode(fn.rateLimits)}, middlewares: ${middlewares(['$cls.${fn.name}'])}, admin: $admCode, docSummary: ${LynJson.quote(fn.docSummary)});',
+        '  app.registerEndpoint(${LynJson.quote(fn.route!.path)}, ${LynJson.quote(fn.name)}, (req) => $epCall, methods: const [$methods], params: ${_paramsCode(fn.params)}, auth: ${_authCode(fn.auth)}, permissions: ${_permissionsCode(fn.permissions)}, rateLimits: ${_rateLimitsCode(fn.rateLimits)}, middlewares: ${middlewares(['$cls.${fn.name}'])}, admin: $admCode, docSummary: ${LynJson.quote(fn.docSummary)});',
       );
     }
 
@@ -607,21 +604,19 @@ Future<void> main(List<String> args, SendPort replyTo) => runLynWorker(args, rep
     return parts.join(', ');
   }
 
-  String _emitEndpointCallArgs(List<ParamDef> params) {
-    final parts = <String>[];
-    for (final p in params) {
-      if (p.type == 'LynRequest') {
-        parts.add('req');
-      } else if (p.type == 'UploadedFile' || p.type == 'UploadedFile?') {
-        parts.add('req.file(${LynJson.quote(p.name)})');
-      } else {
-        final lookup =
-            'req.routeParams[${LynJson.quote(p.name)}] ?? req.query[${LynJson.quote(p.name)}] ?? (req.isJson ? req.jsonMap()[${LynJson.quote(p.name)}] : req.formFields[${LynJson.quote(p.name)}])';
-        parts.add('$lookup ?? ${p.defaultExpr ?? (p.type == 'String' ? "''" : '0')}');
-      }
-    }
-    return parts.join(', ');
-  }
+  /// The arguments of an endpoint's call, out of `a`, what [EndpointArgs.bind] made of the request.
+  String _emitEndpointCallArgs(List<ParamDef> params) => params.map((p) {
+        final key = LynJson.dartQuote(p.name);
+        final value = p.type == 'LynRequest'
+            ? 'req'
+            : p.defaultExpr == null
+                ? 'a[$key]'
+                : 'a.containsKey($key) ? a[$key] : ${p.defaultExpr}';
+        return p.isNamed ? '${p.name}: $value' : value;
+      }).join(', ');
+
+  static String _paramsCode(Iterable<ParamDef> params) => 'const [${params.map((p) =>
+      'ParamDef(type: ${LynJson.dartQuote(p.type)}, name: ${LynJson.dartQuote(p.name)}, defaultExpr: ${p.defaultExpr == null ? 'null' : LynJson.dartQuote(p.defaultExpr!)}, isNamed: ${p.isNamed}, isOptionalPositional: ${p.isOptionalPositional}, isRequired: ${p.isRequired})').join(', ')}]';
 
   String _emitAdminAnn(AdminAnn a) =>
       'AdminAnn(group: ${LynJson.quote(a.group)}, label: ${LynJson.quote(a.label)}, view: ${LynJson.quote(a.view)}, description: ${LynJson.quote(a.description)}, ability: ${LynJson.quote(a.ability)}, order: ${a.order}, confirm: ${a.confirm}, submitLabel: ${LynJson.quote(a.submitLabel)})';

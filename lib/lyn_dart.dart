@@ -20,6 +20,7 @@ export 'src/compiler/jsx_ast.dart';
 export 'src/compiler/jsx_parser.dart';
 
 // Server Runtime
+export 'src/runtime/argument_types.dart';
 export 'src/runtime/browser_runtime.dart';
 export 'src/runtime/component_context.dart';
 export 'src/runtime/html.dart';

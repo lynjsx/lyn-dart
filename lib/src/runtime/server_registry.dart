@@ -14,6 +14,7 @@ import '../http/middleware.dart';
 import '../http/request.dart';
 import '../http/response.dart';
 import '../service/mesh.dart';
+import 'argument_types.dart';
 
 typedef RpcHandler = FutureOr<dynamic> Function(List<dynamic> args, Map<String, dynamic> namedArgs, LynRequest request);
 typedef RpcGlobalGuard = bool Function(String fnName, LynRequest request);
@@ -187,8 +188,8 @@ class ServerRegistry {
     Map<String, dynamic> body;
     try {
       body = effectiveReq.jsonMap(maxDepth: LynRequest.maxJsonDepth);
-    } catch (e) {
-      return LynResponse.json({'ok': false, 'error': 'Invalid JSON payload: $e'}, status: 400);
+    } on FormatException catch (e) {
+      return LynResponse.json({'ok': false, 'error': 'Invalid JSON payload: ${e.message}'}, status: 400);
     }
 
     // Batched call `{batch: [...]}`
@@ -412,7 +413,7 @@ class ServerRegistry {
       for (var i = 0; i < posDefs.length; i++) {
         final p = posDefs[i];
         if (i < rawArgs.length) {
-          posOut.add(_coerceType(p.name, p.type, rawArgs[i]));
+          posOut.add(ArgumentTypes.convert(p.name, p.type, rawArgs[i]));
         } else if (!p.isOptionalPositional && p.defaultExpr == null) {
           throw RpcError('Missing required argument "${p.name}"', 400);
         }
@@ -430,14 +431,14 @@ class ServerRegistry {
       }
       for (final p in posDefs) {
         if (rawArgs.containsKey(p.name)) {
-          posOut.add(_coerceType(p.name, p.type, rawArgs[p.name]));
+          posOut.add(ArgumentTypes.convert(p.name, p.type, rawArgs[p.name]));
         } else if (!p.isOptionalPositional && p.defaultExpr == null) {
           throw RpcError('Missing required argument "${p.name}"', 400);
         }
       }
       for (final p in namedDefs.values) {
         if (rawArgs.containsKey(p.name)) {
-          namedOut[p.name] = _coerceType(p.name, p.type, rawArgs[p.name]);
+          namedOut[p.name] = ArgumentTypes.convert(p.name, p.type, rawArgs[p.name]);
         } else if (p.isRequired) {
           throw RpcError('Missing required named argument "${p.name}"', 400);
         }
@@ -446,57 +447,6 @@ class ServerRegistry {
     }
 
     throw const RpcError('RPC args must be a JSON array or object', 400);
-  }
-
-  static dynamic _coerceType(String name, String rawType, dynamic value) {
-    final t = rawType.trim();
-    final nullable = t.endsWith('?') || t == 'dynamic' || t == 'Object?';
-    if (value == null) {
-      if (nullable) return null;
-      throw RpcError('Argument "$name" cannot be null (expected $t)', 400);
-    }
-    final base = t.endsWith('?') ? t.substring(0, t.length - 1) : t;
-    switch (base) {
-      case 'int':
-        if (value is int) return value;
-        if (value is String && RegExp(r'^-?\d+$').hasMatch(value.trim())) {
-          return int.parse(value.trim());
-        }
-        throw RpcError('Argument "$name" must be int', 400);
-      case 'double':
-        if (value is num) return value.toDouble();
-        if (value is String) {
-          final d = double.tryParse(value.trim());
-          if (d != null) return d;
-        }
-        throw RpcError('Argument "$name" must be double', 400);
-      case 'num':
-        if (value is num) return value;
-        if (value is String) {
-          final n = num.tryParse(value.trim());
-          if (n != null) return n;
-        }
-        throw RpcError('Argument "$name" must be num', 400);
-      case 'bool':
-        if (value is bool) return value;
-        if (value == 'true' || value == 1) return true;
-        if (value == 'false' || value == 0) return false;
-        throw RpcError('Argument "$name" must be bool', 400);
-      case 'String':
-        if (value is String) return value;
-        if (value is num || value is bool) return value.toString();
-        throw RpcError('Argument "$name" must be String', 400);
-      case 'Dict':
-      case 'Map<String, dynamic>':
-        if (value is Map) return Map<String, dynamic>.from(value);
-        throw RpcError('Argument "$name" must be a JSON object', 400);
-      default:
-        if (base.startsWith('List')) {
-          if (value is List) return value;
-          throw RpcError('Argument "$name" must be a JSON array', 400);
-        }
-        return value;
-    }
   }
 
   static String _extractNamedArgValue(

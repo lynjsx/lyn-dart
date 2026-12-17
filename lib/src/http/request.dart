@@ -78,7 +78,16 @@ class LynRequest {
   bool get isSecure => isHttps;
   String get bodyText => utf8.decode(bodyBytes, allowMalformed: true);
   Map<String, dynamic> jsonMap({int maxDepth = maxJsonDepth}) =>
-      bodyBytes.isEmpty ? <String, dynamic>{} : LynJson.decodeObject(bodyText, maxDepth: maxDepth);
+      bodyBytes.isEmpty ? <String, dynamic>{} : _parsed(() => LynJson.decodeObject(bodyText, maxDepth: maxDepth));
+
+  static T _parsed<T>(T Function() parse) {
+    try {
+      return parse();
+    } on FormatException catch (e) {
+      throw InvalidJsonException(e);
+    }
+  }
+
   LynRequest withRouteParams(Map<String, String> params) => LynRequest(
         method: method,
         rawUri: rawUri,
@@ -257,12 +266,12 @@ class LynRequest {
 
   dynamic json({int maxDepth = 64}) {
     if (bodyBytes.isEmpty) return null;
-    return LynJson.decode(body, maxDepth: maxDepth);
+    return _parsed(() => LynJson.decode(body, maxDepth: maxDepth));
   }
 
   Map<String, dynamic> jsonObject({int maxDepth = 64}) {
     if (bodyBytes.isEmpty) return <String, dynamic>{};
-    return LynJson.decodeObject(body, maxDepth: maxDepth);
+    return _parsed(() => LynJson.decodeObject(body, maxDepth: maxDepth));
   }
 
   Map<String, String> get formFields {

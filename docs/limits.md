@@ -50,8 +50,6 @@ Sessions are one process's: [Sessions](auth-and-middleware.md#sessions).
 | Rate limit counters in memory | 10,000 |
 | Requests in the profiler | 200 |
 
-- Parameters of endpoints aren't converted: `int` from a URL is a 500 (**bug**). Named parameters don't compile:
-  [Endpoints](endpoints.md#parameters).
 - A path or query value that isn't a number becomes 0 in a page: [Parameters](pages.md#parameters).
 - Exceptions aren't logged: add a [middleware](auth-and-middleware.md#middleware).
 - No HTTP compression, no range requests for static files, no HTTP/2. A web server in front can add compression and HTTP/2.

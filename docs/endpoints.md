@@ -24,8 +24,8 @@ calling a [server function](components.md#server-functions) from a handler is si
 final _items = <int, String>{1: 'Green tea', 2: 'Mug'};
 
 @Route('/api/items/{id}', methods: ['GET'])
-Dict showItem(String id) {
-  final name = _items[int.tryParse(id) ?? 0];
+Dict showItem(int id) {
+  final name = _items[id];
   if (name == null) throw RpcError('No such item', 404);
   return {'id': id, 'name': name};
 }
@@ -41,7 +41,7 @@ LynResponse createItem(LynRequest req) {
 
 ```bash
 curl http://127.0.0.1:8080/api/items/1
-# {"id":"1","name":"Green tea"}
+# {"id":1,"name":"Green tea"}
 curl http://127.0.0.1:8080/api/items/9
 # {"ok":false,"error":"No such item"}
 curl -X POST -H 'Content-Type: application/json' -d '{"name":"Teapot"}' http://127.0.0.1:8080/api/items
@@ -60,16 +60,31 @@ A parameter is filled by name from, in this order: the path, the query string, a
 | --- | --- |
 | `LynRequest req` | The request |
 | `UploadedFile? file` | The uploaded file of the form field `file` |
-| `String q` | The value, or `''` when it is missing |
-| `[String sort = 'name']` | The value, or the default |
+| `int id`, `double price`, `bool open`, `String q` | The value in that type |
+| `List<int> ids`, `List<String> tag` | All values of a repeated key (`?tag=a&tag=b`), or a JSON list |
+| `Dict filter` | A JSON object |
 
-**Use `String` for values from the path, the query or a form.** They arrive as text and aren't converted, so `int id` with
-`/api/items/5` is a 500 (`type 'String' is not a subtype of type 'int'`). From a JSON body, a value keeps its JSON type, and one of
-another type than the parameter is a 500 too. For anything but plain text, take the request and validate it, as `createItem` does.
-A missing parameter is no error either: check for `''`.
+```dart
+// ui/api/search.lynd
+@Route('/api/search/{shop}')
+Dict search(int shop, {String q = '', int page = 1, List<String> tag = const []}) =>
+    {'shop': shop, 'q': q, 'page': page, 'tag': tag};
+```
 
-Named parameters (`{String q = ''}`) don't work in endpoints: the app doesn't start, with
-`Error: Too many positional arguments: 0 allowed, but 1 found.`
+```bash
+curl 'http://127.0.0.1:8080/api/search/3?q=tea&page=2&tag=green&tag=cold'
+# {"shop":3,"q":"tea","page":2,"tag":["green","cold"]}
+curl 'http://127.0.0.1:8080/api/search/3?page=two'
+# {"ok":false,"error":"Argument \"page\" must be int"}      (400)
+```
+
+| Case | Result |
+| --- | --- |
+| The value is missing, or `?page=` for a number | The default; `null` for a type with `?`; otherwise 400 `Missing parameter "shop"` |
+| The value doesn't fit | 400 |
+| A part of the path doesn't fit, such as `/api/search/abc` | 404 |
+
+Positional and named parameters work alike.
 
 ## The request
 
@@ -86,21 +101,8 @@ Named parameters (`{String q = ''}`) don't work in endpoints: the app doesn't st
 | `req.body`, `req.bodyBytes` | The body as text or bytes |
 | `req.clientIp` | The client's address ([behind a proxy](security.md#behind-a-proxy)) |
 
-A body that isn't valid JSON throws a `FormatException` from `req.jsonMap()`, which is a 500. To answer 400, catch it:
-
-```dart
-// ui/api/hook.lynd
-@Route('/api/hook', methods: ['POST'])
-Dict hook(LynRequest req) {
-  final Dict event;
-  try {
-    event = req.jsonMap();
-  } on FormatException {
-    throw RpcError('Invalid JSON', 400);
-  }
-  return {'received': event['type']};
-}
-```
+A body that isn't valid JSON is answered with 400 `{"ok":false,"error":"Invalid JSON: Unexpected character"}`. To answer it yourself, catch the
+`FormatException` that `req.jsonMap()` throws.
 
 ## The response
 

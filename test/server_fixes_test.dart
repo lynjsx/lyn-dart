@@ -389,6 +389,54 @@ void registerServerFixesTests() {
     });
   });
 
+  group('Endpoints', () {
+    test('parameters get their types from the path, the query, JSON and forms; what does not fit is refused', () async {
+      await _withApp({
+        'ui/api/a.lynd': """
+@Route('/items/{id}') Dict item(int id, {int page = 1, String tab = 'a', bool? open}) => {'id': id + 1, 'page': page, 'tab': tab, 'open': open};
+@Route('/tags') Dict tags(List<int> id, [List<String> tag = const ['none']]) => {'id': id, 'tag': tag};
+@Route('/price', methods: ['POST']) Dict price(double price, String title, {Dict extra = const {}}) => {'price': price, 'title': title, 'extra': extra};
+@Route('/raw', methods: ['POST']) Dict raw(LynRequest req) { try { return req.jsonMap(); } on FormatException { throw RpcError('mine', 422); } }
+""",
+      }, (app) async {
+        Future<void> check(Future<LynResponse> res, int status, String body) async {
+          expect((await res).body, body);
+          expect((await res).status, status);
+        }
+
+        Future<LynResponse> post(String url, String body, [Map<String, String> headers = _json]) => app.send('POST', url, headers: headers, body: body);
+        const form = {'content-type': 'application/x-www-form-urlencoded'};
+        await check(app.get('/items/5'), 200, '{"id":6,"page":1,"tab":"a","open":null}');
+        await check(app.get('/items/5?page=2&tab=b&open=true'), 200, '{"id":6,"page":2,"tab":"b","open":true}');
+        await check(app.get('/items/5?page='), 200, '{"id":6,"page":1,"tab":"a","open":null}');
+        await check(app.get('/items/5?page=x'), 400, '{"ok":false,"error":"Argument \\"page\\" must be int"}');
+        await check(app.get('/items/abc'), 404, '{"ok":false,"error":"Not Found"}');
+        await check(app.get('/tags?id=3&id=1&tag=x'), 200, '{"id":[3,1],"tag":["x"]}');
+        await check(app.get('/tags'), 400, '{"ok":false,"error":"Missing parameter \\"id\\""}');
+        await check(post('/price', '{"price":2,"title":5,"extra":{"a":1}}'), 200, '{"price":2.0,"title":"5","extra":{"a":1}}');
+        await check(post('/price', 'price=1.5&title=Tea', form), 200, '{"price":1.5,"title":"Tea","extra":{}}');
+        await check(post('/price', '{"price":"NaN","title":"x"}'), 400, '{"ok":false,"error":"Argument \\"price\\" must be double"}');
+        await check(post('/price', '{bad'), 400, '{"ok":false,"error":"Invalid JSON: Unexpected character"}');
+        await check(post('/raw', '{bad'), 422, '{"ok":false,"error":"mine"}');
+      });
+    });
+
+    test('a server function gets typed lists, and a page that follows live() hears of events after a restart', () {
+      final (args, _) = ServerRegistry.bindAndCoerceArgs(const [ParamDef(type: 'List<int>', name: 'ids')], [[1, '2', 3.0]]);
+      expectTrue(args.single is List<int>);
+      expect(args.single, [1, 2, 3]);
+      expectThrows<RpcError>(() => ServerRegistry.bindAndCoerceArgs(const [ParamDef(type: 'List<int>', name: 'ids')], [['x']]));
+
+      Live.reset();
+      final seen = Live.publish('news').id;
+      sleep(const Duration(milliseconds: 5));
+      Live.reset(); // as a new process
+      Live.publish('news');
+      expect(Live.since(['news'], seen).length, 1);
+      Live.reset();
+    });
+  });
+
   group('lynd serve', () {
     test('an error in Dart code, or in the bootstrap file, ends the command with the line of the source', () async {
       for (final (files, line) in [

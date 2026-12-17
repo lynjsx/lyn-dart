@@ -83,6 +83,17 @@ class HttpException implements Exception {
   String toString() => 'HttpException($status): $message';
 }
 
+/// A request body that isn't valid JSON, or is nested too deeply.
+class InvalidJsonException extends HttpException implements FormatException {
+  final FormatException _cause;
+  InvalidJsonException(this._cause) : super(400, 'Invalid JSON: ${_cause.message}');
+
+  @override
+  int? get offset => _cause.offset;
+  @override
+  dynamic get source => _cause.source;
+}
+
 class NotFoundException extends HttpException {
   const NotFoundException([String message = 'Not Found'])
       : super(404, message);

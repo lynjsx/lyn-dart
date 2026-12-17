@@ -119,7 +119,8 @@ class Live {
   static final List<_ChannelRule> _rules = [];
   static final Set<String> _watchedTables = {};
   static final List<LiveEvent> _events = [];
-  static int _cursor = 0;
+  /// Starts at the time, so it goes on rising over restarts: pages that are open ask for what came after the one they know.
+  static int _cursor = DateTime.now().millisecondsSinceEpoch;
   static LiveTransport? _transport;
   static final StreamController<LiveEvent> _streamController =
       StreamController<LiveEvent>.broadcast();
@@ -332,7 +333,7 @@ class Live {
     _rules.clear();
     _watchedTables.clear();
     _events.clear();
-    _cursor = 0;
+    _cursor = DateTime.now().millisecondsSinceEpoch;
     _transport = null;
   }
 }
