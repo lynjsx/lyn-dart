@@ -96,6 +96,15 @@ class Env {
     caseSensitive: false,
   );
 
+  /// Whether a value by this name is one to keep out of sight.
+  static bool isSecretName(String name) => _secretKeyRe.hasMatch(name);
+
+  /// The values of variables with such names, for keeping them out of logs.
+  static Iterable<String> secretValues() => {...Platform.environment, ..._values}
+      .entries
+      .where((e) => e.value.length >= 8 && isSecretName(e.key))
+      .map((e) => e.value);
+
   /// Redacted environment view for Lyn Studio Overview.
   static Map<String, String> maskedMap() {
     final out = <String, String>{};

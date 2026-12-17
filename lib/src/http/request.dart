@@ -64,7 +64,7 @@ class LynRequest {
         routeParams = routeParams ?? <String, String>{},
         attributes = <String, dynamic>{
           ...?attributes,
-          if (verifiedMeshClientIp != null) 'mesh_client_ip': verifiedMeshClientIp,
+          if (verifiedMeshClientIp != null) '_lyn_mesh_client_ip': verifiedMeshClientIp,
         } {
     if (formFields != null || files != null) {
       _formFields = Map<String, String>.from(formFields ?? const {});
@@ -78,7 +78,16 @@ class LynRequest {
   bool get isSecure => isHttps;
   String get bodyText => utf8.decode(bodyBytes, allowMalformed: true);
   Map<String, dynamic> jsonMap({int maxDepth = maxJsonDepth}) =>
-      bodyBytes.isEmpty ? <String, dynamic>{} : LynJson.decodeObject(bodyText, maxDepth: maxDepth);
+      bodyBytes.isEmpty ? <String, dynamic>{} : _parsed(() => LynJson.decodeObject(bodyText, maxDepth: maxDepth));
+
+  static T _parsed<T>(T Function() parse) {
+    try {
+      return parse();
+    } on FormatException catch (e) {
+      throw InvalidJsonException(e);
+    }
+  }
+
   LynRequest withRouteParams(Map<String, String> params) => LynRequest(
         method: method,
         rawUri: rawUri,
@@ -182,6 +191,15 @@ class LynRequest {
   }
 
   /// Resolves real client IP reading X-Forwarded-For right-to-left ONLY from trusted proxies (H-12).
+  /// The address that limits count by: of IPv6 only the network, as a visitor has all addresses of one.
+  String get clientNetwork {
+    final ip = InternetAddress.tryParse(clientIp);
+    if (ip == null || ip.type != InternetAddressType.IPv6) return clientIp;
+    final bytes = ip.rawAddress;
+    final v4 = bytes.take(10).every((b) => b == 0) && bytes[10] == 255 && bytes[11] == 255;
+    return v4 ? bytes.skip(12).join('.') : '${[for (var i = 0; i < 8; i += 2) (bytes[i] << 8 | bytes[i + 1]).toRadixString(16)].join(':')}::/64';
+  }
+
   String get clientIp {
     // Allow isolated service mesh node to inject verified visitor IP (finding #7)
     final meshIp = attributes['_lyn_mesh_client_ip'] as String?;
@@ -203,6 +221,47 @@ class LynRequest {
 
   String? header(String name) => headers[name.toLowerCase()];
 
+  /// Headers that say the request came through a proxy, so the socket's address isn't the visitor's.
+  static const Set<String> _proxyHeaders = {
+    'forwarded', 'via', 'x-forwarded-for', 'x-forwarded-host', 'x-forwarded-proto', 'x-forwarded-port',
+    'x-forwarded-server', 'x-real-ip', 'x-client-ip', 'true-client-ip', 'cf-connecting-ip',
+  };
+
+  /// Whether the request was made on this machine, straight to the app: a loopback peer, no proxy in between, and a local
+  /// `Host` (or one of [hosts]). A reverse proxy on the same machine is a loopback peer too, for visitors from anywhere.
+  bool isLocal({Iterable<String> hosts = const []}) {
+    if (!isLoopbackAddress(remoteAddress)) return false;
+    if (_proxyHeaders.any(headers.containsKey)) return false;
+    final host = hostName;
+    return host == null || isLocalHostName(host) || hosts.contains(host);
+  }
+
+  /// The name in the `Host` header, without port and brackets, in small letters. Null when there is none.
+  String? get hostName {
+    final raw = (header('host') ?? '').trim().toLowerCase();
+    if (raw.isEmpty) return null;
+    if (raw.startsWith('[')) {
+      final close = raw.indexOf(']');
+      return close > 1 ? raw.substring(1, close) : raw;
+    }
+    return ':'.allMatches(raw).length == 1 ? raw.substring(0, raw.indexOf(':')) : raw;
+  }
+
+  static bool isLocalHostName(String name) =>
+      name == 'localhost' || name.endsWith('.localhost') || isLoopbackAddress(name);
+
+  static bool isLoopbackAddress(String address) {
+    final ip = InternetAddress.tryParse(address.trim());
+    if (ip == null) return false;
+    if (ip.isLoopback) return true;
+    final raw = ip.rawAddress; // ::ffff:127.0.0.1
+    return raw.length == 16 &&
+        raw.take(10).every((b) => b == 0) &&
+        raw[10] == 0xff &&
+        raw[11] == 0xff &&
+        raw[12] == 127;
+  }
+
   String? cookie(String name) => cookies[name];
 
   String get body => utf8.decode(bodyBytes, allowMalformed: true);
@@ -216,12 +275,12 @@ class LynRequest {
 
   dynamic json({int maxDepth = 64}) {
     if (bodyBytes.isEmpty) return null;
-    return LynJson.decode(body, maxDepth: maxDepth);
+    return _parsed(() => LynJson.decode(body, maxDepth: maxDepth));
   }
 
   Map<String, dynamic> jsonObject({int maxDepth = 64}) {
     if (bodyBytes.isEmpty) return <String, dynamic>{};
-    return LynJson.decodeObject(body, maxDepth: maxDepth);
+    return _parsed(() => LynJson.decodeObject(body, maxDepth: maxDepth));
   }
 
   Map<String, String> get formFields {

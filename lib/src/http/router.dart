@@ -3,6 +3,7 @@
 library;
 
 import 'dart:async';
+import '../admin/admin_access.dart';
 import '../auth/auth.dart';
 import '../auth/permissions.dart';
 import '../auth/rate_limiter.dart';
@@ -22,6 +23,7 @@ class PageRoute {
   final List<String> paramNames;
   final String componentName;
   final PageHandler handler;
+  final List<ParamDef> params;
   final List<String> layouts;
   final String file;
   final bool explicit;
@@ -30,12 +32,16 @@ class PageRoute {
   final List<PermissionAnn> permissions;
   final List<LynMiddleware> middlewares;
 
+  /// The @Auth of the layouts around the page.
+  final List<AuthAnn> layoutAuth;
+
   const PageRoute({
     required this.pattern,
     required this.regex,
     required this.paramNames,
     required this.componentName,
     required this.handler,
+    this.params = const [],
     this.layouts = const [],
     this.file = '<dart>',
     this.explicit = false,
@@ -43,6 +49,7 @@ class PageRoute {
     this.rateLimits = const [],
     this.permissions = const [],
     this.middlewares = const [],
+    this.layoutAuth = const [],
   });
 }
 
@@ -92,6 +99,9 @@ class LynRouter {
   final List<PageRoute> pages = [];
   final List<EndpointRoute> endpoints = [];
   PageRoute? notFoundPage;
+
+  /// Who may call an `@Admin` endpoint: see [AdminAccess].
+  AdminAccess? adminAccess;
 
   static (RegExp, List<String>) compilePattern(String pattern) {
     final norm = normalizePattern(pattern);
@@ -148,6 +158,7 @@ class LynRouter {
     String pattern,
     String componentName,
     PageHandler handler, {
+    List<ParamDef> params = const [],
     List<String> layouts = const [],
     String file = '<dart>',
     bool explicit = false,
@@ -155,6 +166,7 @@ class LynRouter {
     List<RateLimitAnn> rateLimits = const [],
     List<PermissionAnn> permissions = const [],
     List<LynMiddleware> middlewares = const [],
+    List<AuthAnn> layoutAuth = const [],
   }) {
     final (re, names) = compilePattern(pattern);
     pages.add(PageRoute(
@@ -163,6 +175,7 @@ class LynRouter {
       paramNames: names,
       componentName: componentName,
       handler: handler,
+      params: params,
       layouts: layouts,
       file: file,
       explicit: explicit,
@@ -170,6 +183,7 @@ class LynRouter {
       rateLimits: rateLimits,
       permissions: permissions,
       middlewares: middlewares,
+      layoutAuth: layoutAuth,
     ));
   }
 
@@ -240,10 +254,12 @@ class LynRouter {
   }
 
   /// Dispatches a matched endpoint enforcing CSRF (finding #12), Auth, Permissions, RateLimit, Middleware.
+  /// With [console], the admin console runs it, and the guards ask for the console's user.
   Future<LynResponse> dispatchEndpoint(
     RouteMatch<EndpointRoute> match,
-    LynRequest request,
-  ) async {
+    LynRequest request, {
+    ConsoleUser? console,
+  }) async {
     final ep = match.route;
     final req = request.withRouteParams(match.params);
 
@@ -258,23 +274,26 @@ class LynRouter {
 
     try {
       return await MiddlewarePipeline(ep.middlewares).run(req, (r) async {
+        if (ep.admin != null && console == null) {
+          AdminAccess.check(adminAccess, r, ep.admin!, auth: ep.auth, permissions: ep.permissions);
+        }
         if (ep.auth != null) {
-          if (!Auth.check()) throw const RpcError('Unauthenticated', 401);
+          if (!(console?.call(null) ?? Auth.check())) throw const RpcError('Unauthenticated', 401);
           if (ep.auth!.ability != null &&
               ep.auth!.ability!.isNotEmpty &&
-              !Auth.can(ep.auth!.ability!)) {
+              !(console ?? Auth.can)(ep.auth!.ability!)) {
             throw const RpcError('Forbidden', 403);
           }
         }
         for (final perm in ep.permissions) {
-          if (perm.enforce && !Permissions.allowed(perm.key)) {
+          if (perm.enforce && !(console ?? Permissions.allowed)(perm.key)) {
             throw RpcError('Missing permission "${perm.key}"', 403);
           }
         }
         for (var i = 0; i < ep.rateLimits.length; i++) {
           final rl = ep.rateLimits[i];
           RateLimiter.enforce(
-            'ep:${ep.name}:$i:${r.clientIp}',
+            'ep:${ep.name}:$i:${r.clientNetwork}',
             max: rl.max,
             perSeconds: rl.perSeconds,
           );
@@ -290,6 +309,7 @@ class LynRouter {
       return LynResponse.json(
         {'ok': false, 'error': e.message, if (e.data != null) 'data': e.data},
         status: e.status,
+        headers: e.responseHeaders,
       );
     } on HttpException catch (e) {
       return LynResponse.json({'ok': false, 'error': e.message}, status: e.status);

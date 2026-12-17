@@ -219,15 +219,44 @@ class LynResponse {
       out.headers.add(HttpHeaders.setCookieHeader, c.toHeaderValue());
     }
     if (stream != null) {
-      await for (final chunk in stream!) {
-        out.add(chunk);
-        await out.flush();
+      out.bufferOutput = false; // (a buffer would hold events back until 8 KB have gathered)
+      final events = header('content-type')?.startsWith('text/event-stream') == true;
+      try {
+        await out.addStream(events ? _keptAlive(stream!) : stream!); // ends, and cancels the stream, when the client is gone
+        await out.close();
+      } catch (_) {
+        // the client closed the connection
       }
-      await out.close();
     } else {
       out.add(bodyBytes);
       await out.close();
     }
+  }
+
+  /// Server-sent events with a comment at the start, which sends the headers, and every 15 seconds: without one, a connection
+  /// that the other side closed stays open here until the next event.
+  static Stream<List<int>> _keptAlive(Stream<List<int>> events) {
+    const comment = [58, 10, 10]; // ":\n\n"
+    late final StreamController<List<int>> out;
+    StreamSubscription<List<int>>? source;
+    Timer? timer;
+    out = StreamController<List<int>>(
+      onListen: () {
+        out.add(comment);
+        timer = Timer.periodic(const Duration(seconds: 15), (_) => out.add(comment));
+        source = events.listen(out.add, onError: out.addError, onDone: () {
+          timer?.cancel();
+          out.close();
+        });
+      },
+      onPause: () => source?.pause(),
+      onResume: () => source?.resume(),
+      onCancel: () {
+        timer?.cancel();
+        return source?.cancel();
+      },
+    );
+    return out.stream;
   }
 
   static void assertCleanHeader(String name, String value) {

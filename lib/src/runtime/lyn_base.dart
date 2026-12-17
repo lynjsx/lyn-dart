@@ -50,6 +50,9 @@ abstract class LynBase {
     return LynNode.empty;
   }
 
+  /// Whether the visitor passes the @Auth and @Permission of the component [name]. (Generated code asks this first.)
+  bool mayRender(String name) => ComponentContext.current?.mayRender?.call(name) ?? true;
+
   void navigate(String url, {bool shallow = false, bool replace = false, bool reload = false, String? title}) {
     // Browser-side navigation; no-op on SSR
   }

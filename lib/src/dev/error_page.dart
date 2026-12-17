@@ -25,7 +25,13 @@ class DevErrorPage {
     String title = error.runtimeType.toString();
     String msg = error.toString();
 
-    if (error is CompileError) {
+    if (error is DartErrors && error.errors.isNotEmpty) {
+      final first = error.errors.first;
+      file = first.file;
+      line = first.line;
+      title = 'CompileError';
+      msg = first.message;
+    } else if (error is CompileError) {
       file = error.file;
       line = error.line;
       col = error.column;
@@ -61,9 +67,9 @@ class DevErrorPage {
     ${file.isNotEmpty ? '<div class="loc">${Html.escape(file)}${line > 0 ? ':$line${col > 0 ? ':$col' : ''}' : ''}</div>' : ''}
   </header>
   <main>
+    <pre>${Html.escape(error is CompileError || error is DartErrors ? error.toString() : '$title: $msg')}</pre>
     ${excerpt.isNotEmpty ? '<h3>Source (.lynd)</h3><pre>$excerpt</pre>' : ''}
-    <h3>Stack Trace</h3>
-    <pre>${Html.escape(stack.toString())}</pre>
+    ${'$stack'.isEmpty ? '' : '<h3>Stack Trace</h3><pre>${Html.escape(stack.toString())}</pre>'}
   </main>
 </body>
 </html>''';

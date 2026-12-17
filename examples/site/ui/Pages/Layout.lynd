@@ -14,7 +14,7 @@ LynNode Layout(LynNode children) {
         <a href="/products">Products</a>
         <a href="/about">About</a>
         <span class="spacer"></span>
-        <span class="cart">Cart: {sum(values(cart))}</span>
+        <span class="cart">Cart: {toInt(sum(values(cart)))}</span>
         <button onClick={() { dark = !dark; }}>{dark ? 'Light' : 'Dark'}</button>
       </nav>
       <main>{children}</main>

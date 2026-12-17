@@ -1,6 +1,5 @@
 /// Analyzes parsed .lynd files into components, server functions, endpoints, admin handlers,
-/// reactive state, context, live(), call(), derived locals, Page bindings, RBAC permissions,
-/// and minimal state projection maps (sendOnly — finding #14).
+/// reactive state, context, live(), call() and RBAC permissions. What depends on state is found out by Flow.
 library;
 
 import '../core/errors.dart';
@@ -172,14 +171,6 @@ class CallSpec {
   });
 }
 
-class DerivedVar {
-  final String name;
-  final String type;
-  final String exprCode;
-  final int line;
-  const DerivedVar(this.name, this.type, this.exprCode, this.line);
-}
-
 class LocalHelperFn {
   final String name;
   final List<ParamDef> params;
@@ -188,17 +179,11 @@ class LocalHelperFn {
   const LocalHelperFn(this.name, this.params, this.body, this.line);
 }
 
-class PageBinding {
-  final String kind; // 'title' | 'head' | 'redirect'
-  final String exprCode;
-  final String? externalCode;
-  const PageBinding(this.kind, this.exprCode, [this.externalCode]);
-}
-
 class CompDef {
   final String name;
   final List<ParamDef> params;
   final String body;
+  final int bodyLine;
   final List<String> stmts;
   final List<int> stmtLines;
   final int line;
@@ -213,22 +198,21 @@ class CompDef {
   final List<ContextVar> contextVars = [];
   final List<LiveVar> liveVars = [];
   final List<CallSpec> callSpecs = [];
-  final List<DerivedVar> derivedVars = [];
   final List<LocalHelperFn> localFns = [];
-  final List<String> serverLocals = [];
-  final List<PageBinding> pageBindings = [];
   final Set<String> discoveredPermissions = {};
-  final Map<String, Set<String>> minimalReads = {}; // serverLocal -> keys read by browser
-  final Set<String> wholeReads = {}; // serverLocals read whole (cannot project)
-  bool usesPagePath = false;
-  bool usesNav = false;
+
+  /// Whether it has state or handlers, so JavaScript (ComponentCompiler says so in the end).
   bool isInteractive = false;
   bool usesServer = false;
+
+  /// Whether some visitors don't get to see it.
+  bool get isGuarded => auth != null || permissions.any((p) => p.enforce);
 
   CompDef({
     required this.name,
     required this.params,
     required this.body,
+    this.bodyLine = 1,
     required this.stmts,
     required this.stmtLines,
     required this.line,
@@ -480,6 +464,7 @@ class Analyzer {
             name: name,
             params: params,
             body: body,
+            bodyLine: bodyLine,
             stmts: stmtsWithLines.map((e) => e.$1).toList(),
             stmtLines: stmtsWithLines.map((e) => e.$2).toList(),
             line: line,
@@ -553,7 +538,6 @@ class Analyzer {
     List<JsxNode> jsx,
     Set<String> globalPerms,
   ) {
-    final reactive = <String>{};
     for (final pa in comp.permissions) {
       comp.discoveredPermissions.add(pa.key);
       globalPerms.add(pa.key);
@@ -583,7 +567,6 @@ class Analyzer {
         for (var j = 0; j < names.length && j < slots.length; j++) {
           if (names[j].isNotEmpty && names[j] != '_') {
             dvars[slots[j]] = names[j];
-            reactive.add(names[j]);
           }
         }
         final baseVar = dvars['data'] ?? '__call_${comp.callSpecs.length}';
@@ -602,7 +585,6 @@ class Analyzer {
         final stCall = _matchSimpleCall(rhs, 'state');
         if (stCall != null) {
           comp.stateVars.add(StateVar(vName, vType, stCall.trim(), sLine));
-          reactive.add(vName);
           comp.isInteractive = true;
           continue;
         }
@@ -614,7 +596,6 @@ class Analyzer {
           final keyCode = args.isNotEmpty ? args[0].trim() : "''";
           final defCode = args.length > 1 ? args[1].trim() : 'null';
           comp.contextVars.add(ContextVar(vName, vType, keyCode, defCode, sLine));
-          reactive.add(vName);
           comp.isInteractive = true;
           continue;
         }
@@ -628,7 +609,6 @@ class Analyzer {
           } else if (args.length == 1) {
             comp.liveVars.add(LiveVar(vName, vType, null, args[0].trim(), sLine));
           }
-          reactive.add(vName);
           comp.isInteractive = true;
           comp.usesServer = true;
           continue;
@@ -640,162 +620,44 @@ class Analyzer {
           final args = splitArgs(callArgs);
           final spec = _buildCallSpec(vName, args, sLine);
           comp.callSpecs.add(spec);
-          reactive.add(vName);
           comp.isInteractive = true;
           continue;
         }
 
-        // Derived variable (depends on any reactive var or Page.path)
-        if (_referencesAny(rhs, reactive) || rhs.contains('Page.path')) {
-          comp.derivedVars.add(DerivedVar(vName, vType, rhs, sLine));
-          reactive.add(vName);
-          if (rhs.contains('Page.path')) comp.usesPagePath = true;
-          continue;
-        }
-
-        // Plain server local
-        comp.serverLocals.add(vName);
-        continue;
-      }
-
-      // Page.title(...) / Page.head(...) / Page.redirect(...)
-      final pageMatch = RegExp(
-        r'^Page\.(title|head|redirect|redirectLocal)\s*\(([\s\S]*)\)\s*;?$',
-      ).firstMatch(st);
-      if (pageMatch != null) {
-        final rawKind = pageMatch.group(1)!;
-        final kind = rawKind == 'redirectLocal' ? 'redirect' : rawKind;
-        final args = splitArgs(pageMatch.group(2)!);
-        if (args.isNotEmpty) {
-          final expr = args[0].trim();
-          String? extCode;
-          for (var j = 1; j < args.length; j++) {
-            final a = args[j].trim();
-            if (a.startsWith('external:')) {
-              extCode = a.substring('external:'.length).trim();
-            }
-          }
-          if (_referencesAny(expr, reactive) || expr.contains('Page.path')) {
-            comp.pageBindings.add(PageBinding(kind, expr, extCode));
-            comp.isInteractive = true;
-          }
-        }
-        continue;
+        // (what depends on state after this, and how, is for Flow to find out)
       }
     }
 
-    // Scan component body + JSX tree for events, navigate(), Page.path, permissions, and minimal reads
     _collectIsAllowedCalls(comp.body, comp.discoveredPermissions);
-    if (comp.body.contains('Page.path')) comp.usesPagePath = true;
-    if (RegExp(r'\bnavigate\s*\(').hasMatch(comp.body)) comp.usesNav = true;
-
     for (final m in RegExp(r'__lyn_jsx__\((\d+)\)').allMatches(comp.body)) {
-      final id = int.parse(m.group(1)!);
-      if (id >= 0 && id < jsx.length) {
-        _scanJsxNode(comp, jsx[id], jsx, reactive);
-      }
+      _scanJsxNode(comp, jsx[int.parse(m.group(1)!)], jsx);
     }
 
     globalPerms.addAll(comp.discoveredPermissions);
   }
 
-  void _scanJsxNode(
-    CompDef comp,
-    JsxNode node,
-    List<JsxNode> allJsx,
-    Set<String> reactive, {
-    bool inReactive = false,
-  }) {
-    if (node is JsxElement) {
-      for (final attr in node.attrs) {
-        if (attr.name == 'permission' && !attr.isExpr && attr.value != null) {
-          for (final k in attr.value!.split(RegExp(r'[|,]+'))) {
-            final clean = k.trim();
-            if (clean.isNotEmpty) comp.discoveredPermissions.add(clean);
-          }
-        }
-        if (attr.isEvent && attr.isExpr) {
-          comp.isInteractive = true;
-          final code = attr.value ?? '';
-          if (RegExp(r'\bnavigate\s*\(').hasMatch(code)) comp.usesNav = true;
-          if (code.contains('Page.path')) comp.usesPagePath = true;
-          _collectIsAllowedCalls(code, comp.discoveredPermissions);
-          _recordMinimalReads(comp, code);
-          for (final m in RegExp(r'__lyn_jsx__\((\d+)\)').allMatches(code)) {
-            _scanJsxNode(comp, allJsx[int.parse(m.group(1)!)], allJsx, reactive, inReactive: true);
-          }
-        } else if (attr.isExpr && attr.value != null) {
-          final code = attr.value!;
-          _collectIsAllowedCalls(code, comp.discoveredPermissions);
-          final reactiveExpr = inReactive || _referencesAny(code, reactive) || code.contains('Page.path');
-          if (reactiveExpr) {
-            comp.isInteractive = true;
-            _recordMinimalReads(comp, code);
-          }
-          for (final m in RegExp(r'__lyn_jsx__\((\d+)\)').allMatches(code)) {
-            _scanJsxNode(comp, allJsx[int.parse(m.group(1)!)], allJsx, reactive, inReactive: reactiveExpr);
-          }
-        }
-      }
-      for (final ch in node.children) {
-        _scanJsxNode(comp, ch, allJsx, reactive, inReactive: inReactive);
-      }
-    } else if (node is JsxExpr) {
-      _collectIsAllowedCalls(node.code, comp.discoveredPermissions);
-      if (node.code.contains('Page.path')) {
-        comp.usesPagePath = true;
-        comp.isInteractive = true;
-      }
-      final reactiveExpr = inReactive || _referencesAny(node.code, reactive) || node.code.contains('Page.path');
-      if (reactiveExpr) {
-        comp.isInteractive = true;
-        _recordMinimalReads(comp, node.code);
-      }
-      for (final m in RegExp(r'__lyn_jsx__\((\d+)\)').allMatches(node.code)) {
-        _scanJsxNode(comp, allJsx[int.parse(m.group(1)!)], allJsx, reactive, inReactive: reactiveExpr);
+  /// The permissions markup asks for, and whether it has handlers.
+  void _scanJsxNode(CompDef comp, JsxNode node, List<JsxNode> allJsx) {
+    void code(String text) {
+      _collectIsAllowedCalls(text, comp.discoveredPermissions);
+      for (final m in RegExp(r'__lyn_jsx__\((\d+)\)').allMatches(text)) {
+        _scanJsxNode(comp, allJsx[int.parse(m.group(1)!)], allJsx);
       }
     }
-  }
 
-  /// Minimal state projection analysis (finding #14): tracks `v['k']` or `get(v, 'k')` reads
-  /// on server locals so unreferenced columns (e.g. `password_hash`) are never sent to HTML!
-  void _recordMinimalReads(CompDef comp, String code) {
-    final serverSet = comp.serverLocals.toSet();
-    if (serverSet.isEmpty) return;
-
-    for (final v in serverSet) {
-      if (!RegExp('\\b$v\\b').hasMatch(code)) continue;
-      final keys = <String>{};
-      var sawUnrecognized = false;
-
-      // Match `get(v, 'key')` or `v['key']`
-      final getRe = RegExp('\\bget\\s*\\(\\s*$v\\s*,\\s*[\'"]([^\'"]+)[\'"]');
-      final idxRe = RegExp('\\b$v\\s*\\[\\s*[\'"]([^\'"]+)[\'"]\\s*\\]');
-      final consumedSpans = <(int, int)>[];
-
-      for (final m in getRe.allMatches(code)) {
-        keys.add(m.group(1)!);
-        consumedSpans.add((m.start, m.end));
+    if (node is JsxExpr) code(node.code);
+    if (node is! JsxElement) return;
+    for (final attr in node.attrs) {
+      final value = attr.value;
+      if (attr.name == 'permission' && !attr.isExpr && value != null) {
+        comp.discoveredPermissions.addAll(value.split(RegExp(r'[|,]+')).map((k) => k.trim()).where((k) => k.isNotEmpty));
       }
-      for (final m in idxRe.allMatches(code)) {
-        keys.add(m.group(1)!);
-        consumedSpans.add((m.start, m.end));
-      }
-
-      // Check if `v` appears anywhere outside recognized key reads
-      for (final m in RegExp('\\b$v\\b').allMatches(code)) {
-        final inside = consumedSpans.any((sp) => m.start >= sp.$1 && m.end <= sp.$2);
-        if (!inside) {
-          sawUnrecognized = true;
-          break;
-        }
-      }
-
-      if (sawUnrecognized || keys.isEmpty) {
-        comp.wholeReads.add(v);
-      } else {
-        comp.minimalReads.putIfAbsent(v, () => <String>{}).addAll(keys);
-      }
+      if (!attr.isExpr || value == null) continue;
+      if (attr.isEvent) comp.isInteractive = true;
+      code(value);
+    }
+    for (final child in node.children) {
+      _scanJsxNode(comp, child, allJsx);
     }
   }
 
@@ -1245,14 +1107,6 @@ class Analyzer {
         if (clean.isNotEmpty) out.add(clean);
       }
     }
-  }
-
-  static bool _referencesAny(String code, Set<String> vars) {
-    if (vars.isEmpty) return false;
-    for (final m in RegExp(r'\b([A-Za-z_][A-Za-z0-9_]*)\b').allMatches(code)) {
-      if (vars.contains(m.group(1))) return true;
-    }
-    return false;
   }
 
   static String _extractDocSummary(String src, int from, int to) {

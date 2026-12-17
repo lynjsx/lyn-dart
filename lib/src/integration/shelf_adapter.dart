@@ -8,7 +8,6 @@ import 'dart:typed_data';
 import '../http/app.dart';
 import '../http/request.dart';
 import '../http/response.dart';
-import '../runtime/browser_runtime.dart';
 import '../runtime/component_context.dart';
 import '../runtime/lyn_node.dart';
 
@@ -39,15 +38,7 @@ class LynIslandAdapter {
     );
     final node = ComponentContext.runScoped(ctx, () => renderFn(props));
     if (!includeRuntime) return node.html;
-    final scripts = BrowserRuntime.runtimeTags(
-      modules: ctx.modules,
-      usedDart: ctx.dartHelpers,
-      compJs: ctx.renderComponentJs(),
-      assetBase: assetBase,
-      hasIslands: ctx.islands.isNotEmpty,
-      stateHtml: ctx.renderStateScripts(),
-    );
-    return '${node.html}\n$scripts';
+    return '${node.html}\n${ctx.scriptsFor(node.html, assetBase: assetBase)}';
   }
 
   /// Handles a `dart:io` [HttpRequest] directly (for mounting under an existing server).

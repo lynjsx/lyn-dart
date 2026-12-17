@@ -6,6 +6,7 @@ library;
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import '../core/crypto.dart';
 import '../http/outbound.dart';
 import '../queue/queue.dart';
 import '../runtime/lyn_node.dart';
@@ -68,6 +69,8 @@ class MailMessage {
   String? textBody;
   final Map<String, String> customHeaders = {};
 
+  MailMessage();
+
   MailMessage from(String email, [String? name]) {
     fromAddr = MailAddress(email, name);
     return this;
@@ -119,11 +122,64 @@ class MailMessage {
     return this;
   }
 
+  Map<String, dynamic> toMap() {
+    Map<String, dynamic>? one(MailAddress? a) => a == null ? null : {'email': a.email, 'name': a.name};
+    return {
+      'from': one(fromAddr),
+      'replyTo': one(replyToAddr),
+      'to': toAddrs.map(one).toList(),
+      'cc': ccAddrs.map(one).toList(),
+      'bcc': bccAddrs.map(one).toList(),
+      'subject': subjectLine,
+      'html': htmlBody,
+      'text': textBody,
+      'headers': {...customHeaders},
+    };
+  }
+
+  factory MailMessage.fromMap(Map<String, dynamic> map) {
+    MailAddress? one(dynamic a) => a is Map ? MailAddress(a['email'] as String, a['name'] as String?) : null;
+    Iterable<MailAddress> all(dynamic list) => (list as List? ?? const []).map(one).nonNulls;
+    final m = MailMessage()
+      ..fromAddr = one(map['from'])
+      ..replyToAddr = one(map['replyTo'])
+      ..htmlBody = map['html'] as String?
+      ..textBody = map['text'] as String?
+      ..subject(map['subject'] as String? ?? '');
+    m.toAddrs.addAll(all(map['to']));
+    m.ccAddrs.addAll(all(map['cc']));
+    m.bccAddrs.addAll(all(map['bcc']));
+    (map['headers'] as Map? ?? const {}).forEach((k, v) => m.header('$k', '$v'));
+    return m;
+  }
+
   List<String> get allRecipients => [
         ...toAddrs.map((a) => a.email),
         ...ccAddrs.map((a) => a.email),
         ...bccAddrs.map((a) => a.email),
       ];
+
+  /// RFC 2047: letters outside ASCII, in lines of at most 78 characters.
+  static String _encodedWords(String text) {
+    if (text.codeUnits.every((c) => c < 127)) return text;
+    final words = <String>[];
+    var part = '';
+    for (final rune in text.runes) {
+      final next = part + String.fromCharCode(rune);
+      if (utf8.encode(next).length > 39) {
+        words.add(part);
+        part = String.fromCharCode(rune);
+      } else {
+        part = next;
+      }
+    }
+    words.add(part);
+    return words.map((w) => '=?UTF-8?B?${base64.encode(utf8.encode(w))}?=').join('\r\n ');
+  }
+
+  /// Base64 in lines of 76 characters: servers may refuse a line of more than 998.
+  static String _base64Lines(String text) =>
+      base64.encode(utf8.encode(text)).replaceAllMapped(RegExp('.{76}(?=.)'), (m) => '${m[0]}\r\n');
 
   String toMime() {
     final sb = StringBuffer();
@@ -135,7 +191,10 @@ class MailMessage {
       sb.write('Cc: ${ccAddrs.map((a) => a.format()).join(', ')}\r\n');
     }
     if (replyToAddr != null) sb.write('Reply-To: ${replyToAddr!.format()}\r\n');
-    sb.write('Subject: $subjectLine\r\n');
+    sb.write('Subject: ${_encodedWords(subjectLine)}\r\n');
+    final own = customHeaders.keys.map((k) => k.toLowerCase()).toSet();
+    if (!own.contains('date')) sb.write('Date: ${HttpDate.format(DateTime.now().toUtc()).replaceFirst('GMT', '+0000')}\r\n');
+    if (!own.contains('message-id')) sb.write('Message-ID: <${randomHex(16)}@${fromAddr?.email.split('@').last ?? 'localhost'}>\r\n');
     sb.write('MIME-Version: 1.0\r\n');
     customHeaders.forEach((k, v) => sb.write('$k: $v\r\n'));
 
@@ -143,15 +202,15 @@ class MailMessage {
       const boundary = 'lyn_alt_boundary_94f2a';
       sb.write('Content-Type: multipart/alternative; boundary="$boundary"\r\n\r\n');
       sb.write('--$boundary\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n');
-      sb.write('${base64.encode(utf8.encode(textBody!))}\r\n');
+      sb.write('${_base64Lines(textBody!)}\r\n');
       sb.write('--$boundary\r\nContent-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n');
-      sb.write('${base64.encode(utf8.encode(htmlBody!))}\r\n--$boundary--\r\n');
+      sb.write('${_base64Lines(htmlBody!)}\r\n--$boundary--\r\n');
     } else if (htmlBody != null) {
       sb.write('Content-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n');
-      sb.write('${base64.encode(utf8.encode(htmlBody!))}\r\n');
+      sb.write('${_base64Lines(htmlBody!)}\r\n');
     } else {
       sb.write('Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n');
-      sb.write('${base64.encode(utf8.encode(textBody ?? ''))}\r\n');
+      sb.write('${_base64Lines(textBody ?? '')}\r\n');
     }
     return sb.toString();
   }
@@ -389,6 +448,10 @@ class HttpApiMailTransport implements MailTransport {
         body: utf8.encode(jsonEncode({
           'from': message.fromAddr?.format() ?? 'noreply@example.com',
           'to': message.toAddrs.map((a) => a.format()).toList(),
+          if (message.ccAddrs.isNotEmpty) 'cc': message.ccAddrs.map((a) => a.format()).toList(),
+          if (message.bccAddrs.isNotEmpty) 'bcc': message.bccAddrs.map((a) => a.format()).toList(),
+          if (message.replyToAddr != null) 'reply_to': message.replyToAddr!.format(),
+          if (message.customHeaders.isNotEmpty) 'headers': message.customHeaders,
           'subject': message.subjectLine,
           if (message.htmlBody != null) 'html': message.htmlBody,
           if (message.textBody != null) 'text': message.textBody,
@@ -409,6 +472,11 @@ class HttpApiMailTransport implements MailTransport {
         body: utf8.encode(jsonEncode({
           'From': message.fromAddr?.format() ?? 'noreply@example.com',
           'To': message.toAddrs.map((a) => a.format()).join(', '),
+          if (message.ccAddrs.isNotEmpty) 'Cc': message.ccAddrs.map((a) => a.format()).join(', '),
+          if (message.bccAddrs.isNotEmpty) 'Bcc': message.bccAddrs.map((a) => a.format()).join(', '),
+          if (message.replyToAddr != null) 'ReplyTo': message.replyToAddr!.format(),
+          if (message.customHeaders.isNotEmpty)
+            'Headers': [for (final h in message.customHeaders.entries) {'Name': h.key, 'Value': h.value}],
           'Subject': message.subjectLine,
           if (message.htmlBody != null) 'HtmlBody': message.htmlBody,
           if (message.textBody != null) 'TextBody': message.textBody,
@@ -424,6 +492,10 @@ class HttpApiMailTransport implements MailTransport {
       final body = Uri(queryParameters: {
         'from': message.fromAddr?.format() ?? 'noreply@$dom',
         'to': message.toAddrs.map((a) => a.format()).join(', '),
+        if (message.ccAddrs.isNotEmpty) 'cc': message.ccAddrs.map((a) => a.format()).join(', '),
+        if (message.bccAddrs.isNotEmpty) 'bcc': message.bccAddrs.map((a) => a.format()).join(', '),
+        if (message.replyToAddr != null) 'h:Reply-To': message.replyToAddr!.format(),
+        for (final h in message.customHeaders.entries) 'h:${h.key}': h.value,
         'subject': message.subjectLine,
         if (message.htmlBody != null) 'html': message.htmlBody!,
         if (message.textBody != null) 'text': message.textBody!,
@@ -464,32 +536,16 @@ class Mailer {
 
   static Future<void> send(MailMessage message) => _transport.send(message);
 
+  static const String _job = '_lyn_mail_send';
+
+  /// Sends [message] from the job queue, in whatever process works on it.
   static String queue(MailMessage message, {String queueName = 'mail'}) {
-    LynQueue.register('_lyn_mail_send', (job) async {
-      final m = MailMessage()
-        ..subject(job.payload['subject']?.toString() ?? '')
-        ..htmlBody = job.payload['html'] as String?
-        ..textBody = job.payload['text'] as String?;
-      if (job.payload['from'] is String) m.from(job.payload['from'] as String);
-      if (job.payload['to'] is List) {
-        for (final r in job.payload['to'] as List) {
-          m.to(r.toString());
-        }
-      }
-      await send(m);
-    });
-    return LynQueue.dispatch(
-      '_lyn_mail_send',
-      {
-        'from': message.fromAddr?.email,
-        'to': message.toAddrs.map((a) => a.email).toList(),
-        'subject': message.subjectLine,
-        'html': message.htmlBody,
-        'text': message.textBody,
-      },
-      queue: queueName,
-    );
+    registerJob();
+    return LynQueue.dispatch(_job, message.toMap(), queue: queueName);
   }
+
+  /// Every app knows the mail job, so a process that only works on the queue can run it.
+  static void registerJob() => LynQueue.register(_job, (job) => send(MailMessage.fromMap(job.payload)));
 
   static void reset() {
     _transport = ArrayMailTransport();

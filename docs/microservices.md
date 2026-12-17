@@ -1,29 +1,94 @@
-# Microservices Mesh (`--split`) & ServiceAuth
+# Microservices
 
-Annotate functions with `@Service('billing')` to split a monolith into isolated service processes without changing caller code:
+A function with `@Service('billing')` can run in another process of the same app. The pages that call it don't change.
 
 ```dart
+// ui/pages/invoices.lynd
 @Service('billing')
-Map<String, dynamic> chargeInvoice(int invoiceId) {
-  return {'invoiceId': invoiceId, 'charged': true};
+Dict charge(int invoice) => {'invoice': invoice, 'by': Mesh.selfName() ?? 'the app itself'};
+
+LynNode Invoices() {
+  var result = state(null);
+  return (
+    <main>
+      <button onClick={() { result = charge(5); }}>Charge</button>
+      <p>{str(get(result, 'by'))}</p>
+    </main>
+  );
 }
 ```
 
-## Running in Split Mode
+With one process, `charge` runs there. To split, start the same app twice:
 
 ```bash
-# Inspect planned topology
-lynd split:plan
+export INTERNAL_SERVICE_KEY=$(openssl rand -hex 32)
 
-# Generate Ed25519 asymmetric keypairs (recommended for zero shared secrets)
-lynd service:keygen gateway
+# the billing node
+lynd serve --port 9001 --service billing
 
-# Start gateway + isolated service workers
-lynd serve --split
+# the web app, in another terminal with the same INTERNAL_SERVICE_KEY
+LYN_SPLIT_SERVICES='{"billing":["http://127.0.0.1:9001"]}' lynd serve --port 8080
 ```
 
-## Security Guarantees (H-18)
-- **No `APP_KEY` fallback**: Isolated service nodes require `INTERNAL_SERVICE_KEY` (>=32 bytes in prod) or `LYN_SERVICE_PUBLIC_KEYS` (Ed25519) — refusing all traffic if unconfigured.
-- **Body Integrity & Replay Protection**: Every service token binds `sha256(rawBody)`, target service (`aud`), short TTL (30s), and unique `jti` checked against a default-ON replay cache.
-- **Fresh Token per Failover Retry**: `Mesh.call()` signs a new token with a fresh `jti` on every round-robin retry attempt.
-- **Verified Client IP Propagation**: Propagates visitor IP inside the signed service token so downstream `@RateLimit` counts per visitor rather than per gateway.
+The page now shows `billing`. The browser still talks to the web app only, which passes the call on.
+
+A [built app](building-and-deploying.md) takes the name from the variable `LYN_SERVICE=billing`, which `lynd serve` reads as well.
+
+| Variable | On | Meaning |
+| --- | --- | --- |
+| `LYN_SERVICE` | a service node | Its name. The node then accepts only signed calls |
+| `LYN_SPLIT_SERVICES` | the web app | Where the services are: JSON as above, or `billing=http://a:9001\|http://b:9001,mail=http://c:9002` |
+| `INTERNAL_SERVICE_KEY` | all | The shared secret. At least 32 bytes in production |
+
+In code: `Mesh.register('billing', ['http://10.0.0.5:9001'])`.
+
+`lynd split:plan --replicas 2` prints the services an app has, with made-up ports to start from:
+
+```json
+{
+  "billing": {
+    "functions": ["charge"],
+    "replicas": 2,
+    "endpoints": ["http://127.0.0.1:9001", "http://127.0.0.1:9002"]
+  }
+}
+```
+
+## What is passed on
+
+- Only calls **from the browser**. When your own server code calls `charge(5)`, it runs where the caller runs. To send it:
+
+```dart
+final result = await Mesh.forwardRpc(targetService: 'billing', fnName: 'charge', args: [5]);
+print(result);
+```
+
+- The signed-in user goes along, so `@Auth` is checked on the node, with the node's own gates and roles. Nothing is checked before
+  passing on.
+- With several addresses, calls take turns. When one can't be reached or answers with a 5xx, the next is tried; when none is left, the
+  caller gets 503 `All replicas for service "billing" failed: …`. Errors such as 403 or 422 are passed back.
+- The node runs the whole app, so both need the same code and their own database connections. Its pages are still served: keep nodes off
+  the public network.
+- The visitor's address goes along too, so `@RateLimit` on a node counts per visitor.
+
+## How calls are signed
+
+Each call has a token, valid once and for 60 seconds, made for that service and that exact body. A node refuses others with 401:
+`Missing service Bearer token`, `Invalid HMAC service signature`, `Service token replay rejected`. Without a key on the node, every call is
+refused. `APP_KEY` is never used instead.
+
+Used tokens are remembered in memory. Several processes behind one address can share them in a folder:
+`ServiceAuth.preventReplay(FileReplayStore('/srv/app/replay'))`.
+
+### A key pair per service
+
+With a shared key every node can sign. With Ed25519 keys only the web app can:
+
+```bash
+lynd service:keygen gateway
+# LYN_SERVICE_SIGNING_KEY=qfQAYKct…      on the web app
+# LYN_SERVICE_PUBLIC_KEYS=gateway:A8GZ…  on the nodes
+```
+
+The caller's name in the public key list is `gateway` unless the caller has a `LYN_SERVICE` of its own. Once a node has public keys it refuses
+tokens made with a shared key.

@@ -5,8 +5,8 @@ import 'dart:io';
 import '../core/crypto.dart';
 import '../core/json_util.dart';
 import 'analyzer.dart';
+import 'component_compiler.dart';
 import 'dart_emitter.dart';
-import 'js_emitter.dart';
 
 class CompiledFile {
   final String file;
@@ -18,6 +18,9 @@ class CompiledFile {
   final Analysis analysis;
   final List<int> lineMap;
 
+  /// Components with markup in them that the component around them keeps alive: (the component, the line)
+  final List<(String, int)> aliveIn;
+
   const CompiledFile({
     required this.file,
     required this.className,
@@ -27,6 +30,7 @@ class CompiledFile {
     required this.meta,
     required this.analysis,
     required this.lineMap,
+    this.aliveIn = const [],
   });
 
   int sourceLine(int generatedLine) =>
@@ -41,6 +45,7 @@ class FileCompiler {
     String file = '<eval>',
     String? className,
     Set<String> extraServerFns = const {},
+    Set<String> guardedComponents = const {},
   }) {
     final hash = sha1Hex(source);
     final cls = (className != null && className.trim().isNotEmpty)
@@ -48,10 +53,10 @@ class FileCompiler {
         : 'LynCompiled_${sha1Hex('$file\u0000$hash').substring(0, 12)}';
 
     final analysis = Analyzer(source, file).analyze();
-    final emitted = DartEmitter(analysis, cls).emit();
-    final js = JsEmitter(analysis, emitted.plans, extraServerFns: extraServerFns).emit();
+    final emitted = DartEmitter(analysis, cls, serverFns: extraServerFns, guarded: guardedComponents).emit();
+    final meta = emitted.components.map((name, c) => MapEntry(name, c.meta));
 
-    final metaBlock = _emitMetaMethods(js.meta);
+    final metaBlock = _emitMetaMethods(meta);
     final dartCode = emitted.dartCode.replaceFirst(
       '  // __LYN_META_SLOT__',
       metaBlock,
@@ -63,10 +68,11 @@ class FileCompiler {
       className: cls,
       hash: hash,
       dartCode: dartCode,
-      jsComponents: js.components,
-      meta: js.meta,
+      jsComponents: emitted.components.map((name, c) => MapEntry(name, c.js)),
+      meta: meta,
       analysis: analysis,
       lineMap: lineMap,
+      aliveIn: [for (final c in emitted.components.values) ...c.aliveIn],
     );
   }
 

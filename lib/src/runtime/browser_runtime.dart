@@ -5,6 +5,7 @@ library;
 import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 class BrowserRuntime {
   static const List<String> moduleOrder = [
@@ -40,6 +41,13 @@ class BrowserRuntime {
     final home = Platform.environment['LYN_DART_HOME'];
     if (home != null && home.trim().isNotEmpty) {
       candidates.add('$home${Platform.pathSeparator}runtime${Platform.pathSeparator}dist');
+    }
+    // Next to the package, for a program that imports it (a test of an app). A compiled one has no packages
+    try {
+      final lib = Isolate.resolvePackageUriSync(Uri.parse('package:lyn_dart/lyn_dart.dart'));
+      if (lib != null) candidates.add(File.fromUri(lib.resolve('../runtime/dist')).path);
+    } on UnsupportedError {
+      // compiled
     }
     // Walk up from current script and package root
     for (final start in [
@@ -170,6 +178,18 @@ class BrowserRuntime {
         (m) => '<\\/${m.group(1)}',
       );
 
+  /// [js] once the page has its modules. Navigation brings a page's components into a document that may lack them: then
+  /// they are loaded first.
+  static String _whenLoaded(List<String> modules, String base, String version, String js) =>
+      '((names, run) => { const loading = window.__lynLoading = window.__lynLoading || {}; '
+      'const first = document.querySelector("script[data-lyn-runtime]"); '
+      'const waits = names.map((name) => { const src = ${jsonEncode('$base/')} + name + ".js?v=$version"; '
+      'return loading[name] || (document.querySelector(\'script[src="\' + src + \'"]\') ? null : loading[name] = new Promise((ok, no) => { '
+      'const s = document.createElement("script"); s.src = src; s.async = false; if (first && first.nonce) s.nonce = first.nonce; '
+      's.onload = () => { delete loading[name]; ok(); }; s.onerror = no; document.head.appendChild(s); })); }).filter(Boolean); '
+      'if (waits.length) Promise.all(waits).then(run, () => window.location.reload()); else run(); '
+      '})(${jsonEncode(modules)}, () => {\n$js});\n';
+
   /// Emits minimal `<script>` tags (or empty string on static pages without SPA/dev).
   static String runtimeTags({
     Iterable<String>? modules,
@@ -179,7 +199,6 @@ class BrowserRuntime {
     bool dev = false,
     bool spa = false,
     bool hasIslands = false,
-    String stateHtml = '',
     String? nonce,
   }) {
     if (!hasIslands && !spa && !dev && compJs.isEmpty) return '';
@@ -190,10 +209,6 @@ class BrowserRuntime {
     final v = version();
     final nonceAttr = nonce != null && nonce.isNotEmpty ? ' nonce="$nonce"' : '';
     final sb = StringBuffer();
-
-    if (stateHtml.isNotEmpty) {
-      sb.writeln(stateHtml);
-    }
 
     sb.writeln(
       '<script src="$baseUrl/lyn.js?v=$v" data-lyn-runtime$nonceAttr></script>',
@@ -210,7 +225,8 @@ class BrowserRuntime {
     }
 
     final dartBundle = emitDartHelpers(usedDart);
-    final combined = '$dartBundle$compJs';
+    final needed = [for (final m in moduleOrder) if (mods.contains(m) && m != 'nav' && m != 'hmr') m];
+    final combined = '$dartBundle${spa && needed.isNotEmpty ? _whenLoaded(needed, baseUrl, v, compJs) : compJs}';
     if (combined.trim().isNotEmpty) {
       sb.writeln(
         '<script data-lyn-components$nonceAttr>\n${escapeScriptBody(combined)}</script>',

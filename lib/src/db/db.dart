@@ -1,10 +1,12 @@
 /// Hardened Database abstraction (H-22, finding #11, #23):
 /// - Real zero-dependency SQLite3 via dart:ffi + pluggable DbDriver interface (sqlite/mysql/pgsql/sqlsrv dialects)
 /// - Strict SQL identifier validation `^[A-Za-z_][A-Za-z0-9_]*$` & per-dialect quoting
-/// - Nested transactions with SAVEPOINT & `immediate: true` write locking
+/// - Nested transactions with SAVEPOINT & `immediate: true` write locking; asynchronous ones on a connection of their own
 /// - Query listener hooks for Profiler and Live auto-tracking (`trackReads` / `notifyWrite`)
 library;
 
+import 'dart:async';
+import '../core/errors.dart';
 import 'query.dart';
 import 'sqlite_ffi.dart';
 
@@ -20,7 +22,7 @@ abstract class DbDriver {
   void close();
 }
 
-class SqliteDbDriver implements DbDriver {
+class SqliteDbDriver implements ForkableDbDriver {
   final SqliteFfiDatabase _db;
   final String path;
 
@@ -42,12 +44,42 @@ class SqliteDbDriver implements DbDriver {
 
   @override
   void close() => _db.close();
+
+  @override
+  DbDriver? fork() => path == ':memory:' || path.startsWith('file:') ? null : SqliteDbDriver(path);
+}
+
+/// A driver that can open another connection to the same database, for a transaction that awaits.
+abstract interface class ForkableDbDriver implements DbDriver {
+  /// Null when there can't be one, as for a database in memory.
+  DbDriver? fork();
+}
+
+/// Thrown (HTTP 503) where code would write while an asynchronous transaction of someone else is open.
+class DatabaseBusyException extends HttpException {
+  const DatabaseBusyException([super.status = 503, super.message = 'The database is busy with another transaction. Try again.']);
+}
+
+/// An open transaction. Code that runs inside it finds it through its zone.
+class _TransactionScope {
+  final DbConnection target;
+  bool open = true;
+
+  /// Writes to announce to live() pages once they are committed.
+  final List<(String, dynamic)> writes = [];
+
+  _TransactionScope(this.target);
 }
 
 class DbConnection {
   final DbDriver driver;
   final String name;
   int _txDepth = 0;
+
+  /// The asynchronous transaction that is open, the connection such transactions use, and the end of their queue.
+  _TransactionScope? _awaiting;
+  DbConnection? _fork;
+  Future<void> _turn = Future.value();
 
   DbConnection(this.driver, {this.name = 'default'});
 
@@ -72,10 +104,31 @@ class DbConnection {
     }
   }
 
+  /// The transaction this code runs in, if any.
+  _TransactionScope? get _scope {
+    final scope = Zone.current[this] as _TransactionScope?;
+    if (scope != null && !scope.open) {
+      throw StateError('This transaction has ended. Await everything that uses the database inside Db.transaction.');
+    }
+    return scope;
+  }
+
+  static final RegExp _readsOnly = RegExp(r'^\s*(SELECT|EXPLAIN|PRAGMA|VALUES|WITH)\b', caseSensitive: false);
+
+  /// Where this code's statements go: the connection of its own transaction, or this one when no other is in the way.
+  DbConnection _target({required bool reads}) {
+    final scope = _scope;
+    if (scope != null) return scope.target;
+    final other = _awaiting;
+    if (other != null && (!reads || identical(other.target, this))) throw const DatabaseBusyException();
+    return this;
+  }
+
   List<Map<String, dynamic>> select(String sql, [List<dynamic> params = const []]) {
     _validateParams(params);
+    final target = _target(reads: _readsOnly.hasMatch(sql));
     final sw = Stopwatch()..start();
-    final rows = driver.select(sql, params);
+    final rows = target.driver.select(sql, params);
     sw.stop();
     Db._notifyQuery(sql, params, sw.elapsedMicroseconds / 1000.0);
     return rows;
@@ -83,6 +136,10 @@ class DbConnection {
 
   int execute(String sql, [List<dynamic> params = const []]) {
     _validateParams(params);
+    return _target(reads: false)._run(sql, params);
+  }
+
+  int _run(String sql, [List<dynamic> params = const []]) {
     final sw = Stopwatch()..start();
     final affected = driver.execute(sql, params);
     sw.stop();
@@ -90,45 +147,157 @@ class DbConnection {
     return affected;
   }
 
-  int get lastInsertId => driver.lastInsertId;
+  int get lastInsertId => (_scope?.target ?? this).driver.lastInsertId;
 
-  /// Nested transaction with SAVEPOINT support and optional SQLite `BEGIN IMMEDIATE` (race-safe).
+  /// Announces a write, after the commit when it is part of a transaction, and not at all when that is rolled back.
+  void notifyWrite(String table, [dynamic rowId]) {
+    final scope = _scope;
+    scope == null ? Db.notifyWrite(table, rowId) : scope.writes.add((table, rowId));
+  }
+
+  /// Runs [fn] in a transaction: committed when it returns, rolled back when it throws. Inside another one it is a savepoint.
+  /// [fn] can't await anything: see [transactionAsync].
   T transaction<T>(T Function() fn, {bool immediate = false}) {
-    final level = _txDepth;
-    if (level == 0) {
-      final beginSql = immediate && dialect == 'sqlite'
-          ? 'BEGIN IMMEDIATE'
-          : 'BEGIN';
-      execute(beginSql);
-    } else {
-      execute('SAVEPOINT lyn_sp_$level');
+    final scope = _scope;
+    // (a list of Never is a list of everything: a callback that only throws)
+    if (<T>[] is List<Future<Object?>> && <T>[] is! List<int>) throw ArgumentError(_asyncCallback);
+    if (scope != null) return scope.target._nested(fn, scope);
+    final target = _target(reads: false);
+    final own = _TransactionScope(target);
+    target._run(immediate && dialect == 'sqlite' ? 'BEGIN IMMEDIATE' : 'BEGIN');
+    _txDepth++;
+    final T result;
+    try {
+      result = runZoned(fn, zoneValues: {this: own});
+      _refuseFuture(result);
+      _run('COMMIT');
+    } catch (_) {
+      _end(own);
+      _quietly('ROLLBACK');
+      rethrow;
     }
+    _end(own);
+    own.writes.forEach(_announce);
+    return result;
+  }
+
+  static const String _asyncCallback =
+      'Db.transaction takes a callback that is not asynchronous; nothing was written. Write `await Db.transactionAsync(() async { ... })`.';
+
+  void _end(_TransactionScope scope) {
+    scope.open = false;
+    _txDepth = 0;
+  }
+
+  static void _announce((String, dynamic) write) => Db.notifyWrite(write.$1, write.$2);
+
+  static void _refuseFuture(Object? result) {
+    if (result is! Future) return;
+    result.ignore();
+    throw ArgumentError(_asyncCallback);
+  }
+
+  void _quietly(String sql) {
+    try {
+      _run(sql);
+    } catch (_) {}
+  }
+
+  T _nested<T>(T Function() fn, _TransactionScope scope) {
+    final level = _txDepth;
+    final announced = scope.writes.length;
+    _run('SAVEPOINT lyn_sp_$level');
     _txDepth++;
     try {
       final result = fn();
-      _txDepth--;
-      if (level == 0) {
-        execute('COMMIT');
-      } else {
-        execute('RELEASE SAVEPOINT lyn_sp_$level');
-      }
+      _refuseFuture(result);
+      _run('RELEASE SAVEPOINT lyn_sp_$level');
       return result;
     } catch (_) {
-      _txDepth--;
-      try {
-        if (level == 0) {
-          execute('ROLLBACK');
-        } else {
-          execute('ROLLBACK TO SAVEPOINT lyn_sp_$level');
-        }
-      } catch (_) {}
+      _quietly('ROLLBACK TO SAVEPOINT lyn_sp_$level');
+      scope.writes.removeRange(announced, scope.writes.length);
       rethrow;
+    } finally {
+      _txDepth = level;
     }
+  }
+
+  Future<T> _nestedAwaited<T>(Future<T> Function() fn, _TransactionScope scope) async {
+    final level = _txDepth;
+    final announced = scope.writes.length;
+    _run('SAVEPOINT lyn_sp_$level');
+    _txDepth++;
+    try {
+      final result = await fn();
+      if (_txDepth != level + 1) throw StateError('Transactions inside one another overlap. Await one before starting the next.');
+      _run('RELEASE SAVEPOINT lyn_sp_$level');
+      return result;
+    } catch (_) {
+      _quietly('ROLLBACK TO SAVEPOINT lyn_sp_$level');
+      scope.writes.removeRange(announced, scope.writes.length);
+      rethrow;
+    } finally {
+      _txDepth = level;
+    }
+  }
+
+  /// [transaction] for a callback that awaits. It has a connection of its own, so nothing that other requests do meanwhile
+  /// becomes part of it. Such transactions take turns, and requests that may write wait for them (see [Db.whenIdle]).
+  Future<T> transactionAsync<T>(Future<T> Function() fn) async {
+    final outer = _scope;
+    if (outer != null) return outer.target._nestedAwaited(fn, outer);
+    final before = _turn;
+    final done = Completer<void>();
+    _turn = done.future;
+    try {
+      await before.timeout(const Duration(seconds: 30));
+    } on TimeoutException {
+      unawaited(before.whenComplete(done.complete));
+      throw const DatabaseBusyException();
+    }
+    try {
+      final d = driver;
+      if (_fork == null && d is ForkableDbDriver) {
+        final forked = d.fork();
+        if (forked != null) _fork = DbConnection(forked, name: name);
+      }
+      final target = _fork ?? this;
+      final scope = _TransactionScope(target);
+      target._run(dialect == 'sqlite' ? 'BEGIN IMMEDIATE' : 'BEGIN');
+      target._txDepth++;
+      _awaiting = scope;
+      final T result;
+      try {
+        result = await runZoned(fn, zoneValues: {this: scope});
+        target._run('COMMIT');
+      } catch (_) {
+        target._end(scope);
+        target._quietly('ROLLBACK');
+        rethrow;
+      } finally {
+        target._end(scope);
+        _awaiting = null;
+      }
+      scope.writes.forEach(_announce);
+      return result;
+    } finally {
+      done.complete();
+    }
+  }
+
+  /// Completes when no asynchronous transaction is in the way of writing (or, for [reads], of reading), or after [limit].
+  Future<void> whenIdle({bool reads = false, Duration limit = const Duration(seconds: 5)}) async {
+    final other = _awaiting;
+    if (other == null || Zone.current[this] != null || (reads && !identical(other.target, this))) return;
+    await _turn.timeout(limit, onTimeout: () {});
   }
 
   Query table(String tableName) => Query(this, tableName);
 
-  void close() => driver.close();
+  void close() {
+    _fork?.close();
+    driver.close();
+  }
 
   static void _validateParams(List<dynamic> params) {
     for (var i = 0; i < params.length; i++) {
@@ -237,6 +406,16 @@ class Db {
     String? connName,
   }) =>
       connection(connName).transaction(fn, immediate: immediate);
+
+  static Future<T> transactionAsync<T>(Future<T> Function() fn, {String? connName}) =>
+      connection(connName).transactionAsync(fn);
+
+  /// Waits for the asynchronous transactions that are open now: see [DbConnection.whenIdle].
+  static Future<void> whenIdle({bool reads = false}) async {
+    for (final c in _connections.values.toList()) {
+      if (c._awaiting != null) await c.whenIdle(reads: reads);
+    }
+  }
 
   static void onQuery(QueryLogHook hook) => _queryHooks.add(hook);
   static void offQuery(QueryLogHook hook) => _queryHooks.remove(hook);

@@ -12,14 +12,19 @@ import '../auth/session.dart';
 import '../compiler/analyzer.dart';
 import '../config/env.dart';
 import '../core/context.dart';
+import '../core/error_log.dart';
 import '../core/errors.dart';
 import '../core/page.dart';
+import '../db/db.dart';
+import '../db/schema.dart';
 import '../dev/error_page.dart';
 import '../dev/hmr.dart';
 import '../dev/profiler.dart';
 import '../dev/studio.dart';
 import '../live/live.dart';
+import '../mail/mail.dart';
 import '../queue/queue.dart';
+import '../runtime/argument_types.dart';
 import '../runtime/browser_runtime.dart';
 import '../runtime/component_context.dart';
 import '../runtime/lyn_node.dart';
@@ -39,9 +44,13 @@ class LynApp {
   final ServerRegistry rpc = ServerRegistry();
   final Profiler profiler = Profiler();
   final List<LynMiddleware> _middlewares = [];
+
+  /// What `lynd migrate` applies, in this order: the files of `migrations/`, and those the bootstrap file adds.
+  final List<Migration> migrations = [];
   final Map<String, PageHandler> _components = {};
   final Map<String, LayoutRenderer> _layouts = {};
   final Map<String, String> _componentJs = {};
+  final Map<String, (AuthAnn?, List<PermissionAnn>)> _componentGuards = {};
 
   bool _securityHeadersEnabled = true;
   bool _hasCustomSecurityHeaders = false;
@@ -63,6 +72,7 @@ class LynApp {
     Permissions.wireHooks();
     Live.wireHooks();
     LynQueue.wireHooks();
+    Mailer.registerJob();
   }
 
   /// Registers a global middleware (if it is [SecurityHeaders], replaces the default instance — H-05).
@@ -96,11 +106,13 @@ class LynApp {
       router: router,
       rpcRegistry: rpc,
       profiler: profiler,
+      migrator: migrations.isEmpty ? null : Migrator(migrations),
       guard: guard,
       allowedHosts: allowedHosts,
       globalMiddlewareNames: () => _middlewares.map((m) => m.runtimeType.toString()).toList(),
       diagnosticsProvider: diagnosticsProvider,
       impersonationUsersProvider: impersonationUsersProvider,
+      componentCounts: () => (_components.length, _componentJs.length),
     );
     return this;
   }
@@ -129,11 +141,13 @@ class LynApp {
       allowedHosts: allowedHosts,
       studioUrl: _studio != null ? LynStudio.prefix : null,
     );
+    rpc.adminAccess = router.adminAccess = _admin!.access;
     return this;
   }
 
-  void registerComponent(String name, PageHandler handler, {String js = ''}) {
+  void registerComponent(String name, PageHandler handler, {String js = '', AuthAnn? auth, List<PermissionAnn> permissions = const []}) {
     _components[name] = handler;
+    if (auth != null || permissions.isNotEmpty) _componentGuards[name] = (auth, permissions);
     if (js.isNotEmpty) _componentJs[name] = js;
   }
 
@@ -145,23 +159,56 @@ class LynApp {
     String pattern,
     String componentName,
     PageHandler handler, {
+    List<ParamDef> params = const [],
     List<String> layouts = const [],
     String js = '',
     AuthAnn? auth,
     List<RateLimitAnn> rateLimits = const [],
     List<PermissionAnn> permissions = const [],
     List<LynMiddleware> middlewares = const [],
+    List<AuthAnn> layoutAuth = const [],
   }) {
-    registerComponent(componentName, handler, js: js);
+    // Its guards as a component are its own, without those of the layouts
+    if (!_components.containsKey(componentName)) registerComponent(componentName, handler, js: js, auth: auth, permissions: permissions);
     router.addPage(
       pattern,
       componentName,
       handler,
+      params: params,
       layouts: layouts,
       auth: auth,
       rateLimits: rateLimits,
       permissions: permissions,
       middlewares: middlewares,
+      layoutAuth: layoutAuth,
+    );
+  }
+
+  /// The page for URLs that nothing matches, and for `Page.notFound()`.
+  void registerNotFoundPage(
+    String componentName,
+    PageHandler handler, {
+    List<ParamDef> params = const [],
+    List<String> layouts = const [],
+    AuthAnn? auth,
+    List<RateLimitAnn> rateLimits = const [],
+    List<PermissionAnn> permissions = const [],
+    List<LynMiddleware> middlewares = const [],
+    List<AuthAnn> layoutAuth = const [],
+  }) {
+    router.notFoundPage = PageRoute(
+      pattern: '/404',
+      regex: RegExp(r'^/404$'),
+      paramNames: const [],
+      componentName: componentName,
+      handler: handler,
+      params: params,
+      layouts: layouts,
+      auth: auth,
+      rateLimits: rateLimits,
+      permissions: permissions,
+      middlewares: middlewares,
+      layoutAuth: layoutAuth,
     );
   }
 
@@ -199,11 +246,12 @@ class LynApp {
 
   /// Main HTTP request handler (used both by live `HttpServer` and offline `AppTester`).
   Future<LynResponse> handle(LynRequest request) async {
-    final sw = Stopwatch()..start();
-    final capturedQueries = (_studio != null && !request.path.startsWith(LynStudio.prefix))
-        ? profiler.startCapture()
-        : null;
+    const quiet = ['/_lyn/studio', '/_lyn/hmr', '/_lyn/assets/', '/_lyn/live', '/_lyn/health'];
+    if (_studio == null || quiet.any(request.path.startsWith)) return _handle(request);
+    return profiler.record(request, () => _handle(request));
+  }
 
+  Future<LynResponse> _handle(LynRequest request) async {
     try {
       // H-01: `/_lyn/hmr` and `/_lyn/studio` run BEFORE global middleware (so CORS never covers them!)
       if (_hmr != null && request.path == '/_lyn/hmr') {
@@ -226,38 +274,44 @@ class LynApp {
         ..._middlewares,
       ];
 
+      // A request that may write waits for the transactions that others have open
+      await Db.whenIdle(reads: request.method == 'GET' || request.method == 'HEAD');
+
       final res = await Session.withSession(request, () {
         return Auth.withRequestAuth(request, () {
           return Context.runScoped(() {
             return ZIndex.runScoped(() {
-              return MiddlewarePipeline(effectiveMiddlewares).run(
-                request,
-                _dispatchCore,
-              );
+              return Permissions.runScoped(() {
+                return MiddlewarePipeline(effectiveMiddlewares).run(
+                  request,
+                  _dispatchCore,
+                );
+              });
             });
           });
         });
       });
 
-      return res;
+      // What was made for one visitor isn't for a cache that others share, unless the app says so
+      if (request.path == '/_lyn/rpc') return res.withHeaderIfAbsent('Cache-Control', 'no-store');
+      final personal = res.setCookies.isNotEmpty || request.header('cookie') != null || request.header('authorization') != null;
+      return personal ? res.withHeaderIfAbsent('Cache-Control', 'private, no-cache') : res;
     } catch (e, st) {
+      Profiler.noteError(e);
+      ErrorLog.report(_routeOf(request), e, st);
       return DevErrorPage.render(e, st, dev: config.dev);
-    } finally {
-      sw.stop();
-      if (capturedQueries != null) {
-        profiler.finishCapture(
-          method: request.method,
-          path: request.path,
-          status: 200,
-          durationMs: sw.elapsedMicroseconds / 1000.0,
-          queries: capturedQueries,
-        );
-      }
     }
+  }
+
+  /// `GET /orders/{id}`: the route and not the URL, which may hold a token.
+  String _routeOf(LynRequest request) {
+    final route = router.matchEndpoint(request.path, request.method).$1?.route.pattern ?? router.matchPage(request.path)?.route.pattern;
+    return '${request.method} ${route ?? ErrorLog.clean(request.path)}';
   }
 
   Future<LynResponse> _dispatchCore(LynRequest request) async {
     final path = request.path;
+    if (_studio != null) Profiler.noteUser(Auth.user(), impersonating: Auth.isImpersonating);
 
     // 0. Versionless health endpoint (H-04: never exposes Dart runtime version)
     if (path == '/_lyn/health') {
@@ -279,11 +333,13 @@ class LynApp {
       final name = path.substring('/_lyn/assets/'.length, path.length - 3);
       final js = BrowserRuntime.assetJs(name);
       if (js.isEmpty) return LynResponse.text('Asset Not Found', status: 404);
+      // Kept for good only under this runtime's own version: a page from before or after an upgrade asks with another
+      final current = request.query['v'] == BrowserRuntime.version();
       return LynResponse(
         status: 200,
-        headers: const {
+        headers: {
           'Content-Type': 'application/javascript; charset=utf-8',
-          'Cache-Control': 'public, max-age=31536000, immutable',
+          'Cache-Control': current ? 'public, max-age=31536000, immutable' : 'no-cache',
           'X-Content-Type-Options': 'nosniff',
         },
         body: js,
@@ -326,6 +382,7 @@ class LynApp {
     // 7. JSON / Multipart Endpoints
     final (epMatch, allowedMethods) = router.matchEndpoint(path, request.method);
     if (epMatch != null) {
+      Profiler.noteRoute('endpoint', epMatch.route.pattern, epMatch.route.name, epMatch.params);
       return router.dispatchEndpoint(epMatch, request);
     }
     if (allowedMethods.isNotEmpty) {
@@ -350,37 +407,41 @@ class LynApp {
     return LynResponse.text('Not Found', status: 404);
   }
 
+  /// Whether someone is signed in, with the ability that [auth] names.
+  static bool _authorized(AuthAnn auth) =>
+      Auth.check() && (auth.ability == null || auth.ability!.isEmpty || Auth.can(auth.ability!));
+
   Future<LynResponse> _renderPageRoute(
     PageRoute route,
     Map<String, String> params,
     LynRequest request, {
     int defaultStatus = 200,
   }) async {
+    Profiler.noteRoute('page', route.pattern, route.componentName, params);
     final req = request.withRouteParams(params);
     return MiddlewarePipeline(route.middlewares).run(req, (r) async {
-      if (route.auth != null) {
+      for (final auth in [...route.layoutAuth, if (route.auth != null) route.auth!]) {
         if (!Auth.check()) return LynResponse.text('Unauthenticated', status: 401);
-        if (route.auth!.ability != null &&
-            route.auth!.ability!.isNotEmpty &&
-            !Auth.can(route.auth!.ability!)) {
-          return LynResponse.text('Forbidden', status: 403);
-        }
+        if (!_authorized(auth)) return LynResponse.text('Forbidden', status: 403);
       }
       for (final p in route.permissions) {
         if (p.enforce && !Permissions.allowed(p.key)) {
-          return LynResponse.text(
-            p.fallback.isNotEmpty ? p.fallback : 'Forbidden',
-            status: 403,
-          );
+          return p.fallback.isNotEmpty
+              ? LynResponse.html(p.fallback, status: 403)
+              : LynResponse.text('Forbidden', status: 403);
         }
       }
       for (var i = 0; i < route.rateLimits.length; i++) {
         final rl = route.rateLimits[i];
-        RateLimiter.enforce(
-          'page:${route.pattern}:$i:${r.clientIp}',
-          max: rl.max,
-          perSeconds: rl.perSeconds,
-        );
+        try {
+          RateLimiter.enforce(
+            'page:${route.pattern}:$i:${r.clientNetwork}',
+            max: rl.max,
+            perSeconds: rl.perSeconds,
+          );
+        } on RpcError catch (e) {
+          return LynResponse.text(e.message, status: e.status, headers: e.responseHeaders);
+        }
       }
 
       final renderSw = Stopwatch()..start();
@@ -389,29 +450,37 @@ class LynApp {
           () async {
             Page.status(defaultStatus);
             final ctx = ComponentContext(
+              defaultTitle: config.title,
               componentJsMap: _componentJs,
+              mayRender: (name) {
+                final (auth, permissions) = _componentGuards[name] ?? (null, const <PermissionAnn>[]);
+                return (auth == null || _authorized(auth)) && permissions.every((p) => !p.enforce || Permissions.allowed(p.key));
+              },
               componentLookup: (name, props) {
                 final fn = _components[name];
-                if (fn == null) return LynNode.empty;
+                final auth = _componentGuards[name]?.$1;
+                if (fn == null || (auth != null && !_authorized(auth))) return LynNode.empty;
                 final out = fn(props, r);
                 return out is LynNode ? out : LynNode.empty;
               },
             );
             final bodyNode = await ComponentContext.runScoped(ctx, () async {
-              final mergedProps = <String, dynamic>{...r.query, ...params};
+              final mergedProps = PageArgs.bind(r, params, route.params, lenient: route == router.notFoundPage);
               var inner = await route.handler(mergedProps, r);
+              // Layouts render after the page, and give a title only to one without
+              final title = Page.current.titleValue;
               for (final layoutName in route.layouts.reversed) {
                 final lay = _layouts[layoutName];
                 if (lay != null) {
                   inner = lay(LynNode('<lyn-slot data-pe-slot="$layoutName">${inner.html}</lyn-slot>'));
                 }
               }
+              if (title.isNotEmpty) Page.current.titleValue = title;
               return inner;
             });
 
             final doc = ctx.renderDocument(
               bodyHtml: bodyNode.html,
-              defaultTitle: config.title,
               navigation: config.navigation,
               layouts: route.layouts,
               csrfToken: Session.csrfToken(),
@@ -441,6 +510,10 @@ class LynApp {
           return _renderPageRoute(router.notFoundPage!, const {}, request, defaultStatus: 404);
         }
         return LynResponse.text(nf.message, status: 404);
+      } on RpcError catch (e) {
+        return LynResponse.text(e.message, status: e.status, headers: e.responseHeaders);
+      } on HttpException catch (e) {
+        return LynResponse.text(e.message, status: e.status, headers: e.headers);
       }
     });
   }

@@ -164,7 +164,7 @@
   <nav class="tb-center" id="top-tabs" aria-label="Admin groups"></nav>
   <div class="tb-right">
     <button class="pill" id="tb-count" onclick="switchTab('overview', null)" title="Discovered admin items">—</button>
-    <button class="pill" id="btn-docs" onclick="switchTab('docs', 'quickstart')" title="Admin Console Documentation">
+    <button class="pill" id="btn-docs" onclick="switchTab('docs', 'functions')" title="Admin Console Documentation">
       <svg class="ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>
       <span>Docs</span>
     </button>
@@ -277,8 +277,6 @@ let schema = null;
 let activeTab = 'overview';
 let activeSub = null;
 let overviewQuery = '';
-let docsQuery = '';
-const groupDocsOpen = {};
 const itemState = {};
 let rbacData = null;
 let rbacLoading = false;
@@ -345,12 +343,9 @@ function shortType(t) {
 function transportBadge(it) {
   if (it.kind === 'endpoint') {
     const cls = it.method === 'GET' ? 'b-get' : (it.method === 'DELETE' ? 'b-err' : 'b-post');
-    return `<span class="badge ${cls}">${esc(it.method)}</span> <code>${esc(it.path)}</code>`;
+    return `<span class="badge ${cls}">${esc(it.method)}</span> <code>${esc(it.pattern)}</code>`;
   }
-  if (it.kind === 'rpc') {
-    return `<span class="badge b-attr">RPC</span> <code>${esc(it.fn)}()</code>`;
-  }
-  return `<span class="badge b-warn">ADMIN RPC</span> <code>${esc(it.fn)}()</code>`;
+  return `<code>${esc(it.name)}${it.kind === 'rpc' ? '()' : ''}</code>`;
 }
 
 function renderTopTabs() {
@@ -358,11 +353,11 @@ function renderTopTabs() {
   const groups = schema.groups || [];
   let html = `<button class="top-nav ${activeTab === 'overview' ? 'active' : ''}" data-tab="overview" onclick="switchTab('overview', null)">${svgIcon('layers', 14)}<span>Overview</span></button>`;
   for (const g of groups) {
-    html += `<button class="top-nav ${activeTab === g.slug ? 'active' : ''}" data-tab="${esc(g.slug)}" onclick="switchTab(${jsArg(g.slug)}, null)">${groupIcon(g, 14)}<span>${esc(g.name)}</span><span class="top-count">${g.count}</span></button>`;
+    html += `<button class="top-nav ${activeTab === g.slug ? 'active' : ''}" data-tab="${esc(g.slug)}" onclick="switchTab(${jsArg(g.slug)}, null)">${groupIcon(g, 14)}<span>${esc(g.label)}</span><span class="top-count">${g.count}</span></button>`;
   }
   const rbacSum = schema.rbacSummary || { roles: 0, permissions: 0, groups: 0 };
-  html += `<button class="top-nav ${activeTab === 'rbac' ? 'active' : ''}" data-tab="rbac" onclick="switchTab('rbac', 'roles')">${svgIcon('shield', 14)}<span>Access Control</span><span class="top-count">${rbacSum.roles}</span></button>`;
-  html += `<button class="top-nav ${activeTab === 'docs' ? 'active' : ''}" data-tab="docs" onclick="switchTab('docs', 'quickstart')">${svgIcon('book', 14)}<span>Docs</span></button>`;
+  if (schema.canManageRbac) html += `<button class="top-nav ${activeTab === 'rbac' ? 'active' : ''}" data-tab="rbac" onclick="switchTab('rbac', 'roles')">${svgIcon('shield', 14)}<span>Access Control</span><span class="top-count">${rbacSum.roles}</span></button>`;
+  html += `<button class="top-nav ${activeTab === 'docs' ? 'active' : ''}" data-tab="docs" onclick="switchTab('docs', 'functions')">${svgIcon('book', 14)}<span>Docs</span></button>`;
   nav.innerHTML = html;
 
   document.getElementById('tb-title').textContent = schema.title || 'Lyn Admin';
@@ -370,7 +365,7 @@ function renderTopTabs() {
   const docsBtn = document.getElementById('btn-docs');
   if (docsBtn) docsBtn.style.background = activeTab === 'docs' ? 'var(--tb-active)' : '';
   const u = schema.user;
-  document.getElementById('tb-user').textContent = u ? ((u.name || u.email || ('#' + u.id)) + (u.role ? ` (${u.role})` : '')) : (schema.mode === 'dev-loopback' ? 'Local Dev' : 'Admin');
+  document.getElementById('tb-user').textContent = u ? ((u.name || u.username || u.email || ('#' + u.id)) + (u.role ? ` (${u.role})` : '')) : (schema.open ? 'Local Dev' : 'Admin');
   document.getElementById('btn-logout').style.display = schema.loggedIn ? 'inline-flex' : 'none';
   document.getElementById('btn-login-link').style.display = (!schema.loggedIn && schema.loginAvailable) ? 'inline-flex' : 'none';
   const studioEl = document.getElementById('tb-studio');
@@ -411,7 +406,7 @@ function renderCurrentView() {
   } else if (activeTab === 'rbac') {
     renderRbac(activeSub || 'roles');
   } else if (activeTab === 'docs') {
-    renderDocs(activeSub || 'quickstart');
+    renderDocs(activeSub || 'functions');
   } else {
     renderGroup(activeTab);
   }
@@ -448,7 +443,7 @@ function renderOverview() {
   if (groups.length) {
     side += `<div class="side-group">Group Tabs</div>`;
     for (const g of groups) {
-      side += `<button class="nav" onclick="switchTab(${jsArg(g.slug)}, null)"><span class="nav-label">${groupIcon(g, 14)}<span>${esc(g.name)}</span></span><span class="nav-count">${g.count}</span></button>`;
+      side += `<button class="nav" onclick="switchTab(${jsArg(g.slug)}, null)"><span class="nav-label">${groupIcon(g, 14)}<span>${esc(g.label)}</span></span><span class="nav-count">${g.count}</span></button>`;
     }
   }
   if (typeKeys.length) {
@@ -463,19 +458,12 @@ function renderOverview() {
     document.getElementById('admin-main').innerHTML = `
       <h1>
         <span class="h1-title">${svgIcon('layers', 18)}<span>${esc(schema.title)}</span> <span class="badge b-attr">0 discovered</span></span>
-        <button class="btn sec" onclick="switchTab('docs', 'quickstart')">${svgIcon('book', 13)}<span>Open Admin Docs</span></button>
+        <button class="btn sec" onclick="switchTab('docs', 'functions')">${svgIcon('book', 13)}<span>Open Admin Docs</span></button>
       </h1>
       <div class="card">
-        <div class="card-head"><span>Quickstart — Annotate Endpoints &amp; RPCs with @Admin()</span></div>
+        <div class="card-head"><span>No items yet</span></div>
         <div class="pad">
-          <p class="muted" style="margin-top:0">No admin endpoints or RPCs were discovered yet. Add <code>@Admin(...)]</code> to any <code>[Route]</code> endpoint, RPC server function, or plain <code>.lynd</code> method (or create routes under <code>/api/admin/*</code>):</p>
-          ${docCodeBlock(`@Admin(Group = "Users", Type = AdminType.Table, Title = "All Users")]
-@Route("/api/admin/users")]
-public List<Dict> listAdminUsers(string search = "") { ... }
-
-@Admin(Group = "Users", Type = AdminType.Import, Title = "Import Users CSV", Columns = new[] { "name", "email", "role" })]
-@Route("/api/admin/users/import", Methods = new[] { "POST" })]
-public Dict importAdminUsers(List<Dict> rows, bool dryRun = false) { ... }`)}
+          ${DOC_TEXT.functions()}
         </div>
       </div>`;
     return;
@@ -485,54 +473,54 @@ public Dict importAdminUsers(List<Dict> rows, bool dryRun = false) { ... }`)}
   const filtered = items.filter(it => {
     if (filterType && it.type !== filterType) return false;
     if (!q) return true;
-    return [it.title, it.description, it.group, it.type, it.fn, it.path || ''].join(' ').toLowerCase().includes(q);
+    return [it.label, it.description, it.group, it.type, it.name, it.pattern || ''].join(' ').toLowerCase().includes(q);
   });
 
   const groupCards = !filterType && !q ? `<div class="group-grid">${groups.map(g => {
     const gItems = items.filter(x => x.groupSlug === g.slug);
     const preview = gItems.slice(0, 4).map(it => `
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:4px 0;border-bottom:1px dotted var(--border)">
-        <a href="javascript:void(0)" onclick="openItem(${jsArg(it.id)})" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(it.title)}</a>
+        <a href="javascript:void(0)" onclick="openItem(${jsArg(it.id)})" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(it.label)}</a>
         <span class="badge ${typeBadgeClass(it.type)}">${esc(it.type)}</span>
       </div>`).join('');
     return `<div class="card" style="margin-bottom:0;display:flex;flex-direction:column">
       <div class="card-head">
-        <span class="card-title">${groupIcon(g, 15)}<span>${esc(g.name)}</span></span>
+        <span class="card-title">${groupIcon(g, 15)}<span>${esc(g.label)}</span></span>
         <span class="badge b-attr">${g.count} item${g.count === 1 ? '' : 's'}</span>
       </div>
       <div class="pad" style="flex:1;display:flex;flex-direction:column;gap:8px">
         ${g.description ? `<div class="muted" style="font-size:12px">${esc(g.description)}</div>` : ''}
         <div>${preview}${gItems.length > 4 ? `<div class="muted" style="font-size:11px;padding-top:5px">+ ${gItems.length - 4} more</div>` : ''}</div>
         <div style="margin-top:auto;padding-top:8px">
-          <button class="btn" onclick="switchTab(${jsArg(g.slug)}, null)"><span>Open ${esc(g.name)} Tab</span>${svgIcon('arrow-right', 13)}</button>
+          <button class="btn" onclick="switchTab(${jsArg(g.slug)}, null)"><span>Open ${esc(g.label)} Tab</span>${svgIcon('arrow-right', 13)}</button>
         </div>
       </div>
     </div>`;
   }).join('')}</div>` : '';
 
   const dirRows = filtered.map(it => `<tr>
-    <td><strong><a href="javascript:void(0)" onclick="openItem(${jsArg(it.id)})" style="display:inline-flex;align-items:center;gap:6px">${itemIcon(it, 13)}<span>${esc(it.title)}</span></a></strong>${it.description ? `<div class="muted" style="font-size:12px">${esc(it.description)}</div>` : ''}</td>
+    <td><strong><a href="javascript:void(0)" onclick="openItem(${jsArg(it.id)})" style="display:inline-flex;align-items:center;gap:6px">${itemIcon(it, 13)}<span>${esc(it.label)}</span></a></strong>${it.description ? `<div class="muted" style="font-size:12px">${esc(it.description)}</div>` : ''}</td>
     <td><button class="btn sec sm" onclick="switchTab(${jsArg(it.groupSlug)}, null)">${esc(it.group)}</button></td>
     <td><span class="badge ${typeBadgeClass(it.type)}">${esc(it.type)}</span></td>
     <td>${transportBadge(it)}</td>
-    <td>${it.ability ? `<span class="badge b-warn">${esc(it.ability)}</span>` : '<span class="muted">—</span>'}</td>
+    <td>${it.needs.map(n => `<span class="badge b-warn">${esc(n)}</span>`).join(' ') || '<span class="muted">—</span>'}</td>
     <td style="text-align:right"><button class="btn sm" onclick="openItem(${jsArg(it.id)})">Open</button></td>
   </tr>`).join('') || '<tr><td colspan="6" class="muted">No matching admin endpoints or RPCs.</td></tr>';
 
   document.getElementById('admin-main').innerHTML = `
     <h1>
-      <span class="h1-title">${svgIcon(filterType || 'layers', 18)}<span>${filterType ? esc(humanize(filterType)) + ' Panels' : esc(schema.title) + ' Overview'}</span> <span class="badge b-attr">${esc(schema.framework)} · .NET ${esc(schema.dotnetVersion || schema.dotnetVersion || '')}</span></span>
+      <span class="h1-title">${svgIcon(filterType || 'layers', 18)}<span>${filterType ? esc(humanize(filterType)) + ' Panels' : esc(schema.title) + ' Overview'}</span> <span class="badge b-attr">${esc(schema.framework)}</span></span>
       <div class="row">
         <label for="ov-search" class="muted" style="font-size:12px">Search</label>
         <input id="ov-search" name="ov-search" value="${esc(overviewQuery)}" placeholder="Filter endpoints, RPCs, groups..." style="width:240px" oninput="overviewQuery=this.value;renderOverview()">
-        <button class="btn sec" onclick="switchTab('docs', 'quickstart')">${svgIcon('book', 13)}<span>Admin Docs</span></button>
+        <button class="btn sec" onclick="switchTab('docs', 'functions')">${svgIcon('book', 13)}<span>Admin Docs</span></button>
       </div>
     </h1>
     <div class="grid">
       <div class="stat"><div class="label">Admin Items</div><div class="val">${schema.counts.total}</div></div>
       <div class="stat"><div class="label">Group Tabs</div><div class="val">${schema.counts.groups}</div></div>
       <div class="stat"><div class="label">HTTP Endpoints</div><div class="val">${schema.counts.endpoints}</div></div>
-      <div class="stat"><div class="label">RPC Functions</div><div class="val">${schema.counts.rpcs + schema.counts.adminRpcs}</div></div>
+      <div class="stat"><div class="label">Functions</div><div class="val">${schema.counts.functions}</div></div>
     </div>
     ${groupCards}
     <div class="card">
@@ -565,977 +553,103 @@ function copyDocCode(btn) {
 }
 window.copyDocCode = copyDocCode;
 
-function copyIconName(btn, key) {
-  if (navigator.clipboard && navigator.clipboard.writeText) {
-    navigator.clipboard.writeText(key).catch(() => {});
-  }
-  btn.classList.add('copied');
-  const label = btn.querySelector('span');
-  if (label) {
-    label.textContent = key + ' (copied)';
-    setTimeout(() => {
-      btn.classList.remove('copied');
-      label.textContent = key;
-    }, 1200);
-  }
-}
-window.copyIconName = copyIconName;
-
 function docCodeBlock(code) {
   return `<div class="code-wrap"><button type="button" class="btn sec sm copy-btn" onclick="copyDocCode(this)">${svgIcon('copy', 12)}<span>Copy</span></button><pre>${esc(code)}</pre></div>`;
 }
 
-function discoveryBadge(mode) {
-  if (mode === 'attribute') return '<span class="badge b-get">@Admin()</span>';
-  if (mode === 'registered') return '<span class="badge b-post">AdminRegistry.Register()</span>';
-  if (mode === 'convention') return '<span class="badge b-warn">convention</span>';
-  return `<span class="badge b-attr">${esc(mode || 'auto')}</span>`;
-}
-
 const DOC_SECTIONS = [
-  { id: 'quickstart', label: 'Quickstart & Architecture', icon: 'book', keywords: 'start overview architecture flow pipeline hash url setup hello' },
-  { id: 'discovery', label: 'Discovery & Live Inspector', icon: 'layers', keywords: 'discover route rpc admin_rpc register convention infer regex hidden autoDiscover includeAll inspector' },
-  { id: 'attributes', label: '@Admin() & Dart API', icon: 'terminal', keywords: 'attribute group register app admin options parameters constructor csharp api reference' },
-  { id: 'groups', label: 'Groups, Tabs & SVG Icons', icon: 'folder', keywords: 'tabs group order groupOrder slug icon svg gallery focus raw json refresh' },
-  { id: 'types', label: 'Panel Types & Return Shapes', icon: 'table', keywords: 'stats table chart log detail form action import custom json rows badge color status' },
-  { id: 'fields', label: 'Forms, Fields & Validation', icon: 'form', keywords: 'form input param select checkbox number date email password textarea json validate 422 errors path query body' },
-  { id: 'csv', label: 'CSV Import & Export', icon: 'upload', keywords: 'csv import export upload dropzone paste preview template dryRun UploadedFile multipart bom' },
-  { id: 'rbac', label: 'Permissions & RBAC', icon: 'shield', keywords: 'permission object role group user group granular access control isAllowed is_allowed jsx div component matrix wildcard' },
-  { id: 'security', label: 'Login, Auth & Troubleshooting', icon: 'key', keywords: 'login logout password auth ability guard production env localhost dev-login csrf headers rate limit troubleshoot faq' },
+  { id: 'functions', label: 'Adding Items', icon: 'terminal', keywords: 'admin annotation function endpoint group label order icon confirm register' },
+  { id: 'views', label: 'Views', icon: 'table', keywords: 'stats table chart log detail form action import custom rows csv export template' },
+  { id: 'inputs', label: 'Inputs & Errors', icon: 'form', keywords: 'form input adminfield select checkbox number date validate errors' },
+  { id: 'access', label: 'Sign-in & Permissions', icon: 'shield', keywords: 'login password ability guard production permission role group isallowed' },
 ];
 
-function renderSidebar(mainHtml, activeDocId = null, groupSlug = null, filterDocs = '') {
-  const q = String(filterDocs || '').trim().toLowerCase();
-  const visibleSections = q
-    ? DOC_SECTIONS.filter(s => (s.label + ' ' + s.keywords + ' ' + s.id).toLowerCase().includes(q))
-    : DOC_SECTIONS;
-
-  const docsVisible = groupSlug ? !!groupDocsOpen[groupSlug] : false;
-  const tabDocsPill = groupSlug
-    ? `<button type="button" class="side-docs-pill ${docsVisible ? 'active' : ''}" onclick="toggleGroupDocs(${jsArg(groupSlug)})" title="Toggle contextual docs for this tab">${docsVisible ? 'Hide Tab' : 'Tab Docs'}</button>`
-    : '';
-
-  const docsList = visibleSections.length
-    ? visibleSections.map(s => `<button class="nav ${activeDocId === s.id ? 'active' : ''}" onclick="switchTab('docs', ${jsArg(s.id)})"><span class="nav-label">${svgIcon(s.icon, 13)}<span>${esc(s.label)}</span></span></button>`).join('')
-    : `<div class="muted" style="padding:6px 10px;font-size:12px">No matching docs.</div>`;
-
+function renderSidebar(mainHtml, activeDocId = null) {
   document.getElementById('sidebar').innerHTML = `
     <div class="side-main">${mainHtml}</div>
     <div class="side-docs" aria-label="Documentation">
-      <div class="side-docs-head">
-        <span class="side-docs-title">${svgIcon('book', 13)}<span>Documentation</span></span>
-        ${tabDocsPill}
-      </div>
-      <div class="side-docs-list">${docsList}</div>
+      <div class="side-docs-head"><span class="side-docs-title">${svgIcon('book', 13)}<span>Documentation</span></span></div>
+      <div class="side-docs-list">${DOC_SECTIONS.map(s => `<button class="nav ${activeDocId === s.id ? 'active' : ''}" onclick="switchTab('docs', ${jsArg(s.id)})"><span class="nav-label">${svgIcon(s.icon, 13)}<span>${esc(s.label)}</span></span></button>`).join('')}</div>
     </div>`;
 }
 
-function renderDocs(sec = 'quickstart') {
-  const valid = DOC_SECTIONS.some(s => s.id === sec) ? sec : 'quickstart';
-  activeSub = valid;
-  const q = docsQuery.trim().toLowerCase();
-  const visibleSections = q
-    ? DOC_SECTIONS.filter(s => (s.label + ' ' + s.keywords + ' ' + s.id).toLowerCase().includes(q))
-    : DOC_SECTIONS;
+const DOC_TEXT = {
+  functions: () => `
+    <p>Mark a function or an endpoint in a <code>.lynd</code> file with <code>@Admin</code>, and it appears here, in the tab of its group.</p>
+    ${docCodeBlock(`/// All orders, newest first.
+@Admin(group: 'Orders', label: 'All orders', view: 'table', order: 1)
+List<Dict> adminOrders() => Db.table('orders').orderBy('id', 'DESC').get();
 
-  const items = schema.items || [];
+@Admin(group: 'Orders', label: 'Delete all', view: 'action', ability: 'orders.purge',
+  confirm: true, confirmMessage: 'Delete every order?')
+Dict adminPurge() => {'deleted': Db.table('orders').delete()};`)}
+    <p>Items can also come from Dart code, in the bootstrap file:</p>
+    ${docCodeBlock(`AdminRegistry.group('Orders', icon: 'tasks', description: 'What was sold', order: 1);
+AdminRegistry.register('orders.count', (args, request) => {'orders': Db.table('orders').count()},
+  group: 'Orders', label: 'Orders', view: 'stats');`)}
+    <p>Icons: ${Object.keys(ICONS).map(k => `<code>${esc(k)}</code>`).join(' ')}</p>`,
+  views: () => `
+    <div class="tbl-wrap"><table><thead><tr><th>view</th><th>Return</th></tr></thead><tbody>
+      <tr><td><code>table</code>, <code>log</code></td><td>A list of maps. It can be searched, sorted and saved as CSV</td></tr>
+      <tr><td><code>stats</code></td><td>A map: a number for each key, a table for each list of maps</td></tr>
+      <tr><td><code>detail</code></td><td>A map</td></tr>
+      <tr><td><code>chart</code></td><td>A list of <code>{'label': 'Open', 'value': 12}</code>, or a map of numbers</td></tr>
+      <tr><td><code>form</code>, <code>action</code>, <code>custom</code></td><td>Anything. They run when their button is pressed</td></tr>
+      <tr><td><code>import</code></td><td>A map. A parameter <code>rows</code> gets the rows of a CSV file</td></tr>
+    </tbody></table></div>
+    <p>Tables, logs, numbers, charts and details load by themselves, unless they need an input first.</p>
+    ${docCodeBlock(`@Admin(group: 'Orders', label: 'Import orders', view: 'import', sampleHeaders: ['item', 'total'])
+Dict adminImportOrders(List<dynamic> rows, [bool dryRun = false]) {
+  if (!dryRun) {
+    for (final row in rows) {
+      Db.table('orders').insert({'item': row['item'], 'total': toInt(row['total'])});
+    }
+  }
+  return {'imported': rows.length, 'dryRun': dryRun};
+}`)}`,
+  inputs: () => `
+    <p>Each parameter becomes an input that fits its type. <code>@AdminField</code> says more about one:</p>
+    ${docCodeBlock(`@AdminField('currency', label: 'Currency', options: ['EUR', 'USD'])
+@AdminField('rate', label: 'Exchange rate', placeholder: '1.08', help: 'Per euro')
+@Admin(group: 'Prices', label: 'Set a rate', view: 'form')
+Dict setRate(String currency, double rate) {
+  final clean = validate({'rate': rate}, {'rate': 'required|numeric|min:0'});
+  return {'currency': currency, 'rate': clean['rate']};
+}`)}
+    <p>Errors of <code>validate</code> are shown at their inputs.</p>`,
+  access: () => `
+    <p>Who may use this console is decided by <code>app.admin(...)</code> in the bootstrap file, or by a password in the environment:</p>
+    ${docCodeBlock(`app.admin(title: 'Shop admin', ability: 'admin.access');
+
+// or, in .env: LYN_ADMIN_USER=admin  LYN_ADMIN_PASSWORD_HASH=...`)}
+    <p>In production the app doesn't start while neither is set. An item's <code>ability</code>, and the <code>@Auth</code> and
+      <code>@Permission</code> of its function, are asked for as well: items you may not use aren't listed.</p>
+    <p>Under Access Control, roles hold permissions, and groups hold roles and users. Whoever can use this console can change them.</p>
+    ${docCodeBlock(`<button permission="orders.delete">Delete</button>
+
+@Permission('orders.view', label: 'See orders', group: 'Orders')
+Dict orders() => {'orders': Db.table('orders').get()};
+
+if (isAllowed('orders.edit')) { /* ... */ }`)}`,
+};
+
+function renderDocs(sec) {
+  const at = Math.max(0, DOC_SECTIONS.findIndex(s => s.id === sec));
+  const section = DOC_SECTIONS[at];
+  activeSub = section.id;
   const groups = schema.groups || [];
-  let side = `
+  renderSidebar(`
     <div class="side-group">Overview</div>
-    <button class="nav" onclick="switchTab('overview', null)"><span class="nav-label">${svgIcon('layers', 14)}<span>All Groups &amp; Items</span></span><span class="nav-count">${items.length}</span></button>
-  `;
-  if (groups.length) {
-    side += `<div class="side-group">Group Tabs</div>`;
-    for (const g of groups) {
-      side += `<button class="nav" onclick="switchTab(${jsArg(g.slug)}, null)"><span class="nav-label">${groupIcon(g, 14)}<span>${esc(g.name)}</span></span><span class="nav-count">${g.count}</span></button>`;
-    }
-  }
-  renderSidebar(side, valid, null, docsQuery);
-
-  const idx = DOC_SECTIONS.findIndex(s => s.id === valid);
-  const prevSec = idx > 0 ? DOC_SECTIONS[idx - 1] : null;
-  const nextSec = idx >= 0 && idx < DOC_SECTIONS.length - 1 ? DOC_SECTIONS[idx + 1] : null;
-  const allItems = schema.items || [];
-  const iconKeys = ['dashboard','users','tasks','settings','table','stats','chart','form','action','log','detail','import','upload','download','shield','database','mail','key','layers','folder','terminal','spreadsheet','book'];
-
-  let content = '';
-  if (valid === 'quickstart') {
-    content = `
-      <div class="grid">
-        <div class="stat"><div class="label">Discovered Items</div><div class="val">${schema.counts.total}</div></div>
-        <div class="stat"><div class="label">HTTP Endpoints</div><div class="val">${schema.counts.endpoints}</div></div>
-        <div class="stat"><div class="label">RPC + Admin RPC</div><div class="val">${schema.counts.rpcs + schema.counts.adminRpcs}</div></div>
-        <div class="stat"><div class="label">Active Group Tabs</div><div class="val">${schema.counts.groups}</div></div>
-        <div class="stat"><div class="label">Security Mode</div><div class="val" style="font-size:16px">${esc(schema.mode)}</div></div>
-      </div>
-
-      <div class="card">
-        <div class="card-head"><span>How Lyn Admin Works End-to-End</span><span>Zero boilerplate UI</span></div>
-        <div class="pad">
-          <p class="muted" style="margin-top:0">Lyn Admin inspects your compiled <code>.lynd</code> methods, <code>[Route]</code> endpoints, RPCs, and <code>AdminRegistry.Register()</code> callables via .NET reflection, builds a typed JSON schema at <code>GET ${esc(schema.prefix)}/api/schema</code>, organizes items into top-level group tabs, and renders native interactive controls for each declared type.</p>
-          <div class="doc-flow">
-            <div class="doc-step">
-              <div class="doc-step-title">${svgIcon('terminal', 13)}<span>1. Declare</span></div>
-              <div class="doc-step-body">Add <code>@Admin(...)]</code> to any <code>.lynd</code> endpoint/RPC, follow <code>/api/admin/*</code> conventions, or call <code>AdminRegistry.Register()</code>.</div>
-            </div>
-            <div class="doc-arrow">${svgIcon('arrow-right', 15)}</div>
-            <div class="doc-step">
-              <div class="doc-step-title">${svgIcon('layers', 13)}<span>2. Reflect &amp; Group</span></div>
-              <div class="doc-step-body">Parameters, Dart types, XML doc summaries, <code>[Auth]</code> / <code>[Permission]</code> gates, and <code>AdminGroups.Define()</code> metadata are extracted automatically.</div>
-            </div>
-            <div class="doc-arrow">${svgIcon('arrow-right', 15)}</div>
-            <div class="doc-step">
-              <div class="doc-step-title">${svgIcon('table', 13)}<span>3. Render by Type</span></div>
-              <div class="doc-step-body">Each tab renders live KPI cards, searchable tables, charts, forms, CSV importers, logs, detail views, and confirmed actions.</div>
-            </div>
-            <div class="doc-arrow">${svgIcon('arrow-right', 15)}</div>
-            <div class="doc-step">
-              <div class="doc-step-title">${svgIcon('shield', 13)}<span>4. Invoke Safely</span></div>
-              <div class="doc-step-body">Every call enforces session auth, <code>X-Lyn-Admin</code> CSRF, per-item abilities, plus the function's own <code>[Auth]</code> &amp; <code>[RateLimit]</code>.</div>
-            </div>
-          </div>
-          <div class="doc-callout ok">
-            <strong>Available on every tab:</strong> Open any group tab and click <strong>Tab Docs</strong> in its header (or <strong>Documentation</strong> in the left sidebar) to inspect why each item in that tab appeared, copy its <code>AdminGroups.Define(...)</code> config, or jump straight to the matching guide.
-          </div>
-        </div>
-      </div>
-
-      <div class="card">
-        <div class="card-head"><span>60-Second Complete Starter Example</span><span>Program.cs + ui/api/endpoints.lynd</span></div>
-        <div class="pad">
-          <div class="doc-sub">${svgIcon('folder', 14)}<span>Step 1 — Configure group tabs &amp; security in Program.cs</span></div>
-          ${docCodeBlock(`<?php
-use Lyn\\Admin;
-
-// Optional: define tab order, SVG icons, and subtitles once
-AdminGroups.Define('Dashboard', icon: 'dashboard', order: 1, description: 'Live health, KPIs, and charts');
-AdminGroups.Define('Users', icon: 'users', order: 2, description: 'Accounts, roles, and bulk CSV import');
-AdminGroups.Define('Operations', icon: 'settings', order: 3, description: 'Diagnostics and maintenance jobs');
-
-// In development, lyn serve / $app->hot() mounts /_lyn/admin automatically.
-// In production, call app.Admin(ability: 'admin', title: 'Acme Admin');`)}
-          <div class="doc-sub">${svgIcon('terminal', 14)}<span>Step 2 — Annotate endpoints or admin-only functions in any .lyn file</span></div>
-          ${docCodeBlock(`<?php
-namespace App\\Ui\\Api;
-
-use Lyn\\Admin;
-use Lyn\\Auth;
-use Lyn\\Db\\Db;
-use Lyn\\Http\\UploadedFile;
-use Lyn\\Route;
-
-#@Admin(group: 'Dashboard', type: AdminType.Stats, title: 'Workspace KPIs', order: 1)]
-#@Route('/api/admin/kpis')]
-function admin_kpis(): array
-{
-    return [
-        'healthy' => true,
-        'users' => Db::table('users')->count(),
-        'openOrders' => Db::table('orders')->where('status', 'open')->count(),
-    ];
-}
-
-#@Admin(
-    group: 'Users',
-    type: AdminType.Table,
-    title: 'All Users',
-    order: 1,
-    columns: ['id', 'name', 'email', 'role'],
-    fields: ['role' => ['type' => 'select', 'options' => ['admin', 'lead', 'member']]],
-)]
-#@Route('/api/admin/users')]
-function list_admin_users(string $role = '', string $search = ''): array
-{
-    $q = Db::table('users');
-    if ($role !== '') {
-        $q = $q->where('role', $role);
-    }
-    return ['items' => $q->get()];
-}
-
-// Admin-only RPC: no #[Route], no UI callers -> NEVER exposed on public /_lyn/rpc!
-#@Admin(
-    group: 'Users',
-    type: AdminType.Form,
-    title: 'Create User',
-    order: 2,
-    submitLabel: 'Create Account',
-    fields: ['role' => ['type' => 'select', 'options' => ['member', 'lead', 'admin']]],
-)]
-#@Auth('admin')]
-function create_admin_user(string $name, string $email, string $role = 'member'): array
-{
-    $clean = validate(
-        ['name' => trim($name), 'email' => strtolower(trim($email))],
-        ['name' => 'required|min:2', 'email' => 'required|email'],
-    );
-    $id = (int) Db::table('users')->insertGetId([...$clean, 'role' => $role]);
-    return ['id' => $id, ...$clean, 'role' => $role];
-}`)}
-          <div class="doc-sub">${svgIcon('layers', 14)}<span>Deep-Linkable Hash URLs</span></div>
-          <p class="muted" style="margin:4px 0 0">Every screen updates the URL hash so views can be bookmarked or shared: <code>${esc(schema.prefix)}#overview</code>, <code>${esc(schema.prefix)}#&lt;group-slug&gt;</code>, <code>${esc(schema.prefix)}#&lt;group-slug&gt;/item:&lt;id&gt;</code> (focused card), and <code>${esc(schema.prefix)}#docs/&lt;section&gt;</code>.</p>
-        </div>
-      </div>`;
-  } else if (valid === 'discovery') {
-    const liveRows = allItems.map(it => `<tr>
-      <td><strong><a href="javascript:void(0)" onclick="openItem(${jsArg(it.id)})" style="display:inline-flex;align-items:center;gap:6px">${itemIcon(it, 13)}<span>${esc(it.title)}</span></a></strong></td>
-      <td>${discoveryBadge(it.discovery)}</td>
-      <td><button class="btn sec sm" onclick="switchTab(${jsArg(it.groupSlug)}, null)">${esc(it.group)}</button></td>
-      <td><span class="badge ${typeBadgeClass(it.type)}">${esc(it.type)}</span></td>
-      <td>${it.autoLoad ? '<span class="badge b-get">Yes</span>' : '<span class="badge b-attr">Manual</span>'}</td>
-      <td>${transportBadge(it)}</td>
-      <td>${it.ability ? `<span class="badge b-warn">${esc(it.ability)}</span>` : '<span class="muted">—</span>'}</td>
-      <td><code>${esc(it.source || '—')}</code></td>
-    </tr>`).join('') || '<tr><td colspan="8" class="muted">No items currently discovered.</td></tr>';
-
-    content = `
-      <div class="card">
-        <div class="card-head"><span>Live Discovery Inspector — Why Each Item Appears in This App</span><span>${allItems.length} discovered</span></div>
-        <div class="tbl-wrap"><table>
-          <thead><tr><th>Item</th><th>Discovered Via</th><th>Group Tab</th><th>Type</th><th>Auto-Load</th><th>Transport</th><th>Gate</th><th>Source</th></tr></thead>
-          <tbody>${liveRows}</tbody>
-        </table></div>
-      </div>
-
-      <div class="card">
-        <div class="card-head"><span>4 Ways Endpoints &amp; RPCs Enter ${esc(schema.prefix)}</span></div>
-        <div class="tbl-wrap"><table>
-          <thead><tr><th>Source</th><th>Item ID Prefix</th><th>Invocation Transport</th><th>How to Declare</th><th>Publicly Exposed?</th></tr></thead>
-          <tbody>
-            <tr>
-              <td><strong>1. HTTP Endpoints</strong></td>
-              <td><code>endpoint:METHOD:/path</code></td>
-              <td>Direct HTTP <code>GET</code> / <code>POST</code> / <code>PUT</code> / <code>PATCH</code> / <code>DELETE</code> (or <code>multipart/form-data</code> for uploads)</td>
-              <td>Add <code>@Admin(...)]</code> alongside <code>#@Route('/api/...')]</code> on any plain function in a <code>.lynd</code> file.</td>
-              <td>At its <code>[Route]</code> URL</td>
-            </tr>
-            <tr>
-              <td><strong>2. Public RPC Functions</strong></td>
-              <td><code>rpc:Namespace\\fn</code></td>
-              <td><code>POST ${esc(schema.rpcPath || '/_lyn/rpc')}</code></td>
-              <td>Add <code>@Admin(...)]</code> to any server function called by a browser event handler.</td>
-              <td>Via <code>${esc(schema.rpcPath || '/_lyn/rpc')}</code></td>
-            </tr>
-            <tr>
-              <td><strong>3. Admin-Only .lyn Functions</strong></td>
-              <td><code>admin_rpc:Namespace\\fn</code></td>
-              <td><code>POST ${esc(schema.prefix)}/api/invoke</code></td>
-              <td>Add <code>@Admin(...)]</code> to a plain <code>.lynd</code> function with <em>no</em> <code>[Route]</code> and <em>no</em> UI callers.</td>
-              <td><span class="badge b-get">Admin Only</span> (never on <code>/_lyn/rpc</code>)</td>
-            </tr>
-            <tr>
-              <td><strong>4. Programmatic Callables</strong></td>
-              <td><code>registered:id</code></td>
-              <td><code>POST ${esc(schema.prefix)}/api/invoke</code></td>
-              <td>Call <code>AdminRegistry.Register('id', fn (...) => ..., ...)</code> in <code>Program.cs</code> or any PHP service.</td>
-              <td><span class="badge b-get">Admin Only</span></td>
-            </tr>
-          </tbody>
-        </table></div>
-      </div>
-
-      <div class="card">
-        <div class="card-head"><span>Automatic Convention Discovery &amp; Smart Inference</span><span>autoDiscover: true</span></div>
-        <div class="pad">
-          <div class="doc-sub">${svgIcon('layers', 14)}<span>Zero-Config Convention Matching</span></div>
-          <p class="muted" style="margin:0 0 8px">Even without an explicit <code>@Admin()</code> attribute, any <code>[Route]</code> endpoint or public RPC is auto-discovered when <strong>any</strong> of these match:</p>
-          <ul style="margin:0 0 14px;padding-left:20px;line-height:1.8">
-            <li>Route path equals or starts with <code>/admin</code> or <code>/api/admin</code>, or contains <code>/admin/</code></li>
-            <li>Function short name starts with <code>admin_</code>, or its namespace contains <code>\\Admin\\</code></li>
-            <li>Function carries <code>#@Auth('...admin...')]</code> (any ability name containing <code>admin</code>)</li>
-          </ul>
-          <div class="doc-callout">
-            <strong>Plain helper safety:</strong> Plain <code>.lynd</code> functions with neither <code>[Route]</code> nor JSX callers are <strong>never</strong> guessed by convention — they only appear when explicitly annotated with <code>@Admin(...)]</code>.
-          </div>
-
-          <div class="doc-sub">${svgIcon('terminal', 14)}<span>How Unspecified Metadata Is Inferred</span></div>
-          <div class="tbl-wrap" style="border:1px solid var(--border);border-radius:3px;margin:8px 0 14px"><table>
-            <thead><tr><th>Property</th><th>Inference Rule When Omitted</th></tr></thead>
-            <tbody>
-              <tr><td><code>group</code></td><td>First non-placeholder URL segment after skipping leading <code>api</code> / <code>admin</code> (e.g. <code>/api/admin/reports/summary</code> → <strong>Reports</strong>); for RPCs, the last namespace segment (skipping <code>Ui</code>, <code>Api</code>, <code>Actions</code>, <code>Admin</code>); fallback <strong>General</strong>.</td></tr>
-              <tr><td><code>type</code></td><td>
-                1) <code>UploadedFile</code> + <code>import|csv|bulk</code> (or <code>import_*</code>) → <code>import</code><br>
-                2) Name matches <code>stats|metrics|kpi|summary|overview|counts</code> → <code>stats</code><br>
-                3) Name matches <code>audit|log|logs|activity|activities|events|feed|history</code> → <code>log</code><br>
-                4) Name matches <code>chart|breakdown|series|trend|distribution</code> → <code>chart</code><br>
-                5) Name matches <code>health|status|info|config|detail|inspect|get_|show_</code> → <code>detail</code><br>
-                6) HTTP <code>GET</code> or <code>list_|all_|search_|find_|browse_|fetch_</code> → <code>table</code><br>
-                7) HTTP <code>DELETE</code> or <code>delete_|remove_|purge_|prune_|clear_|reset_|flush_|run_|trigger_|dispatch_|revoke_|suspend_|ban_</code> → <code>action</code><br>
-                8) Otherwise: <code>form</code> if it accepts parameters, else <code>action</code>.
-              </td></tr>
-              <tr><td><code>danger</code> &amp; <code>confirm</code></td><td>Auto-enabled for HTTP <code>DELETE</code> or names matching <code>delete|remove|purge|prune|flush|revoke|reset|drop|destroy|ban|suspend</code>, with default prompt <code>"Are you sure you want to run &lt;Title&gt;?"</code>.</td></tr>
-              <tr><td><code>title</code></td><td>Humanized short function name (e.g. <code>list_admin_users</code> → <strong>List Admin Users</strong>).</td></tr>
-              <tr><td><code>description</code></td><td>First non-tag summary line extracted from the function's <code>/** PHPDoc */</code> comment.</td></tr>
-              <tr><td><code>autoLoad</code></td><td><code>true</code> by default for <code>table</code>, <code>stats</code>, <code>log</code>, <code>detail</code>, and <code>chart</code> <strong>only when the function has no required parameters without defaults</strong>; <code>false</code> for <code>form</code>, <code>action</code>, <code>import</code>, <code>custom</code>.</td></tr>
-              <tr><td><code>ability</code></td><td>Falls back to the function's <code>#@Auth('ability')]</code> attribute automatically if <code>#@Admin(ability: ...)]</code> is omitted.</td></tr>
-            </tbody>
-          </table></div>
-
-          <div class="doc-sub">${svgIcon('shield', 14)}<span>Controlling Discovery Scope</span></div>
-          ${docCodeBlock(`<?php
-use Lyn\\Admin;
-use Lyn\\Route;
-
-// 1. Exclude a specific /api/admin/* route from /_lyn/admin
-#@Admin(hidden: true)]
-#@Route('/api/admin/internal-webhook', method: 'POST')]
-function internal_webhook(): array { return ['ok' => true]; }
-
-// 2. Require explicit @Admin() attributes only (disable convention guessing)
-app.Admin(ability: 'admin', autoDiscover: false);
-
-// 3. Surface EVERY endpoint and RPC in the entire application
-app.Admin(ability: 'admin', includeAll: true);`)}
-        </div>
-      </div>`;
-  } else if (valid === 'attributes') {
-    content = `
-      <div class="card">
-        <div class="card-head"><span>#@Admin(...)] Attribute Reference</span><span>Lyn\\Admin (all 15 named parameters)</span></div>
-        <div class="tbl-wrap"><table>
-          <thead><tr><th>Parameter</th><th>Type</th><th>Default</th><th>Behavior</th></tr></thead>
-          <tbody>
-            <tr><td><code>group</code></td><td><code>string</code></td><td><code>'General'</code></td><td>Top-level tab name. Every distinct group becomes a tab in the topbar.</td></tr>
-            <tr><td><code>type</code></td><td><code>string</code></td><td><code>AdminType.Action</code></td><td>Renderer: <code>table</code>, <code>stats</code>, <code>chart</code>, <code>log</code>, <code>detail</code>, <code>form</code>, <code>import</code>, <code>action</code>, or <code>custom</code>.</td></tr>
-            <tr><td><code>title</code></td><td><code>?string</code></td><td><code>null</code></td><td>Card &amp; sidebar display title. Defaults to humanized function name.</td></tr>
-            <tr><td><code>description</code></td><td><code>string</code></td><td><code>''</code></td><td>Subtitle under the card header. Falls back to the first line of the function's PHPDoc.</td></tr>
-            <tr><td><code>icon</code></td><td><code>string</code></td><td><code>''</code></td><td>Built-in SVG icon key (e.g. <code>'upload'</code>, <code>'users'</code>, <code>'shield'</code>). Defaults to the panel type's icon.</td></tr>
-            <tr><td><code>order</code></td><td><code>int</code></td><td><code>100</code></td><td>Sort priority within its group tab (lower numbers appear first; ties sort by title).</td></tr>
-            <tr><td><code>groupOrder</code></td><td><code>?int</code></td><td><code>null</code></td><td>Optional tab-level sort priority when not explicitly configured via <code>AdminGroups.Define()</code>.</td></tr>
-            <tr><td><code>ability</code></td><td><code>?string</code></td><td><code>null</code></td><td>Per-item <code>LynAuth.Can($ability)</code> gate. Hides item from schema &amp; blocks direct invoke with HTTP 403. Falls back to <code>[Auth]</code>.</td></tr>
-            <tr><td><code>fields</code></td><td><code>array</code></td><td><code>[]</code></td><td>Per-parameter UI overrides keyed by PHP parameter name (<code>type</code>, <code>label</code>, <code>options</code>, <code>placeholder</code>, <code>help</code>, <code>default</code>, <code>required</code>, <code>min</code>, <code>max</code>, <code>step</code>, <code>rows</code>).</td></tr>
-            <tr><td><code>columns</code></td><td><code>list&lt;string&gt;</code></td><td><code>[]</code></td><td>Preferred column order for <code>AdminType.Table</code> (remaining columns append after), and CSV header columns for <code>AdminType.Import</code>'s <strong>Download Template CSV</strong> button.</td></tr>
-            <tr><td><code>confirm</code></td><td><code>?string</code></td><td><code>null</code></td><td>Displays an inline amber confirmation bar with this message before invoking.</td></tr>
-            <tr><td><code>danger</code></td><td><code>bool</code></td><td><code>false</code></td><td>Styles the submit button red (<code>.btn.danger</code>) for destructive operations.</td></tr>
-            <tr><td><code>autoLoad</code></td><td><code>?bool</code></td><td><code>null</code></td><td><code>null</code> auto-loads read-only types without required args. Set <code>true</code> or <code>false</code> to override explicitly.</td></tr>
-            <tr><td><code>submitLabel</code></td><td><code>?string</code></td><td><code>null</code></td><td>Custom button label (defaults: <code>Load</code>, <code>Fetch</code>, <code>Submit</code>, <code>Run Action</code>, <code>Import CSV</code>, <code>Execute</code>).</td></tr>
-            <tr><td><code>hidden</code></td><td><code>bool</code></td><td><code>false</code></td><td>Excludes the endpoint/RPC from <code>/_lyn/admin</code> even when convention discovery or <code>includeAll</code> matches.</td></tr>
-          </tbody>
-        </table></div>
-      </div>
-
-      <div class="card">
-        <div class="card-head"><span>Programmatic APIs — AdminGroups.Define() &amp; AdminRegistry.Register()</span><span>For Program.cs &amp; plain PHP services</span></div>
-        <div class="pad">
-          <p class="muted" style="margin-top:0">Use <code>AdminGroups.Define()</code> to configure tab metadata in one place, and <code>AdminRegistry.Register()</code> to expose closures, static methods, or service callables that live outside <code>.lynd</code> files:</p>
-          ${docCodeBlock(`<?php
-use Lyn\\Admin;
-
-// Configure tab order, SVG icon, and subtitle
-AdminGroups.Define(
-    name: 'Operations',
-    icon: 'settings',
-    order: 40,
-    description: 'Cache flushing, queue maintenance, and diagnostics',
-);
-
-// Register any Dart delegate directly (accepts all @Admin() options except Hidden)
-AdminRegistry.Register(
-    id: 'flush_app_cache',
-    handler: static fn (string $tag = 'all', bool $dryRun = false): array => [
-        'tag' => $tag,
-        'dryRun' => $dryRun,
-        'flushedKeys' => $dryRun ? 0 : 142,
-    ],
-    group: 'Operations',
-    type: AdminType.Action,
-    title: 'Flush Application Cache',
-    description: 'Clear compiled cache entries by tag',
-    icon: 'terminal',
-    order: 10,
-    ability: 'admin',
-    fields: [
-        'tag' => ['type' => 'select', 'options' => ['all', 'routes', 'views', 'queries']],
-        'dryRun' => ['type' => 'checkbox', 'label' => 'Preview without clearing'],
-    ],
-    confirm: 'Flush selected cache entries now?',
-    danger: true,
-    submitLabel: 'Flush Cache',
-);`)}
-        </div>
-      </div>
-
-      <div class="card">
-        <div class="card-head"><span>Mounting &amp; Configuring app.Admin(...)</span><span>All 10 parameters</span></div>
-        <div class="tbl-wrap"><table>
-          <thead><tr><th>Parameter</th><th>Type</th><th>Default</th><th>Description</th></tr></thead>
-          <tbody>
-            <tr><td><code>guard</code></td><td><code>?callable(Request): bool</code></td><td><code>null</code></td><td>Custom request predicate. Must return strictly <code>true</code>; otherwise returns 403.</td></tr>
-            <tr><td><code>ability</code></td><td><code>?string</code></td><td><code>null</code></td><td>Requires <code>LynAuth.Can($ability)</code>. Unauthenticated users see the login screen (or redirect if <code>builtInLogin: false</code>).</td></tr>
-            <tr><td><code>authenticate</code></td><td><code>?callable(string, string, Request)</code></td><td><code>null</code></td><td>Custom login verifier returning a user array, <code>true</code>, or <code>null</code>/<code>false</code>.</td></tr>
-            <tr><td><code>title</code></td><td><code>string</code></td><td><code>'Lyn Admin'</code></td><td>Console title displayed in the topbar, page <code>&lt;title&gt;</code>, and login card.</td></tr>
-            <tr><td><code>builtInLogin</code></td><td><code>bool</code></td><td><code>true</code></td><td>Render the built-in Studio-styled login page vs. HTTP 302 redirecting guests to <code>Auth::loginRedirect()</code>.</td></tr>
-            <tr><td><code>requireLogin</code></td><td><code>?bool</code></td><td><code>null</code></td><td>Force login even in dev loopback mode (<code>true</code>) or let loopback dev browse directly (<code>false</code>). Default <code>null</code> auto-enables login when an auth backend is configured.</td></tr>
-            <tr><td><code>autoDiscover</code></td><td><code>bool</code></td><td><code>true</code></td><td>Enable zero-config discovery for <code>/api/admin*</code>, <code>admin_*</code>, <code>\\Admin\\</code>, and <code>#@Auth('...admin...')]</code>.</td></tr>
-            <tr><td><code>includeAll</code></td><td><code>bool</code></td><td><code>false</code></td><td>Discover every endpoint and public RPC in the project (except those with <code>hidden: true</code>).</td></tr>
-            <tr><td><code>allowedHosts</code></td><td><code>list&lt;string&gt;</code></td><td><code>[]</code></td><td>Explicit Host header allow-list (merged with comma-separated <code>LYN_ADMIN_HOSTS</code> env var).</td></tr>
-            <tr><td><code>prefix</code></td><td><code>string</code></td><td><code>'/_lyn/admin'</code></td><td>Custom mount URL prefix (e.g. <code>'/internal/admin'</code>).</td></tr>
-          </tbody>
-        </table></div>
-      </div>`;
-  } else if (valid === 'groups') {
-    content = `
-      <div class="card">
-        <div class="card-head"><span>Grouping Items into Tabs &amp; Sort Precedence</span></div>
-        <div class="pad">
-          <p class="muted" style="margin-top:0">Every distinct <code>group:</code> value becomes a top-level tab in the topbar and a clickable card on the Overview screen. Group names are matched case-insensitively when merging <code>AdminGroups.Define(...)</code> metadata with item attributes.</p>
-          <div class="doc-sub">${svgIcon('layers', 14)}<span>Sorting Rules</span></div>
-          <ul style="margin:4px 0 14px;padding-left:20px;line-height:1.8">
-            <li><strong>Tab order:</strong> <code>AdminGroups.Define(..., order: N)</code> wins first; otherwise the lowest <code>groupOrder</code> among items in that group; otherwise the lowest item <code>order</code>; ties break alphabetically by group name.</li>
-            <li><strong>Item order inside a tab:</strong> Ascending <code>order</code> (default <code>100</code>), then alphabetical by <code>title</code>.</li>
-            <li><strong>Auto-icon fallback:</strong> When <code>icon</code> is omitted, group tabs infer an SVG icon from their name: <code>dash</code>/<code>over</code> → <code>dashboard</code>, <code>user</code>/<code>team</code>/<code>member</code> → <code>users</code>, <code>task</code>/<code>audit</code>/<code>order</code> → <code>tasks</code>, <code>op</code>/<code>maint</code>/<code>sys</code>/<code>set</code> → <code>settings</code>, <code>mail</code>/<code>notif</code> → <code>mail</code>, <code>db</code>/<code>data</code> → <code>database</code>, else <code>folder</code>.</li>
-          </ul>
-          ${docCodeBlock(`<?php
-use Lyn\\Admin;
-
-// Define tabs cleanly once in Program.cs
-AdminGroups.Define('Dashboard', icon: 'dashboard', order: 1, description: 'Real-time KPIs and breakdowns');
-AdminGroups.Define('Users & Team', icon: 'users', order: 2, description: 'Manage accounts, roles, and CSV import');
-AdminGroups.Define('Tasks & Audit', icon: 'tasks', order: 3, description: 'Directory search and audit stream');
-AdminGroups.Define('Operations', icon: 'settings', order: 4, description: 'Diagnostics and maintenance commands');`)}
-        </div>
-      </div>
-
-      <div class="card">
-        <div class="card-head"><span>Interactive Built-in SVG Icon Gallery</span><span>${iconKeys.length} icons · click any icon to copy key</span></div>
-        <div class="pad">
-          <p class="muted" style="margin-top:0">Lyn Admin uses crisp inline SVG icons only (zero emojis). Click any tile below to copy its icon name for <code>AdminGroups.Define(..., icon: '...')</code> or <code>#@Admin(icon: '...')]</code>:</p>
-          <div class="icon-grid">${iconKeys.map(k => `<button type="button" class="icon-tile" onclick="copyIconName(this, ${jsArg(k)})" title="Click to copy '${esc(k)}'">${svgIcon(k, 16)}<span>${esc(k)}</span></button>`).join('')}</div>
-        </div>
-      </div>
-
-      <div class="card">
-        <div class="card-head"><span>Tab Ergonomics &amp; Automatic Sibling Refresh</span></div>
-        <div class="pad">
-          <ul style="margin:0;padding-left:20px;line-height:1.85">
-            <li><strong>Automatic sibling refresh:</strong> Whenever a <code>form</code>, <code>action</code>, or <code>import</code> succeeds inside a group tab, every auto-loaded read panel (<code>table</code>, <code>stats</code>, <code>chart</code>, <code>log</code>, <code>detail</code>) in that same group automatically re-fetches so your UI stays immediately in sync.</li>
-            <li><strong>Focus mode:</strong> Click <strong>Focus</strong> on any card (or select an item in the left sidebar) to isolate that single endpoint/RPC with a bookmarkable URL hash (<code>#group/item:...</code>).</li>
-            <li><strong>Raw JSON inspection:</strong> Every executed panel includes a <strong>Raw JSON</strong> / <strong>View Rendered</strong> toggle plus HTTP status code and latency timing (<code>HTTP 200 · 14.2 ms</code>).</li>
-            <li><strong>Contextual Tab Docs:</strong> Click <strong>Tab Docs</strong> in any group tab header to inspect the exact items, configuration, and copyable boilerplate for that tab.</li>
-          </ul>
-        </div>
-      </div>`;
-  } else if (valid === 'types') {
-    content = `
-      <div class="card">
-        <div class="card-head"><span>All 9 Admin Panel Types</span><span>Lyn\\Admin constants</span></div>
-        <div class="tbl-wrap"><table>
-          <thead><tr><th>Constant</th><th>Value</th><th>Default Auto-Load</th><th>Rendered UI</th><th>Expected Return Shape</th></tr></thead>
-          <tbody>
-            <tr><td><code>AdminType.Stats</code></td><td><code>'stats'</code></td><td><span class="badge b-get">Yes</span></td><td>KPI stat grid + boolean colors + nested sub-tables</td><td>Flat scalar object + optional nested arrays of row objects</td></tr>
-            <tr><td><code>AdminType.Table</code></td><td><code>'table'</code></td><td><span class="badge b-get">Yes</span></td><td>Searchable, sortable, paginated (25/pg) table + Export/Import CSV</td><td>Array of row objects, or wrapper with <code>items</code>/<code>data</code>/<code>rows</code>/etc.</td></tr>
-            <tr><td><code>AdminType.Chart</code></td><td><code>'chart'</code></td><td><span class="badge b-get">Yes</span></td><td>Proportional horizontal bars with share % &amp; optional custom colors</td><td>List of <code>{label, value, color?}</code> or flat <code>{key: number}</code> map</td></tr>
-            <tr><td><code>AdminType.Log</code></td><td><code>'log'</code></td><td><span class="badge b-get">Yes</span></td><td>Chronological audit stream with live log filter &amp; status badges</td><td>Array of event/log objects (same unwrapping as <code>TABLE</code>)</td></tr>
-            <tr><td><code>AdminType.Detail</code></td><td><code>'detail'</code></td><td><span class="badge b-get">Yes</span></td><td>Two-column key/value property inspector + nested JSON blocks</td><td>Associative JSON object</td></tr>
-            <tr><td><code>AdminType.Form</code></td><td><code>'form'</code></td><td><span class="badge b-warn">No</span></td><td>Auto-generated typed form + HTTP 422 inline field errors</td><td>Any JSON object/array (refreshes sibling auto-load panels)</td></tr>
-            <tr><td><code>AdminType.Import</code></td><td><code>'import'</code></td><td><span class="badge b-warn">No</span></td><td>.csv dropzone, Paste CSV, live preview, Download Template, Dry Run</td><td>Summary object (rendered as KPI stats + nested error/created tables)</td></tr>
-            <tr><td><code>AdminType.Action</code></td><td><code>'action'</code></td><td><span class="badge b-warn">No</span></td><td>Operational trigger + optional <code>danger</code> button &amp; inline <code>confirm</code></td><td>Any JSON summary (refreshes sibling auto-load panels)</td></tr>
-            <tr><td><code>AdminType.Custom</code></td><td><code>'custom'</code></td><td><span class="badge b-warn">No</span></td><td>Smart fallback (table if rows, detail if object, else JSON)</td><td>Any JSON value</td></tr>
-          </tbody>
-        </table></div>
-      </div>
-
-      <div class="doc-grid2">
-        <div class="card" style="margin-bottom:0">
-          <div class="card-head"><span>AdminType.Stats Return Shape</span><span class="badge b-get">stats</span></div>
-          <div class="pad">
-            <p class="muted" style="margin-top:0">Top-level scalar properties render as KPI <code>.stat</code> cards (booleans color green <strong>Yes</strong> / red <strong>No</strong>). Any top-level array of objects automatically renders below as a labeled breakdown table:</p>
-            ${docCodeBlock(`return [
-    'ok' => true,
-    'totalUsers' => 48,
-    'completionPct' => 84,
-    // Optional nested array -> automatic sub-table!
-    'columns' => [
-        ['name' => 'In Progress', 'count' => 4, 'exceeded' => true],
-        ['name' => 'Done',        'count' => 19, 'exceeded' => false],
-    ],
-];`)}
-          </div>
-        </div>
-        <div class="card" style="margin-bottom:0">
-          <div class="card-head"><span>AdminType.Table &amp; AdminType.Log Return Shape</span><span class="badge b-post">table / log</span></div>
-          <div class="pad">
-            <p class="muted" style="margin-top:0">Return either a plain list of row objects OR an object wrapping rows under any of these auto-detected keys: <code>items</code>, <code>data</code>, <code>rows</code>, <code>records</code>, <code>entries</code>, <code>logs</code>, <code>events</code>, <code>users</code>, <code>tasks</code>, <code>results</code> (or any first array property):</p>
-            ${docCodeBlock(`return [
-    'total' => 2,
-    'items' => [
-        ['id' => 1, 'name' => 'Maya Lin', 'role' => 'admin', 'status' => 'active'],
-        ['id' => 2, 'name' => 'Lucas Roy', 'role' => 'member', 'status' => 'pending'],
-    ],
-];`)}
-          </div>
-        </div>
-        <div class="card" style="margin-bottom:0">
-          <div class="card-head"><span>AdminType.Chart Return Shape</span><span class="badge b-get">chart</span></div>
-          <div class="pad">
-            <p class="muted" style="margin-top:0">Auto-detects label key (<code>label</code>, <code>name</code>, <code>title</code>, <code>category</code>, <code>status</code>, <code>column</code>, <code>role</code>, <code>key</code>), value key (<code>value</code>, <code>count</code>, <code>total</code>, <code>amount</code>, <code>points</code>, <code>score</code>, <code>pct</code>), and optional CSS <code>color</code>. Also accepts a flat <code>{label: number}</code> object:</p>
-            ${docCodeBlock(`return [
-    ['label' => 'Ready',       'value' => 12, 'color' => '#0ea5e9'],
-    ['label' => 'In Progress', 'value' => 8,  'color' => '#f59e0b'],
-    ['label' => 'Done',        'value' => 28, 'color' => '#10b981'],
-];`)}
-          </div>
-        </div>
-        <div class="card" style="margin-bottom:0">
-          <div class="card-head"><span>AdminType.Detail &amp; AdminType.Action</span><span class="badge b-warn">detail / action</span></div>
-          <div class="pad">
-            <p class="muted" style="margin-top:0"><code>DETAIL</code> renders a two-column key/value table with nested objects formatted as scrollable JSON. <code>ACTION</code> supports <code>danger: true</code> and an inline amber <code>confirm:</code> prompt before firing:</p>
-            ${docCodeBlock(`#@Admin(
-    group: 'Operations',
-    type: AdminType.Action,
-    title: 'Prune Live Events',
-    confirm: 'Delete expired live() cursor records now?',
-    danger: true,
-    submitLabel: 'Prune Events',
-)]
-function admin_prune_live_events(int $olderThanSeconds = 3600): array
-{
-    return ['ok' => true, 'pruned' => 42];
-}`)}
-          </div>
-        </div>
-      </div>
-
-      <div class="card" style="margin-top:14px">
-        <div class="card-head"><span>Live Semantic Badge Auto-Coloring</span><span>In Tables, Logs, Stats &amp; Detail cells</span></div>
-        <div class="pad">
-          <p class="muted" style="margin-top:0">Cell values matching common status or severity keywords are automatically highlighted with semantic badges (booleans render green <code>true</code> / red <code>false</code>):</p>
-          <div class="doc-sub" style="font-size:12px">Positive / Healthy (green)</div>
-          <div class="badge-list">${['active','completed','ok','done','open','enabled','pass','admin','approved','true'].map(w => `<span class="badge b-get">${w}</span>`).join('')}</div>
-          <div class="doc-sub" style="font-size:12px">In-Flight / Caution (amber)</div>
-          <div class="badge-list">${['pending','warning','warn','medium','lead','delayed','in progress','draft'].map(w => `<span class="badge b-warn">${w}</span>`).join('')}</div>
-          <div class="doc-sub" style="font-size:12px">Error / Destructive / High Priority (red)</div>
-          <div class="badge-list">${['failed','error','deleted','blocked','suspended','rejected','critical','high','false'].map(w => `<span class="badge b-err">${w}</span>`).join('')}</div>
-        </div>
-      </div>`;
-  } else if (valid === 'fields') {
-    content = `
-      <div class="card">
-        <div class="card-head"><span>How PHP Parameters Bind Across Transports</span></div>
-        <div class="tbl-wrap"><table>
-          <thead><tr><th>Parameter Role</th><th>Transport Source</th><th>Example</th></tr></thead>
-          <tbody>
-            <tr><td>Route placeholder <code>{userId}</code></td><td>URL Path substitution</td><td><code>#@Route('/api/admin/users/{userId}/role', method: 'PATCH')]</code> → URL-encoded into path</td></tr>
-            <tr><td><code>GET</code> / <code>DELETE</code> endpoint params</td><td>URL Query string</td><td><code>?role=admin&amp;search=maya</code> (empty optional fields omitted)</td></tr>
-            <tr><td><code>POST</code> / <code>PUT</code> / <code>PATCH</code> params</td><td>JSON request body</td><td><code>{"name":"Ada","email":"ada@example.com"}</code></td></tr>
-            <tr><td><code>UploadedFile $file</code> + sibling args</td><td><code>multipart/form-data</code></td><td>File sent in <code>$_FILES</code>; sibling <code>int</code>/<code>float</code>/<code>bool</code> params auto-coerced by <code>Endpoints::call()</code></td></tr>
-            <tr><td>Public RPC &amp; Admin-Only RPC params</td><td>Named <code>args</code> object</td><td>Sent as JSON <code>{fn/id, args: {...}}</code> to <code>/_lyn/rpc</code> or <code>${esc(schema.prefix)}/api/invoke</code></td></tr>
-            <tr><td><code>Lyn\\Http\\Request $req</code></td><td><em>Server-injected (hidden)</em></td><td>Automatically supplied by Lyn — never rendered as a form input</td></tr>
-          </tbody>
-        </table></div>
-      </div>
-
-      <div class="card">
-        <div class="card-head"><span>Automatic PHP-Type &amp; Parameter-Name Input Inference</span></div>
-        <div class="tbl-wrap"><table>
-          <thead><tr><th>PHP Type or Parameter Name Pattern</th><th>Inferred Control</th><th>Notes</th></tr></thead>
-          <tbody>
-            <tr><td><code>bool $flag</code></td><td><code>checkbox</code></td><td>Always submitted as boolean (coerced on multipart forms too)</td></tr>
-            <tr><td><code>int $n</code> / <code>float $x</code></td><td><code>number</code></td><td>Auto-sets <code>step="1"</code> for <code>int</code>, <code>step="any"</code> for <code>float</code></td></tr>
-            <tr><td><code>array $payload</code></td><td><code>json</code> (<code>&lt;textarea&gt;</code>)</td><td>Validated and parsed with <code>JSON.parse()</code> before sending</td></tr>
-            <tr><td><code>UploadedFile $file</code></td><td><code>file</code> / CSV Dropzone</td><td>Uses interactive CSV Dropzone on <code>AdminType.Import</code>, standard file input elsewhere</td></tr>
-            <tr><td>Name contains <code>password</code>, <code>passwd</code>, <code>secret</code>, <code>token</code></td><td><code>password</code></td><td>Masked input</td></tr>
-            <tr><td>Name contains <code>email</code></td><td><code>email</code></td><td>Email input</td></tr>
-            <tr><td>Name matches <code>date</code>, <code>*_date</code>, <code>due_date</code>, <code>start_date</code>, <code>end_date</code></td><td><code>date</code></td><td>Native date picker</td></tr>
-            <tr><td>Name matches <code>url</code>, <code>*_url</code>, <code>website</code>, <code>endpoint</code>, <code>webhook</code></td><td><code>url</code></td><td>URL input</td></tr>
-            <tr><td>Name contains <code>body</code>, <code>content</code>, <code>description</code>, <code>notes</code>, <code>bio</code>, <code>message</code>, <code>reason</code>, <code>sql</code>, <code>json</code>, <code>payload</code>, <code>markdown</code>, <code>html</code></td><td><code>textarea</code></td><td>Full-width multi-line text area</td></tr>
-            <tr><td>Anything else</td><td><code>text</code></td><td>Standard single-line text input</td></tr>
-          </tbody>
-        </table></div>
-      </div>
-
-      <div class="card">
-        <div class="card-head"><span>Field Override Schema (fields: [...]) &amp; HTTP 422 Validation</span></div>
-        <div class="pad">
-          <div class="tbl-wrap" style="border:1px solid var(--border);border-radius:3px;margin-bottom:14px"><table>
-            <thead><tr><th>Key</th><th>Type</th><th>Effect</th></tr></thead>
-            <tbody>
-              <tr><td><code>type</code></td><td><code>string</code></td><td>Force input type: <code>text</code>, <code>email</code>, <code>password</code>, <code>number</code>, <code>date</code>, <code>url</code>, <code>textarea</code>, <code>select</code>, <code>checkbox</code>, <code>json</code>, <code>file</code>.</td></tr>
-              <tr><td><code>label</code></td><td><code>string</code></td><td>Custom field label (defaults to humanized parameter name).</td></tr>
-              <tr><td><code>options</code></td><td><code>array</code></td><td>Turns the field into a <code>&lt;select&gt;</code> automatically. Accepts 3 formats: <code>['admin', 'member']</code>, <code>['SFL' => 'SprintFlow']</code>, or <code>[['value' => '1', 'label' => 'One']]</code>.</td></tr>
-              <tr><td><code>placeholder</code> / <code>help</code></td><td><code>string</code></td><td>Input placeholder text and muted caption rendered below the control.</td></tr>
-              <tr><td><code>default</code> / <code>required</code></td><td><code>mixed</code> / <code>bool</code></td><td>Override the PHP default value or required asterisk flag.</td></tr>
-              <tr><td><code>min</code> / <code>max</code> / <code>step</code> / <code>rows</code></td><td><code>int|float|string</code></td><td>HTML numeric bounds/step or <code>&lt;textarea rows&gt;</code> height.</td></tr>
-            </tbody>
-          </table></div>
-          <div class="doc-sub">${svgIcon('check', 14)}<span>Inline HTTP 422 Field Validation</span></div>
-          <p class="muted" style="margin:0 0 8px">Admin forms render with <code>novalidate</code> so server-side <code>validate(...)</code> errors (HTTP <code>422</code> with <code>{errors: {field: [...]}}</code>) highlight the exact invalid fields inline without wiping user input:</p>
-          ${docCodeBlock(`#@Admin(
-    group: 'Users',
-    type: AdminType.Form,
-    title: 'Update Member Role',
-    fields: [
-        'userId' => ['label' => 'User ID', 'min' => 1, 'help' => 'Pick an ID from the table above'],
-        'role'   => ['options' => ['admin' => 'Administrator', 'lead' => 'Team Lead', 'member' => 'Member']],
-    ],
-)]
-#@Auth('admin')]
-#@Route('/api/admin/users/{userId}/role', method: 'PATCH')]
-function update_user_role(int $userId, string $role): array
-{
-    $clean = validate(
-        ['userId' => $userId, 'role' => $role],
-        ['userId' => 'required|int|min:1', 'role' => 'required|in:admin,lead,member'],
-    );
-    // ... update user and return JSON; sibling tables auto-refresh!
-}`)}
-        </div>
-      </div>`;
-  } else if (valid === 'csv') {
-    content = `
-      <div class="card">
-        <div class="card-head"><span>Built-in CSV Import &amp; Export Workflow</span><span class="badge b-warn">AdminType.Import</span></div>
-        <div class="pad">
-          <p class="muted" style="margin-top:0">Declare an endpoint with <code>type: AdminType.Import</code> and an <code>UploadedFile $file</code> parameter to unlock the complete CSV import studio inside any group tab:</p>
-          <div class="doc-flow">
-            <div class="doc-step">
-              <div class="doc-step-title">${svgIcon('download', 13)}<span>Download Template</span></div>
-              <div class="doc-step-body">Declaring <code>columns: ['name', 'email', ...]</code> automatically enables a <strong>Download Template CSV</strong> button with pre-filled headers.</div>
-            </div>
-            <div class="doc-arrow">${svgIcon('arrow-right', 15)}</div>
-            <div class="doc-step">
-              <div class="doc-step-title">${svgIcon('upload', 13)}<span>Upload or Paste CSV</span></div>
-              <div class="doc-step-body">Users can drag-and-drop a <code>.csv</code> file, browse disk, or switch to <strong>Paste CSV</strong> (converted to a <code>multipart/form-data</code> file upload automatically).</div>
-            </div>
-            <div class="doc-arrow">${svgIcon('arrow-right', 15)}</div>
-            <div class="doc-step">
-              <div class="doc-step-title">${svgIcon('spreadsheet', 13)}<span>Live Preview</span></div>
-              <div class="doc-step-body">An RFC-4180 client-side parser previews up to 8 rows + row/column counts before anything touches the database.</div>
-            </div>
-            <div class="doc-arrow">${svgIcon('arrow-right', 15)}</div>
-            <div class="doc-step">
-              <div class="doc-step-title">${svgIcon('check', 13)}<span>Dry Run &amp; Sync</span></div>
-              <div class="doc-step-body">Supports <code>bool $dryRun</code> validation passes, renders summary KPI cards + error tables, and auto-refreshes sibling tables.</div>
-            </div>
-          </div>
-          <div class="doc-callout ok">
-            <strong>Automatic Table Pairing:</strong> Whenever an <code>AdminType.Table</code> and an <code>AdminType.Import</code> share the same <code>group</code>, the table toolbar automatically shows an <strong>Import CSV</strong> jump button right beside <strong>Export CSV</strong>.
-          </div>
-        </div>
-      </div>
-
-      <div class="card">
-        <div class="card-head"><span>Production-Ready CSV Import Endpoint Recipe</span><span>POST /api/admin/users/import</span></div>
-        <div class="pad">
-          ${docCodeBlock(`<?php
-namespace App\\Ui\\Api;
-
-use Lyn\\Admin;
-use Lyn\\Auth;
-use Lyn\\Db\\Db;
-use Lyn\\Http\\UploadedFile;
-use Lyn\\Route;
-use Lyn\\Validation\\ValidationError;
-
-#@Admin(
-    group: 'Users & Team',
-    type: AdminType.Import,
-    title: 'Import Members CSV',
-    description: 'Bulk import accounts from a .csv file or pasted rows (supports Dry Run)',
-    icon: 'upload',
-    order: 4,
-    columns: ['name', 'email', 'role', 'title'],
-    submitLabel: 'Import CSV',
-    fields: [
-        'dryRun' => ['type' => 'checkbox', 'label' => 'Dry run (validate without saving)', 'default' => false],
-    ],
-)]
-#@Auth('admin')]
-#@Route('/api/admin/users/import', method: 'POST')]
-function import_admin_users(UploadedFile $file, bool $dryRun = false): array
-{
-    $file->validate(maxBytes: 2_097_152, allowedExtensions: ['csv', 'txt'], field: 'file');
-
-    // Strip UTF-8 BOM and split lines cleanly
-    $raw = preg_replace('/^\\xEF\\xBB\\xBF/', '', $file->contents()) ?? $file->contents();
-    $lines = preg_split('/\\r\\n|\\n|\\r/', trim($raw)) ?: [];
-    if (count($lines) < 2) {
-        throw new ValidationError(['file' => ['CSV must include a header row and at least one data row.']]);
-    }
-
-    $headers = array_map(static fn (string $h): string => strtolower(trim($h)), str_getcsv($lines[0], ',', '"', ''));
-    $imported = 0;
-    $skipped = 0;
-    $created = [];
-    $errors = [];
-
-    for ($i = 1, $n = count($lines); $i < $n; $i++) {
-        if (trim($lines[$i]) === '') {
-            continue;
-        }
-        $cols = str_getcsv($lines[$i], ',', '"', '');
-        $row = [];
-        foreach ($headers as $idx => $key) {
-            $row[$key] = trim((string) ($cols[$idx] ?? ''));
-        }
-        $name = $row['name'] ?? '';
-        $email = strtolower($row['email'] ?? '');
-        $role = $row['role'] ?: 'member';
-
-        if ($name === '' || !filter_var($email, FILTER_VALIDATE_EMAIL)) {
-            $skipped++;
-            $errors[] = ['row' => $i + 1, 'email' => $email, 'reason' => 'Invalid name or email'];
-            continue;
-        }
-        if (Db::table('users')->where('email', $email)->first() !== null) {
-            $skipped++;
-            $errors[] = ['row' => $i + 1, 'email' => $email, 'reason' => 'Email already exists'];
-            continue;
-        }
-
-        $id = $dryRun ? null : (int) Db::table('users')->insertGetId([
-            'name' => $name,
-            'email' => $email,
-            'role' => $role,
-            'title' => $row['title'] ?: 'Member',
-            'password_hash' => password_hash('changeme123', PASSWORD_DEFAULT),
-        ]);
-        $imported++;
-        $created[] = ['row' => $i + 1, 'id' => $id, 'name' => $name, 'email' => $email, 'role' => $role];
-    }
-
-    // Scalars render as KPI cards; created/errors render as nested tables!
-    return [
-        'dryRun' => $dryRun,
-        'totalRows' => $imported + $skipped,
-        'imported' => $imported,
-        'skipped' => $skipped,
-        'created' => $created,
-        'errors' => $errors,
-    ];
-}`)}
-        </div>
-      </div>`;
-  } else if (valid === 'rbac') {
-    content = `
-      <div class="card">
-        <div class="card-head"><span>Granular Access Control — Permission Objects, Roles &amp; User Groups</span><button class="btn sec sm" onclick="switchTab('rbac', 'roles')">${svgIcon('shield', 12)}<span>Open Access Control Tab</span></button></div>
-        <div class="pad">
-          <p class="muted" style="margin-top:0">Lyn supports fine-grained, zero-boilerplate RBAC where developers declare named <strong>Permission Objects</strong> directly in components and JSX, while administrators create <strong>Roles</strong>, check granular permissions on each role, and assign Roles to <strong>User Groups</strong> in the <strong>Access Control</strong> tab.</p>
-          <div class="doc-flow">
-            <div class="doc-step">
-              <div class="doc-step-title">${svgIcon('key', 13)}<span>1. Permission Objects</span></div>
-              <div class="doc-step-body">Auto-discovered from <code>&lt;div permission="key"&gt;</code>, <code>#@Permission('key')]</code>, <code>isAllowed('key')</code> / <code>is_allowed('key')</code>, or <code>Permissions.define()</code>.</div>
-            </div>
-            <div class="doc-arrow">${svgIcon('arrow-right', 15)}</div>
-            <div class="doc-step">
-              <div class="doc-step-title">${svgIcon('shield', 13)}<span>2. Admin Roles</span></div>
-              <div class="doc-step-body">Admins create Roles (e.g. <em>Sprint Lead</em>, <em>Billing Ops</em>) and check individual Permission Objects or wildcards (<code>tasks.*</code>, <code>*</code>).</div>
-            </div>
-            <div class="doc-arrow">${svgIcon('arrow-right', 15)}</div>
-            <div class="doc-step">
-              <div class="doc-step-title">${svgIcon('users', 13)}<span>3. User Groups</span></div>
-              <div class="doc-step-body">Admins create User Groups (e.g. <em>Engineering</em>), assign one or more Roles to the group, and add Users to the group.</div>
-            </div>
-            <div class="doc-arrow">${svgIcon('arrow-right', 15)}</div>
-            <div class="doc-step">
-              <div class="doc-step-title">${svgIcon('check', 13)}<span>4. SSR + Browser Eval</span></div>
-              <div class="doc-step-body">Enforced server-side during SSR/endpoints AND hydrated via <code>&lt;meta name="lyn-permissions"&gt;</code> for reactive browser updates.</div>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <div class="card">
-        <div class="card-head"><span>4 Ways Developers Define &amp; Enforce Permission Objects</span><span>Auto-discovered into Access Control</span></div>
-        <div class="pad">
-          <div class="doc-sub">${svgIcon('terminal', 14)}<span>1. JSX Element Tag &amp; Component Tag: &lt;div permission="key"&gt;</span></div>
-          <p class="muted" style="margin:0 0 8px">Attach <code>permission="permission_key"</code> to any HTML element or component tag. Unauthorized elements are omitted cleanly from both SSR HTML and reactive browser renders (no <code>permission</code> attribute leaks to the DOM):</p>
-          ${docCodeBlock(`// Guard any HTML tag or nested block
-<div permission="tasks.delete" class="danger-zone">
-    <button onClick={() => delete_task($task['id'])}>Delete Task</button>
-</div>
-
-// Guard a component tag directly
-<SprintAnalyticsCard permission="analytics.view" projectId={$projectId} />
-
-// Supports OR permissions ('a|b') and dynamic expressions
-<div permission="tasks.edit|tasks.manage">...</div>`)}
-
-          <div class="doc-sub">${svgIcon('layers', 14)}<span>2. Component / Endpoint Attribute: #@Permission('key')]</span></div>
-          <p class="muted" style="margin:0 0 8px">Attach <code>#@Permission(...)]</code> to a component (skips render or returns <code>fallback:</code> when denied), page component, <code>[Route]</code> endpoint, or RPC server function (returns HTTP 401/403):</p>
-          ${docCodeBlock(`use Lyn\\Permission;
-
-#@Permission('analytics.view', label: 'View Sprint Analytics', group: 'Analytics', description: 'Access burndown & velocity charts')]
-function SprintAnalyticsCard(int $projectId): mixed
-{
-    return <section class="card">...</section>;
-}`)}
-
-          <div class="doc-sub">${svgIcon('form', 14)}<span>3. Top Component Body &amp; 4. JSX Flow: isAllowed() / is_allowed()</span></div>
-          <p class="muted" style="margin:0 0 8px">Call <code>isAllowed('key')</code> or <code>is_allowed('key')</code> anywhere in the top PHP body of a component, inside JSX <code>{...}</code> expressions (both SSR and reactive JS!), or inside server functions:</p>
-          ${docCodeBlock(`function TaskHeader(array $task): mixed
-{
-    // 3. Top component body
-    $canManage = isAllowed('board.manage_columns');
-    $canExport = is_allowed('tasks.export');
-
-    return (
-        <header>
-            <h2>{$task['title']}</h2>
-            {/* 4. Inline JSX flow (works in SSR and reactive client re-renders) */}
-            {isAllowed('tasks.create') && <button onClick={openCreate}>New Task</button>}
-            {is_allowed('tasks.export') ? <a href="/api/export">Export CSV</a> : <span class="muted">Read-only</span>}
-            {$canManage && <button onClick={openColumns}>Configure Columns</button>}
-        </header>
-    );
-}`)}
-
-          <div class="doc-callout ok">
-            <strong>Wildcards &amp; Programmatic API:</strong> Granting <code>*</code> allows every permission; granting <code>tasks.*</code> allows every key under <code>tasks.</code>. You can also register permissions or seed roles programmatically in <code>Program.cs</code> via <code>Permissions.define()</code>, <code>Permissions.createRole()</code>, and <code>Permissions.createUserGroup()</code>.
-          </div>
-        </div>
-      </div>`;
-  } else {
-    content = `
-      <div class="card">
-        <div class="card-head"><span>Built-in Admin Routes &amp; Security Endpoints</span></div>
-        <div class="tbl-wrap"><table>
-          <thead><tr><th>Endpoint</th><th>Purpose</th><th>Protection</th></tr></thead>
-          <tbody>
-            <tr><td><code>GET ${esc(schema.prefix)}</code></td><td>Admin Console SPA (or Login page when unauthenticated)</td><td>Host allow-list + Auth/Guard + <code>no-store</code> + <code>X-Frame-Options: DENY</code></td></tr>
-            <tr><td><code>GET ${esc(schema.prefix)}/login</code></td><td>Standalone Studio-styled Sign-In screen (+ Localhost Admin Picker in dev)</td><td>Host allow-list + Loopback check</td></tr>
-            <tr><td><code>POST ${esc(schema.prefix)}/api/login</code></td><td>Email/username + password authentication</td><td><code>X-Lyn-Admin: 1</code> + Same-Origin + Rate Limit (<code>10 / 60s</code> per IP) + Session regeneration</td></tr>
-            <tr><td><code>POST ${esc(schema.prefix)}/api/dev-login</code></td><td>One-click localhost sign-in for <code>admin</code>-role accounts</td><td><strong>Strictly disabled in production</strong> + loopback IP + admin-role verification</td></tr>
-            <tr><td><code>POST ${esc(schema.prefix)}/api/logout</code></td><td>Clears Admin &amp; <code>Lyn\\Auth</code> session</td><td><code>X-Lyn-Admin: 1</code> + Same-Origin</td></tr>
-            <tr><td><code>GET ${esc(schema.prefix)}/api/schema</code></td><td>Returns groups, items, params, and session metadata</td><td><code>X-Lyn-Admin: 1</code> + Same-Origin + Auth/Guard + Per-item ability filter</td></tr>
-            <tr><td><code>POST ${esc(schema.prefix)}/api/invoke</code></td><td>Invokes admin-only <code>.lynd</code> functions &amp; <code>AdminRegistry.Register()</code> callables</td><td><code>X-Lyn-Admin: 1</code> + Same-Origin + Auth/Guard + Per-item ability + target <code>[Auth]</code>/<code>[RateLimit]</code>/<code>#[Middleware]</code></td></tr>
-          </tbody>
-        </table></div>
-      </div>
-
-      <div class="card">
-        <div class="card-head"><span>Credential Priority, Localhost Picker &amp; Production Recipes</span><span>Fail-closed in production</span></div>
-        <div class="pad">
-          <div class="doc-sub">${svgIcon('key', 14)}<span>Login Verification Order</span></div>
-          <ol style="margin:4px 0 14px;padding-left:20px;line-height:1.8">
-            <li><strong>Custom <code>authenticate:</code> callback</strong> passed to <code>app.Admin(authenticate: fn ($email, $pw, $req) => ...)</code></li>
-            <li><strong>Environment credentials</strong>: <code>LYN_ADMIN_PASSWORD_HASH</code> (preferred bcrypt/argon2id hash) or <code>LYN_ADMIN_PASSWORD</code> + optional <code>LYN_ADMIN_EMAIL</code> / <code>LYN_ADMIN_USER</code> (defaults to <code>admin</code>)</li>
-            <li><strong>Database <code>users</code> table via <code>Lyn\\Auth</code></strong>: queries <code>Auth::tableName()</code> and verifies against <code>Auth::passwordColumn()</code> with constant-time dummy-hash protection</li>
-          </ol>
-
-          <div class="doc-callout warn">
-            <strong>Localhost Dev Quick Admin Sign-In:</strong> On <code>127.0.0.1</code> / <code>::1</code> when <code>APP_ENV !== 'production'</code>, the login screen lists database accounts whose <code>role</code> is in <code>['admin', 'super', 'superadmin', 'super_admin', 'owner']</code> for one-click sign-in. Non-admin roles are excluded and rejected with 403, and the endpoint is completely disabled in production.
-          </div>
-
-          <div class="doc-sub">${svgIcon('shield', 14)}<span>Production Configuration (4 Supported Patterns)</span></div>
-          <p class="muted" style="margin:0 0 8px">When <code>APP_ENV=production</code>, calling <code>app.Admin()</code> without <code>ability</code>, <code>guard</code>, <code>authenticate</code>, or <code>LYN_ADMIN_PASSWORD*</code> throws a <code>LogicException</code> (fail-closed):</p>
-          ${docCodeBlock(`<?php
-// Option 1: Gate with Lyn\\Auth ability + built-in login screen (recommended)
-app.Admin(
-    ability: 'admin',
-    title: 'Acme Admin',
-    allowedHosts: ['admin.acme.com'], // or set LYN_ADMIN_HOSTS=admin.acme.com in .env
-);
-
-// Option 2: Redirect guests to your app's own /login route instead of built-in login
-app.Admin(ability: 'admin', builtInLogin: false);
-
-// Option 3: Custom credential verifier + custom URL prefix
-app.Admin(
-    authenticate: static fn (string $email, string $pw): ?array => AuthService::verifyAdmin($email, $pw),
-    prefix: '/internal/admin',
-);
-
-// Option 4: Environment-only admin login (no DB users table needed)
-// In .env:
-//   LYN_ADMIN_EMAIL=ops@acme.com
-//   LYN_ADMIN_PASSWORD_HASH='$2y$12$...'   # php -r "echo password_hash('secret', PASSWORD_DEFAULT);"
-app.Admin(title: 'Ops Console');`)}
-        </div>
-      </div>
-
-      <div class="card">
-        <div class="card-head"><span>Troubleshooting &amp; Common Gotchas</span><span>Quick Diagnostics</span></div>
-        <div class="tbl-wrap"><table>
-          <thead><tr><th>Symptom</th><th>Cause</th><th>Fix</th></tr></thead>
-          <tbody>
-            <tr><td><strong>Endpoint did not appear in Admin</strong></td><td>Path isn't under <code>/api/admin*</code>, name doesn't start with <code>admin_</code>, or it has no <code>@Admin()</code> attribute (plain <code>.lynd</code> helpers without <code>[Route]</code> require explicit <code>@Admin()</code>).</td><td>Add <code>#@Admin(group: '...', type: AdminType.Table)]</code> on the function, or check <code>autoDiscover</code> / <code>hidden: true</code>.</td></tr>
-            <tr><td><strong>Table or Stats card did not auto-load</strong></td><td>One or more PHP parameters are required with no default value, so Lyn waits for user input first.</td><td>Provide a default (e.g. <code>string $project = 'SFL'</code>) or set <code>autoLoad: true</code> on <code>@Admin()</code>.</td></tr>
-            <tr><td><strong>Item visible in dev but missing in production</strong></td><td>Current signed-in user does not satisfy the item's <code>ability</code> or <code>#@Auth('...')]</code> gate.</td><td>Ensure the user passes <code>LynAuth.Can($ability)</code>; per-item gates hide restricted items from <code>/api/schema</code> and block <code>/api/invoke</code> with 403.</td></tr>
-            <tr><td><strong>CSV Import button missing on Table toolbar</strong></td><td>No <code>AdminType.Import</code> item exists in the same <code>group</code> as the <code>AdminType.Table</code>.</td><td>Add a <code>POST</code> endpoint with <code>type: AdminType.Import</code> in the exact same <code>group:</code> name.</td></tr>
-            <tr><td><strong>CSV Import returns type error on <code>bool $dryRun</code></strong></td><td>Endpoint uses non-standard type or raw <code>$_POST</code> parsing.</td><td>Type-hint <code>UploadedFile $file, bool $dryRun = false</code> directly — <code>Endpoints::call()</code> automatically coerces multipart strings to PHP <code>bool</code>/<code>int</code>/<code>float</code>.</td></tr>
-            <tr><td><strong><code>app.Admin()</code> throws <code>LogicException</code> in prod</strong></td><td>Fail-closed guard prevents unauthenticated admin consoles when <code>APP_ENV=production</code>.</td><td>Pass <code>ability:</code>, <code>authenticate:</code>, or <code>guard:</code>, or set <code>LYN_ADMIN_PASSWORD_HASH</code> in <code>.env</code>.</td></tr>
-            <tr><td><strong>403 "Untrusted Host" on staging/custom domain</strong></td><td>Host header isn't in <code>allowedHosts</code> or <code>LYN_ADMIN_HOSTS</code>.</td><td>Pass <code>allowedHosts: ['staging.example.com']</code> or set <code>LYN_ADMIN_HOSTS</code> in <code>.env</code>.</td></tr>
-          </tbody>
-        </table></div>
-      </div>`;
-  }
-
-  const pager = `<div class="doc-pager">
-    <div>${prevSec ? `<button class="btn sec" onclick="switchTab('docs', ${jsArg(prevSec.id)})">${svgIcon('arrow-left', 13)}<span>Previous: ${esc(prevSec.label)}</span></button>` : ''}</div>
-    <div>${nextSec ? `<button class="btn" onclick="switchTab('docs', ${jsArg(nextSec.id)})"><span>Next: ${esc(nextSec.label)}</span>${svgIcon('arrow-right', 13)}</button>` : ''}</div>
-  </div>`;
-
-  const matchBar = q
-    ? `<div class="doc-callout" style="margin-top:0;display:flex;align-items:center;gap:8px;flex-wrap:wrap"><strong>Matching guides (${visibleSections.length}):</strong>${visibleSections.length ? visibleSections.map(s => `<button class="btn ${valid === s.id ? '' : 'sec'} sm" onclick="switchTab('docs', ${jsArg(s.id)})">${svgIcon(s.icon, 12)}<span>${esc(s.label)}</span></button>`).join('') : '<span class="muted">No sections matched "' + esc(docsQuery) + '".</span>'}</div>`
-    : '';
-
+    <button class="nav" onclick="switchTab('overview', null)"><span class="nav-label">${svgIcon('layers', 14)}<span>All Groups &amp; Items</span></span><span class="nav-count">${schema.counts.total}</span></button>
+    ${groups.length ? '<div class="side-group">Group Tabs</div>' : ''}
+    ${groups.map(g => `<button class="nav" onclick="switchTab(${jsArg(g.slug)}, null)"><span class="nav-label">${groupIcon(g, 14)}<span>${esc(g.label)}</span></span><span class="nav-count">${g.count}</span></button>`).join('')}`, section.id, null);
+  const step = (to, icon, before) => !to ? '<span></span>' : `<button class="btn sec" onclick="switchTab('docs', ${jsArg(to.id)})">${before ? svgIcon(icon, 13) : ''}<span>${esc(to.label)}</span>${before ? '' : svgIcon(icon, 13)}</button>`;
   document.getElementById('admin-main').innerHTML = `
-    <h1>
-      <span class="h1-title">${svgIcon('book', 18)}<span>Lyn Admin Documentation</span> <span class="badge b-attr">${esc(schema.prefix)} · ${DOC_SECTIONS.length} guides</span></span>
-      <div class="row">
-        <label for="docs-search" class="muted" style="font-size:12px">Find topic</label>
-        <input id="docs-search" name="docs-search" value="${esc(docsQuery)}" placeholder="Search docs (csv, rbac, icons...)" style="width:220px" oninput="docsQuery=this.value;renderDocs(${jsArg(valid)})">
-        <button class="btn sec" onclick="switchTab('overview', null)">${svgIcon('arrow-left', 13)}<span>Overview</span></button>
-      </div>
-    </h1>
-    ${matchBar}
-    ${content}
-    ${pager}`;
-
-  const dsEl = document.getElementById('docs-search');
-  if (dsEl && docsQuery) {
-    dsEl.focus();
-    dsEl.setSelectionRange(docsQuery.length, docsQuery.length);
-  }
+    <h1><span class="h1-title">${svgIcon(section.icon, 18)}<span>${esc(section.label)}</span></span></h1>
+    <div class="card"><div class="pad">${DOC_TEXT[section.id]()}</div></div>
+    <div class="doc-pager"><div>${step(DOC_SECTIONS[at - 1], 'arrow-left', true)}</div><div>${step(DOC_SECTIONS[at + 1], 'arrow-right', false)}</div></div>`;
 }
 window.renderDocs = renderDocs;
-
-function toggleGroupDocs(slug) {
-  groupDocsOpen[slug] = !groupDocsOpen[slug];
-  renderGroup(slug);
-}
-window.toggleGroupDocs = toggleGroupDocs;
-
-function renderGroupDocsCard(group, items) {
-  const uniqueTypes = [...new Set(items.map(it => it.type))];
-  const typeDocTarget = t => (t === 'import' ? 'csv' : (t === 'form' ? 'fields' : 'types'));
-  const rows = items.map(it => `<tr>
-    <td><strong><a href="javascript:void(0)" onclick="openItem(${jsArg(it.id)})">${esc(it.title)}</a></strong></td>
-    <td>${discoveryBadge(it.discovery)}</td>
-    <td><span class="badge ${typeBadgeClass(it.type)}">${esc(it.type)}</span></td>
-    <td>${it.autoLoad ? '<span class="badge b-get">Auto</span>' : '<span class="badge b-attr">On submit</span>'}</td>
-    <td>${transportBadge(it)}</td>
-    <td><code>${esc(it.source || '—')}</code></td>
-  </tr>`).join('');
-
-  const groupIconVal = group.icon || 'folder';
-  const groupSnippet = `// Program.cs — Tab configuration for "${group.name}"\nAdminGroups.Define(${JSON.stringify(group.name)}, icon: ${JSON.stringify(groupIconVal)}, order: ${Number(group.order ?? 100)}, description: ${JSON.stringify(group.description || '')});\n\n// Add another endpoint or admin-only RPC to this tab:\n#@Admin(group: ${JSON.stringify(group.name)}, type: AdminType.Table, title: 'New Panel', order: ${(items.length + 1) * 10})]\n#@Route('/api/admin/${group.slug}/example')]\nfunction example_${group.slug.replace(/[^a-z0-9]+/g, '_')}(): array { return ['items' => []]; }`;
-
-  return `<div class="card" id="group-docs-${esc(group.slug)}" style="border-top:3px solid var(--accent)">
-    <div class="card-head">
-      <span class="card-title">${svgIcon('book', 14)}<span>Tab Docs — How "${esc(group.name)}" Appears in ${esc(schema.prefix)}</span></span>
-      <div class="row" style="gap:6px">
-        <button class="btn sec sm" onclick="switchTab('docs', 'discovery')">${svgIcon('layers', 12)}<span>Discovery Guide</span></button>
-        <button class="btn sec sm" onclick="switchTab('docs', 'quickstart')">${svgIcon('book', 12)}<span>Full Admin Docs</span></button>
-        <button class="btn sec sm" onclick="toggleGroupDocs(${jsArg(group.slug)})">Hide</button>
-      </div>
-    </div>
-    <div class="pad">
-      <p class="muted" style="margin-top:0">This tab collects all <strong>${items.length}</strong> discovered item${items.length === 1 ? '' : 's'} assigned to <code>group: ${esc(JSON.stringify(group.name))}</code> (tab order <code>${esc(group.order)}</code>, icon <code>${esc(groupIconVal)}</code>). Mutations (<code>form</code>, <code>action</code>, <code>import</code>) in this tab automatically refresh sibling auto-loaded panels on success.</p>
-      <div class="row" style="gap:6px;margin-bottom:12px">
-        <span class="muted" style="font-size:12px">Panel types in this tab:</span>
-        ${uniqueTypes.map(t => `<button class="btn sec sm" onclick="switchTab('docs', ${jsArg(typeDocTarget(t))})">${svgIcon(t, 12)}<span>${esc(t.toUpperCase())} docs</span></button>`).join('')}
-      </div>
-      <div class="tbl-wrap" style="border:1px solid var(--border);border-radius:3px;margin-bottom:12px"><table>
-        <thead><tr><th>Panel</th><th>Discovered Via</th><th>Type</th><th>Load</th><th>Transport</th><th>Source</th></tr></thead>
-        <tbody>${rows}</tbody>
-      </table></div>
-      ${docCodeBlock(groupSnippet)}
-    </div>
-  </div>`;
-}
 
 function visibleGroupItems(slug) {
   const all = (schema.items || []).filter(x => x.groupSlug === slug);
@@ -1555,19 +669,18 @@ function renderGroup(slug) {
   }
   const allItems = (schema.items || []).filter(x => x.groupSlug === slug);
   const focusedId = activeSub && activeSub.startsWith('item:') ? activeSub.slice(5) : null;
-  const docsVisible = !!groupDocsOpen[slug];
 
   let side = `
-    <div class="side-group">${esc(group.name)}</div>
+    <div class="side-group">${esc(group.label)}</div>
     <button class="nav ${!focusedId ? 'active' : ''}" onclick="switchTab(${jsArg(slug)}, null)">
-      <span class="nav-label">${groupIcon(group, 14)}<span>All in ${esc(group.name)}</span></span>
+      <span class="nav-label">${groupIcon(group, 14)}<span>All in ${esc(group.label)}</span></span>
       <span class="nav-count">${allItems.length}</span>
     </button>
     <div class="side-group">Endpoints &amp; RPCs</div>
   `;
   for (const it of allItems) {
-    side += `<button class="nav ${focusedId === it.id ? 'active' : ''}" onclick="switchTab(${jsArg(slug)}, ${jsArg('item:' + it.id)})" title="${esc(it.title)}">
-      <span class="nav-label">${itemIcon(it, 13)}<span>${esc(it.title)}</span></span>
+    side += `<button class="nav ${focusedId === it.id ? 'active' : ''}" onclick="switchTab(${jsArg(slug)}, ${jsArg('item:' + it.id)})" title="${esc(it.label)}">
+      <span class="nav-label">${itemIcon(it, 13)}<span>${esc(it.label)}</span></span>
       <span class="nav-count">${esc(shortType(it.type))}</span>
     </button>`;
   }
@@ -1575,18 +688,16 @@ function renderGroup(slug) {
 
   const shown = focusedId ? allItems.filter(x => x.id === focusedId) : allItems;
   const headerRight = `
-    <button class="btn sec" id="btn-tab-docs" onclick="toggleGroupDocs(${jsArg(slug)})">${svgIcon('book', 13)}<span>${docsVisible ? 'Hide Tab Docs' : 'Tab Docs'}</span></button>
     ${focusedId
-      ? `<button class="btn sec" onclick="switchTab(${jsArg(slug)}, null)">${svgIcon('arrow-left', 13)}<span>All in ${esc(group.name)}</span></button>`
+      ? `<button class="btn sec" onclick="switchTab(${jsArg(slug)}, null)">${svgIcon('arrow-left', 13)}<span>All in ${esc(group.label)}</span></button>`
       : `<button class="btn sec" onclick="refreshActive()">${svgIcon('refresh', 13)}<span>Refresh Group</span></button>`}`;
 
   document.getElementById('admin-main').innerHTML = `
     <h1>
-      <span class="h1-title">${groupIcon(group, 18)}<span>${esc(group.name)}${focusedId && shown[0] ? ' / ' + esc(shown[0].title) : ''}</span></span>
+      <span class="h1-title">${groupIcon(group, 18)}<span>${esc(group.label)}${focusedId && shown[0] ? ' / ' + esc(shown[0].title) : ''}</span></span>
       <div class="row">${headerRight}</div>
     </h1>
     ${!focusedId && group.description ? `<p class="muted" style="margin:-10px 0 16px">${esc(group.description)}</p>` : ''}
-    ${docsVisible ? renderGroupDocsCard(group, shown) : ''}
     <div id="group-cards">${shown.map(it => `<div id="card-wrap-${cssId(it.id)}"></div>`).join('')}</div>`;
 
   for (const it of shown) {
@@ -1610,7 +721,7 @@ async function loadRbac(force = false) {
   const res = await adminApi('rbac');
   rbacLoading = false;
   if (!res.ok || !res.data || res.data.ok === false) {
-    rbacData = { dbAvailable: false, permissions: [], roles: [], groups: [], users: [], error: (res.data && res.data.error) || ('HTTP ' + res.status) };
+    rbacData = { stored: true, permissions: [], roles: [], groups: [], users: [], error: (res.data && res.data.error) || ('HTTP ' + res.status) };
   } else {
     rbacData = res.data;
     if (schema) {
@@ -1645,16 +756,6 @@ function renderRbac(sub = 'roles') {
 }
 window.renderRbac = renderRbac;
 
-function rbacSourceLabel(src) {
-  if (src.tag) return src.tag;
-  if (src.kind === 'jsx_tag') return '<tag permission>';
-  if (src.kind === 'jsx_component') return '<Component permission>';
-  if (src.kind === 'jsx_flow') return 'JSX flow';
-  if (src.kind === 'component_body') return 'component body';
-  if (src.kind === 'component_attr') return '#[Permission]';
-  return src.kind || 'defined';
-}
-
 function rbacPermMatches(grants, needed) {
   const n = String(needed || '').trim().toLowerCase();
   for (const raw of (grants || [])) {
@@ -1669,7 +770,8 @@ function rbacPermMatches(grants, needed) {
 
 function renderRbacView() {
   const sub = ['roles', 'groups', 'permissions', 'inspect'].includes(activeSub) ? activeSub : 'roles';
-  const data = rbacData || { dbAvailable: true, permissions: [], roles: [], groups: [], users: [] };
+  const data = rbacData || { stored: true, permissions: [], roles: [], groups: [], users: [] };
+  const canEdit = !data.error;
   const perms = data.permissions || [];
   const roles = data.roles || [];
   const groups = data.groups || [];
@@ -1705,9 +807,9 @@ function renderRbacView() {
   const flashHtml = rbacFlash
     ? `<div class="status-banner ${rbacFlash.ok ? 'ok' : 'err'}"><span style="display:inline-flex;align-items:center;gap:6px">${svgIcon(rbacFlash.ok ? 'check' : 'alert', 14)}<span>${esc(rbacFlash.text)}</span></span><button class="btn sec sm" onclick="rbacFlash=null;renderRbacView()">Dismiss</button></div>`
     : '';
-  const dbWarn = !data.dbAvailable
-    ? `<div class="doc-callout warn"><strong>Database not connected:</strong> Discovered Permission Objects from <code>.lynd</code> files are shown read-only. Connect a database via <code>Db::connect()</code> to create Roles and User Groups.</div>`
-    : '';
+  const dbWarn = data.error
+    ? `<div class="doc-callout warn">${esc(data.error)}</div>`
+    : data.stored ? '' : `<div class="doc-callout warn"><strong>No database:</strong> roles and groups are kept in memory, and are gone when the app stops.</div>`;
 
   const statsHtml = `
     <div class="grid">
@@ -1758,13 +860,11 @@ function renderRbacView() {
               </div>
               <div class="perm-grid">${cPerms.map(p => {
                 const checked = grantedSet.has(p.key);
-                const srcTags = (p.sources || []).slice(0, 2).map(s => `<span class="badge b-attr">${esc(rbacSourceLabel(s))}</span>`).join('');
                 return `<label class="perm-check ${checked ? 'checked' : ''}" data-perm-cat="${esc(cat)}">
                   <input type="checkbox" name="role_perm" value="${esc(p.key)}" ${checked ? 'checked' : ''} onchange="rbacTogglePerm(${jsArg(p.key)}, this.checked, this)">
                   <span class="perm-meta">
                     <span class="perm-key">${esc(p.key)}</span>
                     <span class="perm-lbl">${esc(p.label)}</span>
-                    ${srcTags ? `<span class="perm-srcs">${srcTags}</span>` : ''}
                   </span>
                 </label>`;
               }).join('')}</div>
@@ -1775,7 +875,7 @@ function renderRbacView() {
       editorHtml = `<div class="card">
         <div class="card-head">
           <span class="card-title">${svgIcon('shield', 14)}<span>Edit Role: ${esc(activeRole.name)}</span> <span class="badge b-attr">${esc(activeRole.slug)}</span></span>
-          <span class="muted">${activeRole.permissionCount} permission${activeRole.permissionCount === 1 ? '' : 's'} · ${activeRole.groupCount} user group${activeRole.groupCount === 1 ? '' : 's'}</span>
+          <span class="muted">${activeRole.permissions.length} permission${activeRole.permissions.length === 1 ? '' : 's'} · ${groups.filter(g => g.role_ids.includes(activeRole.id)).length} user group(s)</span>
         </div>
         <div class="pad">
           <form id="rbac-edit-role-form" onsubmit="event.preventDefault();rbacSaveRole(${activeRole.id})">
@@ -1786,7 +886,7 @@ function renderRbacView() {
               </div>
               <div class="field">
                 <label for="edit-role-slug">Slug</label>
-                <input id="edit-role-slug" name="slug" value="${esc(activeRole.slug)}">
+                <input id="edit-role-slug" value="${esc(activeRole.slug)}" disabled>
               </div>
               <div class="field full">
                 <label for="edit-role-desc">Description</label>
@@ -1811,10 +911,10 @@ function renderRbacView() {
 
             <div class="row" style="justify-content:space-between;margin-top:14px">
               <div class="row">
-                <button type="submit" class="btn" ${!data.dbAvailable ? 'disabled' : ''}>${svgIcon('check', 13)}<span>Save Role &amp; Permissions</span></button>
+                <button type="submit" class="btn" ${!canEdit ? 'disabled' : ''}>${svgIcon('check', 13)}<span>Save Role &amp; Permissions</span></button>
                 <button type="button" class="btn sec" onclick="switchTab('rbac', 'groups')">${svgIcon('users', 13)}<span>Assign to User Groups</span></button>
               </div>
-              <button type="button" class="btn danger sm" ${!data.dbAvailable ? 'disabled' : ''} onclick="rbacConfirmDelete=${jsArg('role:' + activeRole.id)};renderRbacView()">Delete Role</button>
+              <button type="button" class="btn danger sm" ${!canEdit ? 'disabled' : ''} onclick="rbacConfirmDelete=${jsArg('role:' + activeRole.id)};renderRbacView()">Delete Role</button>
             </div>
             ${isConfirming ? `<div class="confirm-bar">
               <span style="display:inline-flex;align-items:center;gap:6px">${svgIcon('alert', 14)}<span>Delete role "${esc(activeRole.name)}" and remove it from all user groups?</span></span>
@@ -1836,41 +936,42 @@ function renderRbacView() {
             <div class="form-grid">
               <div class="field">
                 <label for="new-role-name">Role Name <span class="req">*</span></label>
-                <input id="new-role-name" name="name" placeholder="e.g. Sprint Auditor" required>
+                <input id="new-role-name" name="name" placeholder="e.g. Clerk" required>
               </div>
               <div class="field">
                 <label for="new-role-slug">Slug (optional)</label>
-                <input id="new-role-slug" name="slug" placeholder="e.g. sprint_auditor">
+                <input id="new-role-slug" name="slug" placeholder="e.g. clerk">
               </div>
               <div class="field">
                 <label for="new-role-desc">Description</label>
-                <input id="new-role-desc" name="description" placeholder="Read-only analytics & audit export">
+                <input id="new-role-desc" name="description" placeholder="What this role is for">
               </div>
               <div class="field inline-check">
                 <input type="checkbox" id="new-role-wildcard" name="wildcard">
                 <label for="new-role-wildcard">Grant Full Access (*)</label>
               </div>
             </div>
-            <button type="submit" class="btn" ${!data.dbAvailable ? 'disabled' : ''}>${svgIcon('shield', 13)}<span>Create Role</span></button>
+            <button type="submit" class="btn" ${!canEdit ? 'disabled' : ''}>${svgIcon('shield', 13)}<span>Create Role</span></button>
           </form>
         </div>
       </div>
 
-      ${roles.length ? `<div class="role-pills">${roles.map(r => `<button type="button" class="role-pill ${activeRole && activeRole.id === r.id ? 'active' : ''}" onclick="rbacSelectedRoleId=${r.id};rbacConfirmDelete=null;renderRbacView()">${svgIcon('shield', 12)}<span>${esc(r.name)}</span><span class="top-count">${r.permissions.includes('*') ? '*' : r.permissionCount}</span></button>`).join('')}</div>` : '<div class="card"><div class="pad muted">No roles created yet. Create your first role above to configure granular permissions.</div></div>'}
+      ${roles.length ? `<div class="role-pills">${roles.map(r => `<button type="button" class="role-pill ${activeRole && activeRole.id === r.id ? 'active' : ''}" onclick="rbacSelectedRoleId=${r.id};rbacConfirmDelete=null;renderRbacView()">${svgIcon('shield', 12)}<span>${esc(r.name)}</span><span class="top-count">${r.permissions.includes('*') ? '*' : r.permissions.length}</span></button>`).join('')}</div>` : '<div class="card"><div class="pad muted">No roles created yet. Create your first role above to configure granular permissions.</div></div>'}
       ${editorHtml}`;
   } else if (sub === 'groups') {
     const groupCards = groups.map(g => {
-      const assignedRoles = new Set(g.roleIds || []);
-      const memberSet = new Set((g.memberIds || []).map(String));
+      const assignedRoles = new Set(g.role_ids);
+      const memberSet = new Set(g.members.map(String));
       const isConfirming = rbacConfirmDelete === 'group:' + g.id;
-      const effBadges = (g.effectivePermissions || []).length
-        ? (g.effectivePermissions || []).map(k => `<span class="badge b-get">${esc(k)}</span>`).join('')
+      const granted = [...new Set(roles.filter(r => g.role_ids.includes(r.id)).flatMap(r => r.permissions))].sort();
+      const effBadges = granted.length
+        ? granted.map(k => `<span class="badge b-get">${esc(k)}</span>`).join('')
         : '<span class="muted" style="font-size:12px">No permissions yet — assign at least one role below.</span>';
 
       return `<div class="card">
         <div class="card-head">
           <span class="card-title">${svgIcon('users', 14)}<span>${esc(g.name)}</span> <span class="badge b-attr">${esc(g.slug)}</span></span>
-          <span class="muted">${(g.roles || []).length} role${(g.roles || []).length === 1 ? '' : 's'} · ${g.memberCount} member${g.memberCount === 1 ? '' : 's'}</span>
+          <span class="muted">${g.role_ids.length} role${g.role_ids.length === 1 ? '' : 's'} · ${g.members.length} member${g.members.length === 1 ? '' : 's'}</span>
         </div>
         <div class="pad">
           <form id="rbac-group-form-${g.id}" onsubmit="event.preventDefault();rbacSaveGroup(${g.id})">
@@ -1892,7 +993,7 @@ function renderRbacView() {
                 <input type="checkbox" name="group_role" value="${r.id}" ${checked ? 'checked' : ''} onchange="this.closest('.perm-check').classList.toggle('checked', this.checked)">
                 <span class="perm-meta">
                   <span class="perm-key">${esc(r.name)} <span class="muted">(${esc(r.slug)})</span></span>
-                  <span class="perm-lbl">${r.permissions.includes('*') ? 'Full Access (*)' : r.permissionCount + ' permission object' + (r.permissionCount === 1 ? '' : 's')}</span>
+                  <span class="perm-lbl">${r.permissions.includes('*') ? 'Full Access (*)' : r.permissions.length + ' permission object' + (r.permissions.length === 1 ? '' : 's')}</span>
                 </span>
               </label>`;
             }).join('') : '<div class="muted">Create roles in Roles &amp; Permissions first.</div>'}</div>
@@ -1915,8 +1016,8 @@ function renderRbacView() {
             </div>
 
             <div class="row" style="justify-content:space-between">
-              <button type="submit" class="btn" ${!data.dbAvailable ? 'disabled' : ''}>${svgIcon('check', 13)}<span>Save User Group</span></button>
-              <button type="button" class="btn danger sm" ${!data.dbAvailable ? 'disabled' : ''} onclick="rbacConfirmDelete=${jsArg('group:' + g.id)};renderRbacView()">Delete Group</button>
+              <button type="submit" class="btn" ${!canEdit ? 'disabled' : ''}>${svgIcon('check', 13)}<span>Save User Group</span></button>
+              <button type="button" class="btn danger sm" ${!canEdit ? 'disabled' : ''} onclick="rbacConfirmDelete=${jsArg('group:' + g.id)};renderRbacView()">Delete Group</button>
             </div>
             ${isConfirming ? `<div class="confirm-bar">
               <span style="display:inline-flex;align-items:center;gap:6px">${svgIcon('alert', 14)}<span>Delete user group "${esc(g.name)}"?</span></span>
@@ -1938,22 +1039,22 @@ function renderRbacView() {
             <div class="form-grid">
               <div class="field">
                 <label for="new-grp-name">User Group Name <span class="req">*</span></label>
-                <input id="new-grp-name" name="name" placeholder="e.g. Engineering Leads" required>
+                <input id="new-grp-name" name="name" placeholder="e.g. Sales" required>
               </div>
               <div class="field">
                 <label for="new-grp-slug">Slug (optional)</label>
-                <input id="new-grp-slug" name="slug" placeholder="e.g. engineering_leads">
+                <input id="new-grp-slug" name="slug" placeholder="e.g. sales">
               </div>
               <div class="field full">
                 <label for="new-grp-desc">Description</label>
-                <input id="new-grp-desc" name="description" placeholder="Users with sprint management and release permissions">
+                <input id="new-grp-desc" name="description" placeholder="Who they are">
               </div>
             </div>
             ${roles.length ? `<div style="margin-bottom:10px">
               <div class="muted" style="font-size:12px;margin-bottom:6px">Initial Roles</div>
               <div class="row" style="gap:10px">${roles.map(r => `<label style="display:inline-flex;align-items:center;gap:5px;font-size:12px;cursor:pointer"><input type="checkbox" name="init_role" value="${r.id}"><span>${esc(r.name)}</span></label>`).join('')}</div>
             </div>` : ''}
-            <button type="submit" class="btn" ${!data.dbAvailable ? 'disabled' : ''}>${svgIcon('users', 13)}<span>Create User Group</span></button>
+            <button type="submit" class="btn" ${!canEdit ? 'disabled' : ''}>${svgIcon('users', 13)}<span>Create User Group</span></button>
           </form>
         </div>
       </div>
@@ -1966,10 +1067,7 @@ function renderRbacView() {
 
     const rows = filteredPerms.map(p => {
       const assignedRoles = roles.filter(r => rbacPermMatches(r.permissions, p.key));
-      const srcHtml = (p.sources || []).map(s => {
-        const loc = s.file ? `${s.file}${s.line ? ':' + s.line : ''}` : '';
-        return `<div style="margin-bottom:3px"><span class="badge b-attr">${esc(rbacSourceLabel(s))}</span>${s.component ? ` <code>${esc(s.component)}</code>` : ''}${loc ? ` <span class="muted" style="font-size:11px">${esc(loc)}</span>` : ''}</div>`;
-      }).join('') || '<span class="muted">—</span>';
+      const srcHtml = `<span class="muted">${esc(p.definedIn)}</span>`;
       const roleBadges = assignedRoles.length
         ? assignedRoles.map(r => `<span class="badge b-get">${esc(r.name)}</span>`).join(' ')
         : '<span class="muted">Unassigned</span>';
@@ -1993,7 +1091,7 @@ function renderRbacView() {
           </div>
         </div>
         <div class="tbl-wrap"><table>
-          <thead><tr><th>Permission Key</th><th>Category</th><th>Label</th><th>Defined In (Components / JSX / Flow)</th><th>Granted By Roles</th><th></th></tr></thead>
+          <thead><tr><th>Permission Key</th><th>Category</th><th>Label</th><th>Defined In</th><th>Granted By Roles</th><th></th></tr></thead>
           <tbody>${rows}</tbody>
         </table></div>
       </div>
@@ -2020,7 +1118,7 @@ function renderRbacView() {
                 <input id="new-perm-desc" name="description" placeholder="Allow downloading invoice CSV reports">
               </div>
             </div>
-            <button type="submit" class="btn" ${!data.dbAvailable ? 'disabled' : ''}>${svgIcon('key', 13)}<span>Save Permission Object</span></button>
+            <button type="submit" class="btn" ${!canEdit ? 'disabled' : ''}>${svgIcon('key', 13)}<span>Save Permission Object</span></button>
           </form>
         </div>
       </div>`;
@@ -2039,7 +1137,7 @@ function renderRbacView() {
         : '<span class="muted">Not assigned to any user group</span>';
       const roleRows = (ins.roles || []).map(r => `<tr>
         <td><strong>${esc(r.name)}</strong> <code>${esc(r.slug)}</code></td>
-        <td>${(r.sources || []).map(s => `<span class="badge b-attr">${esc(s)}</span>`).join(' ')}</td>
+        <td>${(r.via || []).map(s => `<span class="badge b-attr">${esc(s)}</span>`).join(' ')}</td>
         <td>${(r.permissions || []).map(k => `<span class="badge b-get">${esc(k)}</span>`).join(' ') || '<span class="muted">None</span>'}</td>
       </tr>`).join('') || '<tr><td colspan="3" class="muted">No effective roles assigned.</td></tr>';
       const permRows = perms.map(p => {
@@ -2098,7 +1196,7 @@ function renderRbacView() {
     <h1>
       <span class="h1-title">${svgIcon('shield', 18)}<span>Access Control — Roles, User Groups &amp; Permission Objects</span></span>
       <div class="row">
-        <button class="btn sec" onclick="switchTab('docs', 'rbac')">${svgIcon('book', 13)}<span>RBAC Docs</span></button>
+        <button class="btn sec" onclick="switchTab('docs', 'access')">${svgIcon('book', 13)}<span>RBAC Docs</span></button>
         <button class="btn sec" onclick="loadRbac(true)">${svgIcon('refresh', 13)}<span>Refresh</span></button>
       </div>
     </h1>
@@ -2167,19 +1265,18 @@ async function rbacSaveRole(roleId) {
   const form = document.getElementById('rbac-edit-role-form');
   if (!form) return;
   const name = form.querySelector('[name="name"]').value.trim();
-  const slug = form.querySelector('[name="slug"]').value.trim();
   const description = form.querySelector('[name="description"]').value.trim();
   const permissions = Array.from(rbacDraftPerms);
   const res = await adminApi('rbac/roles', {
     method: 'POST',
-    body: JSON.stringify({ id: roleId, name, slug, description, permissions }),
+    body: JSON.stringify({ id: roleId, name, description, permissions }),
   });
   if (!res.ok || !res.data || res.data.ok === false) {
     setRbacFlash(false, (res.data && res.data.error) || 'Failed to save role');
     renderRbacView();
     return;
   }
-  setRbacFlash(true, `Saved role "${res.data.role.name}" with ${res.data.role.permissionCount} granular permission(s).`);
+  setRbacFlash(true, `Saved role "${res.data.role.name}" with ${res.data.role.permissions.length} granular permission(s).`);
   await loadRbac(true);
 }
 window.rbacSaveRole = rbacSaveRole;
@@ -2353,10 +1450,10 @@ function renderInputControl(it, p, val, fieldErr) {
   }
 
   if (p.input === 'select') {
-    const opts = (p.options || []).map(o => `<option value="${esc(o.value)}" ${String(val ?? '') === String(o.value) ? 'selected' : ''}>${esc(o.label)}</option>`).join('');
+    const opts = (p.options || []).map(o => `<option value="${esc(o)}" ${String(val ?? '') === o ? 'selected' : ''}>${esc(o)}</option>`).join('');
     return `<div class="field">
       <label for="${fid}">${esc(p.label)}${req}</label>
-      <select id="${fid}" name="${esc(p.name)}">${!p.required ? '<option value="">— Any —</option>' : ''}${opts}</select>
+      <select id="${fid}" name="${esc(p.name)}">${!p.required ? '<option value="">—</option>' : ''}${opts}</select>
       ${help}${errHtml}
     </div>`;
   }
@@ -2394,31 +1491,17 @@ function renderInputControl(it, p, val, fieldErr) {
   </div>`;
 }
 
+// The parameters of an import that the CSV file fills
+function fromCsv(it, p) {
+  return it.type === 'import' && (p.name === 'rows' || p.name === 'csv');
+}
+
 function readFormValues(it) {
   const vals = {};
   const files = {};
-  const st = stOf(it.id);
 
   for (const p of (it.params || [])) {
-    if (it.type === 'import' && p.input === 'file') {
-      if (st.csvMode === 'paste') {
-        if (!st.csvText.trim()) throw new Error('Paste CSV content before importing.');
-        files[p.name] = new File([st.csvText], 'import.csv', { type: 'text/csv' });
-      } else if (st.csvFile) {
-        files[p.name] = st.csvFile;
-      } else {
-        const el = document.getElementById(`csvf_${cssId(it.id)}`);
-        if (el && el.files && el.files[0]) files[p.name] = el.files[0];
-        else if (p.required) throw new Error('Select a .csv file or switch to Paste CSV.');
-      }
-      continue;
-    }
-    if (it.type === 'import' && !it.hasUpload && ((p.csType || p.phpType || '') === 'array' || p.name === 'rows' || p.name === 'csv')) {
-      const text = st.csvText || '';
-      if (!text.trim()) throw new Error('Select a .csv file or paste CSV content first.');
-      vals[p.name] = (p.csType || p.phpType || '') === 'array' ? parseCsv(text).objects : text;
-      continue;
-    }
+    if (fromCsv(it, p)) continue;
 
     const el = document.getElementById(`f_${cssId(it.id)}_${p.name}`);
     if (!el) {
@@ -2439,23 +1522,18 @@ function readFormValues(it) {
       else if (p.default !== null && p.default !== undefined) vals[p.name] = p.default;
       continue;
     }
-    if ((p.csType || p.phpType || '') === 'int') {
-      vals[p.name] = raw === '' ? 0 : parseInt(raw, 10);
-    } else if ((p.csType || p.phpType || '') === 'float') {
-      vals[p.name] = raw === '' ? 0 : parseFloat(raw);
-    } else if (p.input === 'json' || (p.csType || p.phpType || '') === 'array') {
-      vals[p.name] = raw.trim() === '' ? [] : JSON.parse(raw);
-    } else {
-      vals[p.name] = raw;
-    }
+    if (p.input === 'number') vals[p.name] = raw === '' ? null : Number(raw);
+    else if (p.input === 'json') vals[p.name] = raw.trim() === '' ? [] : JSON.parse(raw);
+    else vals[p.name] = raw;
   }
   return { vals, files };
 }
 
 function renderImportControls(it, st, curVals) {
   const cid = cssId(it.id);
-  const extraParams = (it.params || []).filter(p => !(p.input === 'file' || (!it.hasUpload && ((p.csType || p.phpType || '') === 'array' || p.name === 'rows' || p.name === 'csv'))));
-  const templateBtn = (it.columns && it.columns.length)
+  const extraParams = (it.params || []).filter(p => !fromCsv(it, p));
+  const wanted = it.sampleHeaders.length ? it.sampleHeaders : it.columns;
+  const templateBtn = (wanted.length)
     ? `<button type="button" class="btn sec sm" onclick="downloadCsvTemplate(${jsArg(it.id)})">${svgIcon('download', 12)}<span>Download Template CSV</span></button>`
     : '';
   const prev = st.csvPreview;
@@ -2485,16 +1563,16 @@ function renderImportControls(it, st, curVals) {
 
   const inputArea = st.csvMode === 'paste'
     ? `<div class="field full" style="margin-bottom:12px">
-        <label for="csvt_${cid}">CSV Content${it.columns && it.columns.length ? ` <span class="muted" style="font-weight:400">(Columns: <code>${esc(it.columns.join(','))}</code>)</span>` : ''}</label>
-        <textarea id="csvt_${cid}" name="csv_text" rows="5" placeholder="${esc((it.columns && it.columns.length ? it.columns.join(',') + '\n' : 'name,email\n'))}" oninput="onCsvPaste(${jsArg(it.id)}, this.value)">${esc(st.csvText || '')}</textarea>
+        <label for="csvt_${cid}">CSV Content${wanted.length ? ` <span class="muted" style="font-weight:400">(Columns: <code>${esc(wanted.join(','))}</code>)</span>` : ''}</label>
+        <textarea id="csvt_${cid}" name="csv_text" rows="5" placeholder="${esc((wanted.length ? wanted.join(',') + '\n' : 'name,email\n'))}" oninput="onCsvPaste(${jsArg(it.id)}, this.value)">${esc(st.csvText || '')}</textarea>
       </div>`
     : `<div class="csv-drop" id="csvd_${cid}" onclick="document.getElementById(${jsArg('csvf_' + cid)}).click()" ondragover="event.preventDefault();this.classList.add('dragover')" ondragleave="this.classList.remove('dragover')" ondrop="onCsvDrop(event, ${jsArg(it.id)})">
         <input type="file" id="csvf_${cid}" name="csv_file" accept=".csv,text/csv,text/plain" style="display:none" onchange="onCsvFilePick(${jsArg(it.id)}, this.files)">
         <div class="csv-drop-title">${svgIcon('upload', 16)}<span>${st.csvFileName ? esc(st.csvFileName) : 'Drop a .csv file here or click to browse'}</span></div>
-        <div class="csv-drop-sub">${it.columns && it.columns.length ? 'Expected columns: ' + esc(it.columns.join(', ')) : 'UTF-8 CSV with header row'}</div>
+        <div class="csv-drop-sub">${wanted.length ? 'Expected columns: ' + esc(wanted.join(', ')) : 'UTF-8 CSV with header row'}</div>
       </div>`;
 
-  const btnCls = it.danger ? 'btn danger' : 'btn';
+  const btnCls = it.confirm ? 'btn danger' : 'btn';
   return `<form novalidate class="pad" style="border-bottom:${st.result !== undefined || st.error ? '1px solid var(--border)' : 'none'}" onsubmit="event.preventDefault(); requestExecute(${jsArg(it.id)})">
     ${modeTabs}
     ${inputArea}
@@ -2502,10 +1580,10 @@ function renderImportControls(it, st, curVals) {
     ${extraParams.length > 0 ? `<div class="form-grid">${extraParams.map(p => renderInputControl(it, p, curVals[p.name], st.fieldErrors[p.name])).join('')}</div>` : ''}
     <div class="row">
       <button type="submit" class="${btnCls}" ${st.loading ? 'disabled' : ''}>${svgIcon('upload', 13)}<span>${st.loading ? 'Importing...' : esc(it.submitLabel)}</span></button>
-      ${it.source ? `<span class="muted" style="font-size:11px">Source: <code>${esc(it.source)}</code></span>` : ''}
+      
     </div>
     ${st.confirmPending ? `<div class="confirm-bar">
-      <span style="display:inline-flex;align-items:center;gap:6px">${svgIcon('alert', 14)}<span>${esc(it.confirm || 'Confirm executing ' + it.title + '?')}</span></span>
+      <span style="display:inline-flex;align-items:center;gap:6px">${svgIcon('alert', 14)}<span>${esc(it.confirmMessage || 'Run ' + it.label + '?')}</span></span>
       <div class="row">
         <button type="button" class="btn danger sm" onclick="confirmExecute(${jsArg(it.id)})">Confirm &amp; Run</button>
         <button type="button" class="btn sec sm" onclick="cancelConfirm(${jsArg(it.id)})">Cancel</button>
@@ -2567,12 +1645,12 @@ window.onCsvPaste = onCsvPaste;
 
 function downloadCsvTemplate(id) {
   const it = (schema.items || []).find(x => x.id === id);
-  if (!it || !it.columns || !it.columns.length) return;
-  const content = it.columns.join(',') + '\n';
+  if (!it) return;
+  const content = (it.sampleHeaders.length ? it.sampleHeaders : it.columns).join(',') + '\n';
   const blob = new Blob([content], { type: 'text/csv;charset=utf-8' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
-  a.download = it.title.toLowerCase().replace(/[^a-z0-9]+/g, '-') + '-template.csv';
+  a.download = it.label.toLowerCase().replace(/[^a-z0-9]+/g, '-') + '-template.csv';
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
@@ -2615,15 +1693,15 @@ function renderItemCard(it) {
       <button type="submit" class="btn" ${st.loading ? 'disabled' : ''}>${st.loading ? 'Running...' : esc(it.submitLabel)}</button>
     </form>`;
   } else if (!isReadType) {
-    const btnCls = it.danger ? 'btn danger' : 'btn';
+    const btnCls = it.confirm ? 'btn danger' : 'btn';
     controlsHtml = `<form novalidate class="pad" style="border-bottom:${st.result !== undefined || st.error ? '1px solid var(--border)' : 'none'}" onsubmit="event.preventDefault(); requestExecute(${jsArg(it.id)})">
       ${(it.params || []).length > 0 ? `<div class="form-grid">${it.params.map(p => renderInputControl(it, p, curVals[p.name], st.fieldErrors[p.name])).join('')}</div>` : ''}
       <div class="row">
         <button type="submit" class="${btnCls}" ${st.loading ? 'disabled' : ''}>${st.loading ? 'Running...' : esc(it.submitLabel)}</button>
-        ${it.source ? `<span class="muted" style="font-size:11px">Source: <code>${esc(it.source)}</code></span>` : ''}
+        
       </div>
       ${st.confirmPending ? `<div class="confirm-bar">
-        <span style="display:inline-flex;align-items:center;gap:6px">${svgIcon('alert', 14)}<span>${esc(it.confirm || 'Confirm executing ' + it.title + '?')}</span></span>
+        <span style="display:inline-flex;align-items:center;gap:6px">${svgIcon('alert', 14)}<span>${esc(it.confirmMessage || 'Run ' + it.label + '?')}</span></span>
         <div class="row">
           <button type="button" class="btn danger sm" onclick="confirmExecute(${jsArg(it.id)})">Confirm &amp; Run</button>
           <button type="button" class="btn sec sm" onclick="cancelConfirm(${jsArg(it.id)})">Cancel</button>
@@ -2634,7 +1712,7 @@ function renderItemCard(it) {
 
   let bodyHtml = '';
   if (st.loading && st.result === undefined) {
-    bodyHtml = `<div class="pad muted">Loading ${esc(it.title)}...</div>`;
+    bodyHtml = `<div class="pad muted">Loading ${esc(it.label)}...</div>`;
   } else if (st.error) {
     bodyHtml = `<div class="pad"><div class="status-banner err"><span style="display:inline-flex;align-items:center;gap:6px">${svgIcon('alert', 14)}<span>${esc(st.error)}</span></span>${st.status ? `<code>HTTP ${st.status}</code>` : ''}</div></div>`;
   } else if (st.result !== undefined) {
@@ -2647,18 +1725,18 @@ function renderItemCard(it) {
     bodyHtml = `<div class="pad muted">Fill the parameters above and click <strong>${esc(it.submitLabel)}</strong>.</div>`;
   }
 
-  wrap.innerHTML = `<div class="card ${it.danger ? 'danger-card' : ''}">
+  wrap.innerHTML = `<div class="card ${it.confirm ? 'danger-card' : ''}">
     <div class="card-head">
       <div class="card-title">
         ${itemIcon(it, 15)}
-        <span>${esc(it.title)}</span>
+        <span>${esc(it.label)}</span>
         <span class="badge ${typeBadgeClass(it.type)}">${esc(it.type)}</span>
         ${transportBadge(it)}
-        ${it.ability ? `<span class="badge b-warn">auth: ${esc(it.ability)}</span>` : ''}
+        ${it.needs.map(n => `<span class="badge b-warn">${esc(n)}</span>`).join(' ')}
       </div>
       <div class="row">${latency}${rawBtn}${reloadBtn}${focusBtn}</div>
     </div>
-    ${it.description ? `<div class="card-desc">${esc(it.description)}</div>` : ''}
+    ${it.description ? `<div class="card-desc">${esc(it.description)}</div>` : ''}${it.doc ? `<div class="card-desc">${esc(it.doc)}</div>` : ''}
     ${controlsHtml}
     ${bodyHtml}
   </div>`;
@@ -2723,59 +1801,29 @@ async function executeItem(id, userTriggered) {
   const t0 = performance.now();
   try {
     let status = 200, ok = true, payload = null;
-    if (it.kind === 'endpoint') {
-      let url = it.path;
-      const usedPath = new Set();
-      for (const ph of (it.placeholders || [])) {
-        usedPath.add(ph);
-        url = url.replace('{' + ph + '}', encodeURIComponent(vals[ph] ?? ''));
-      }
-      const rest = {};
+    if (Object.keys(files).length > 0) {
+      let url = it.pattern || '';
+      const fd = new FormData();
       for (const [k, v] of Object.entries(vals)) {
-        if (!usedPath.has(k)) rest[k] = v;
+        if ((it.placeholders || []).includes(k)) url = url.replace('{' + k + '}', encodeURIComponent(v ?? ''));
+        else if (v !== null && v !== undefined) fd.append(k, typeof v === 'object' ? JSON.stringify(v) : String(v));
       }
-      const fetchOpts = { method: it.method, headers: {} };
-      if (it.method === 'GET' || it.method === 'DELETE') {
-        const qs = new URLSearchParams();
-        for (const [k, v] of Object.entries(rest)) {
-          if (v !== null && v !== undefined && v !== '') qs.set(k, String(v));
-        }
-        const qstr = qs.toString();
-        if (qstr) url += (url.includes('?') ? '&' : '?') + qstr;
-      } else if (it.hasUpload || Object.keys(files).length > 0) {
-        const fd = new FormData();
-        for (const [k, v] of Object.entries(rest)) {
-          if (v !== null && v !== undefined) fd.append(k, typeof v === 'object' ? JSON.stringify(v) : String(v));
-        }
-        for (const [k, f] of Object.entries(files)) fd.append(k, f);
-        fetchOpts.body = fd;
-      } else {
-        fetchOpts.headers['Content-Type'] = 'application/json';
-        fetchOpts.body = JSON.stringify(rest);
-      }
-      const res = await fetch(url, fetchOpts);
+      for (const [k, f] of Object.entries(files)) fd.append(k, f);
+      const res = await fetch(url, { method: it.method, body: fd });
       status = res.status;
       ok = res.ok;
       const text = await res.text();
       try { payload = text ? JSON.parse(text) : null; } catch { payload = text; }
-    } else if (it.kind === 'rpc') {
-      const res = await fetch(schema.rpcPath || '/_lyn/rpc', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Lyn-Rpc': '1' },
-        body: JSON.stringify({ fn: it.fn, args: vals }),
-      });
-      status = res.status;
-      const data = await res.json();
-      ok = res.ok && data.ok !== false;
-      payload = ok ? data.result : data;
     } else {
-      const res = await adminApi('invoke', {
-        method: 'POST',
-        body: JSON.stringify({ id: it.id, args: vals }),
-      });
+      const body = { id: it.id, args: vals };
+      if (it.type === 'import') {
+        if (!st.csvText.trim()) throw new Error('Choose a .csv file, or paste CSV text.');
+        body.csv = st.csvText.replace(/^\uFEFF/, '');
+      }
+      const res = await adminApi('invoke', { method: 'POST', body: JSON.stringify(body) });
       status = res.status;
       ok = res.ok && res.data && res.data.ok !== false;
-      payload = ok ? res.data.result : res.data;
+      payload = ok ? res.data.data : res.data;
     }
 
     st.durationMs = Number((performance.now() - t0).toFixed(1));
@@ -2937,7 +1985,7 @@ function renderTable(it, st, isLog = false) {
       </div>
       <div class="row" style="gap:6px">
         ${hasGroupImport ? `<button class="btn sec sm" onclick="jumpToGroupImport(${jsArg(it.groupSlug)})">${svgIcon('upload', 12)}<span>Import CSV</span></button>` : ''}
-        <button class="btn sec sm" onclick="exportCsv(${jsArg(it.id)})">${svgIcon('download', 12)}<span>Export CSV</span></button>
+        ${it.exportCsv ? `<button class="btn sec sm" onclick="exportCsv(${jsArg(it.id)})">${svgIcon('download', 12)}<span>Export CSV</span></button>` : ''}
       </div>
     </div>
     <div class="tbl-wrap">
@@ -2992,12 +2040,12 @@ function exportCsv(id) {
   const rows = extractRows(stOf(id).result);
   if (!rows || !rows.length || typeof rows[0] !== 'object') return;
   const cols = Object.keys(rows[0]);
-  const escCsv = v => '"' + String(v ?? '').replace(/"/g, '""') + '"';
+  const escCsv = v => { let s = String(v ?? ''); if (/^\s*[=+\-@]/.test(s) && Number.isNaN(Number(s))) s = "'" + s; return '"' + s.replace(/"/g, '""') + '"'; };
   const lines = [cols.map(escCsv).join(','), ...rows.map(r => cols.map(c => escCsv(typeof r[c] === 'object' && r[c] !== null ? JSON.stringify(r[c]) : r[c])).join(','))];
   const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
-  a.download = (it ? it.title.toLowerCase().replace(/[^a-z0-9]+/g, '-') : 'export') + '.csv';
+  a.download = (it ? it.label.toLowerCase().replace(/[^a-z0-9]+/g, '-') : 'export') + '.csv';
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
@@ -3057,11 +2105,11 @@ function renderTypedResult(it, st) {
   if (it.type === 'chart') return renderChart(st.result);
   if (it.type === 'detail') return renderDetail(st.result);
   if (it.type === 'import') {
-    const banner = `<div class="status-banner ok"><span style="display:inline-flex;align-items:center;gap:6px">${svgIcon('check', 14)}<span>${esc(it.title)} completed</span></span><code>HTTP ${st.status} · ${st.durationMs} ms</code></div>`;
+    const banner = `<div class="status-banner ok"><span style="display:inline-flex;align-items:center;gap:6px">${svgIcon('check', 14)}<span>${esc(it.label)} completed</span></span><code>HTTP ${st.status} · ${st.durationMs} ms</code></div>`;
     return `<div class="pad" style="padding-bottom:0">${banner}</div>${renderStats(it, st.result)}`;
   }
 
-  const banner = `<div class="status-banner ok"><span style="display:inline-flex;align-items:center;gap:6px">${svgIcon('check', 14)}<span>${esc(it.title)} succeeded</span></span><code>HTTP ${st.status} · ${st.durationMs} ms</code></div>`;
+  const banner = `<div class="status-banner ok"><span style="display:inline-flex;align-items:center;gap:6px">${svgIcon('check', 14)}<span>${esc(it.label)} succeeded</span></span><code>HTTP ${st.status} · ${st.durationMs} ms</code></div>`;
   const rows = extractRows(st.result);
   const inner = rows ? renderTable(it, st, false)
     : (st.result !== null && typeof st.result === 'object' ? renderDetail(st.result) : `<pre>${esc(JSON.stringify(st.result, null, 2))}</pre>`);
@@ -3079,7 +2127,7 @@ async function boot(readHash = true) {
     const parts = location.hash.slice(1).split('/');
     const tab = decodeURIComponent(parts[0] || 'overview');
     const sub = parts[1] ? decodeURIComponent(parts.slice(1).join('/')) : null;
-    if (tab === 'overview' || tab === 'rbac' || tab === 'docs' || (schema.groups || []).some(g => g.slug === tab)) {
+    if (tab === 'overview' || (tab === 'rbac' && schema.canManageRbac) || tab === 'docs' || (schema.groups || []).some(g => g.slug === tab)) {
       activeTab = tab;
       activeSub = sub;
     }

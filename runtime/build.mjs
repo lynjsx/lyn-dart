@@ -88,7 +88,7 @@ async function buildDart(source) {
 }
 
 mkdirSync(dist, { recursive: true });
-const manifest = { version: '0.8.1', sources: {} };
+const manifest = { version: '', sources: {} }; // the version is the hash of the sources
 const report = [];
 for (const name of [...FILES, 'dart']) {
   const source = readFileSync(join(here, name + '.js'), 'utf8');

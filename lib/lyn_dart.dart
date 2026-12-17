@@ -6,20 +6,22 @@ export 'src/config/env.dart';
 export 'src/core/annotations.dart' hide Auth;
 export 'src/core/context.dart';
 export 'src/core/crypto.dart';
+export 'src/core/error_log.dart';
 export 'src/core/errors.dart';
 export 'src/core/json_util.dart';
 export 'src/core/page.dart';
 
 // Compiler
 export 'src/compiler/analyzer.dart';
+export 'src/compiler/component_compiler.dart';
 export 'src/compiler/dart_emitter.dart';
 export 'src/compiler/dart_to_js.dart';
 export 'src/compiler/file_compiler.dart';
-export 'src/compiler/js_emitter.dart';
 export 'src/compiler/jsx_ast.dart';
 export 'src/compiler/jsx_parser.dart';
 
 // Server Runtime
+export 'src/runtime/argument_types.dart';
 export 'src/runtime/browser_runtime.dart';
 export 'src/runtime/component_context.dart';
 export 'src/runtime/html.dart';
@@ -65,6 +67,7 @@ export 'src/service/mesh.dart';
 export 'src/storage/storage.dart';
 
 // Dev Tools, Studio, Admin Console, UI Kit, LSP, Testing & Integration
+export 'src/admin/admin_access.dart';
 export 'src/admin/admin_panel.dart';
 export 'src/admin/admin_registry.dart';
 export 'src/dev/error_page.dart';
@@ -73,7 +76,10 @@ export 'src/dev/profiler.dart';
 export 'src/dev/studio.dart';
 export 'src/integration/shelf_adapter.dart';
 export 'src/lsp/lsp_server.dart';
+export 'src/cli/app_tasks.dart';
 export 'src/project.dart';
+export 'src/worker.dart';
 export 'src/testing/app_tester.dart';
 export 'src/testing/browser_session.dart';
 export 'src/ui/uikit.dart';
+export 'src/version.dart';

@@ -4,6 +4,7 @@ library;
 import 'dart:async';
 import 'dart:io';
 import '../core/crypto.dart';
+import '../core/error_log.dart';
 import '../queue/queue.dart';
 
 class CronExpression {
@@ -168,16 +169,42 @@ class LynSchedule {
 
   static List<ScheduledTask> list() => List.unmodifiable(_tasks);
 
+  /// What the tasks of the last [runDue] that failed threw, by name.
+  static final Map<String, Object> lastErrors = {};
+
+  static Timer? _clock;
+
+  /// Runs due tasks in this process, at the start of every minute, until [stop].
+  static void start() {
+    stop();
+    final now = DateTime.now();
+    _clock = Timer(Duration(seconds: 60 - now.second, milliseconds: 20 - now.millisecond), () async {
+      start();
+      await runDue();
+    });
+  }
+
+  static void stop() {
+    _clock?.cancel();
+    _clock = null;
+  }
+
+  /// Runs the tasks whose minute it is, and completes with the names of those that succeeded. See [lastErrors].
   static Future<List<String>> runDue([DateTime? now]) async {
     final dt = now ?? DateTime.now();
     final ran = <String>[];
-    for (final task in _tasks) {
+    lastErrors.clear();
+    for (final task in _tasks.toList()) {
       if (!task.cron.isDue(dt)) continue;
       if (task.withoutOverlapping && !_acquireLock(task.name)) continue;
       try {
         await task.action();
         task.lastRun = dt;
         ran.add(task.name);
+      } catch (e, st) {
+        // One that fails doesn't keep the others from running
+        lastErrors[task.name] = e;
+        ErrorLog.report('Scheduled task ${task.name}', e, st);
       } finally {
         if (task.withoutOverlapping) _releaseLock(task.name);
       }
@@ -211,5 +238,6 @@ class LynSchedule {
   static void reset() {
     _tasks.clear();
     _running.clear();
+    stop();
   }
 }

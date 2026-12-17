@@ -11,6 +11,7 @@ import '../compiler/analyzer.dart';
 import '../compiler/dart_to_js.dart';
 import '../compiler/file_compiler.dart';
 import '../core/errors.dart';
+import '../version.dart';
 
 class LspServer {
   final Map<String, String> _documents = {};
@@ -37,7 +38,7 @@ class LspServer {
             'documentSymbolProvider': true,
             'definitionProvider': true,
           },
-          'serverInfo': {'name': 'lyn-dart-lsp', 'version': '0.8.1'},
+          'serverInfo': {'name': 'lyn-dart-lsp', 'version': lynVersion},
         });
       case 'initialized':
         return null;

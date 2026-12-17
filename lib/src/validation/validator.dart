@@ -133,6 +133,8 @@ class Validator {
               fieldErrors.add('The $field field must have at least $param items.');
             } else if (value is num && value < minVal) {
               fieldErrors.add('The $field field must be at least $param.');
+            } else if (value is! String && value is! List && value is! num) {
+              fieldErrors.add('The $field field has no size.');
             }
           case 'max':
             final maxVal = double.tryParse(param);
@@ -150,6 +152,8 @@ class Validator {
               fieldErrors.add('The $field field may not have more than $param items.');
             } else if (value is num && value > maxVal) {
               fieldErrors.add('The $field field may not be greater than $param.');
+            } else if (value is! String && value is! List && value is! num) {
+              fieldErrors.add('The $field field has no size.');
             }
           case 'between':
             final bounds = param.split(',').map((s) => double.tryParse(s.trim())).toList();
@@ -169,6 +173,8 @@ class Validator {
               fieldErrors.add('The $field count must be between $lo and $hi.');
             } else if (value is num && (value < lo || value > hi)) {
               fieldErrors.add('The $field field must be between $lo and $hi.');
+            } else if (value is! String && value is! List && value is! num) {
+              fieldErrors.add('The $field field has no size.');
             }
           case 'in':
             final allowed = param.split(',').map((s) => s.trim()).toSet();
@@ -253,9 +259,8 @@ class Validator {
   }
 
   static num? _parseNum(dynamic v) {
-    if (v is num) return v;
-    if (v is String) return num.tryParse(v.trim());
-    return null;
+    final n = v is num ? v : (v is String ? num.tryParse(v.trim()) : null);
+    return n != null && n.isFinite ? n : null; // NaN is neither too small nor too large
   }
 }
 

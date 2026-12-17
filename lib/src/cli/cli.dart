@@ -5,11 +5,11 @@ library;
 
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
+import 'dart:io' hide HttpException;
 import '../../lyn_dart.dart';
 
 class LynCli {
-  static const String version = '0.8.1';
+  static const String version = lynVersion;
 
   static Future<int> run(List<String> args, {StringSink? out, StringSink? err}) async {
     final stdoutSink = out ?? stdout;
@@ -38,7 +38,7 @@ class LynCli {
         case 'build':
           return _cmdCompile(rest, stdoutSink, stderrSink);
         case 'list':
-          return _cmdList(rest, stdoutSink);
+          return _cmdList(rest, stdoutSink, stderrSink);
         case 'serve':
           return await _cmdServe(rest, stdoutSink, stderrSink);
         case 'make':
@@ -65,7 +65,7 @@ class LynCli {
           return 0;
         case 'ui:crud':
           if (rest.isEmpty) {
-            stderrSink.writeln('Usage: lynd ui:crud <ResourceName> [field1,field2,...] [--dir DIR]');
+            stderrSink.writeln('Usage: lynd ui:crud <ResourceName> [field1,field2,...] [--dir DIR] [--force]');
             return 1;
           }
           final dir = _opt(rest, '--dir') ?? Directory.current.path;
@@ -76,6 +76,7 @@ class LynCli {
           final outDir = Directory('$dir/ui/pages');
           if (!outDir.existsSync()) outDir.createSync(recursive: true);
           final outFile = File('${outDir.path}/${rest.first.toLowerCase()}.lynd');
+          if (!rest.contains('--force') && _exists(outFile, stderrSink)) return 1;
           outFile.writeAsStringSync(src, flush: true);
           stdoutSink.writeln('Generated CRUD page -> ${outFile.path}');
           return 0;
@@ -95,35 +96,10 @@ class LynCli {
           final installed = UiKit.installBundleJson(File(rest.first).readAsStringSync(), dir);
           stdoutSink.writeln('Installed bundle -> $installed');
           return 0;
-        case 'queue:work':
-          final processed = await LynQueue.work(queue: _opt(rest, '--queue'));
-          stdoutSink.writeln('Processed $processed job(s).');
-          return 0;
-        case 'queue:status':
-          stdoutSink.writeln(const JsonEncoder.withIndent('  ').convert(LynQueue.stats()));
-          return 0;
-        case 'queue:failed':
-          stdoutSink.writeln(const JsonEncoder.withIndent('  ').convert(LynQueue.failed()));
-          return 0;
-        case 'queue:retry':
-          if (rest.isEmpty) {
-            stderrSink.writeln('Usage: lynd queue:retry <jobId>');
-            return 1;
-          }
-          final ok = LynQueue.retry(rest.first);
-          stdoutSink.writeln(ok ? 'Retried ${rest.first}.' : 'Failed job not found.');
-          return ok ? 0 : 1;
-        case 'schedule:list':
-          for (final t in LynSchedule.list()) {
-            stdoutSink.writeln('  ${t.cron.expression.padRight(16)} ${t.name}');
-          }
-          return 0;
-        case 'schedule:run':
-          final ran = await LynSchedule.runDue();
-          stdoutSink.writeln('Ran ${ran.length} scheduled task(s): ${ran.join(', ')}');
-          return 0;
+        case final task when appTasks.contains(task):
+          return await _cmdAppTask(args, stdoutSink, stderrSink);
         case 'split:plan':
-          return _cmdSplitPlan(rest, stdoutSink);
+          return _cmdSplitPlan(rest, stdoutSink, stderrSink);
         case 'service:keygen':
           final svcName = rest.isNotEmpty ? rest.first : 'gateway';
           final kp = Ed25519.generateKeyPair();
@@ -238,8 +214,8 @@ LynNode HomePage() {
   }
 
   static int _cmdCheck(List<String> args, StringSink out, StringSink err) {
-    final dir = _opt(args, '--dir') ??
-        (args.isNotEmpty && !args.first.startsWith('--') ? args.first : Directory.current.path);
+    final dir = _appDir('check', args, err);
+    if (dir == null) return 1;
     final proj = LynProject(LynConfig.load(dir));
     final report = proj.compileAll(writeToCache: true);
     if (report.ok) {
@@ -254,15 +230,15 @@ LynNode HomePage() {
   }
 
   static int _cmdCompile(List<String> args, StringSink out, StringSink err) {
-    final target = args.isNotEmpty && !args.first.startsWith('--')
-        ? args.first
-        : (_opt(args, '--dir') ?? Directory.current.path);
-    if (FileSystemEntity.isFileSync(target)) {
+    final target = _positional(args);
+    if (target != null && FileSystemEntity.isFileSync(target)) {
       final cf = FileCompiler.compileFile(target);
       out.writeln('Compiled $target -> ${cf.className} (${cf.analysis.components.length} components, ${cf.analysis.functions.length} functions)');
       return 0;
     }
-    final proj = LynProject(LynConfig.load(target));
+    final dir = _appDir('build', args, err);
+    if (dir == null) return 1;
+    final proj = LynProject(LynConfig.load(dir));
     final report = proj.compileAll(writeToCache: true);
     if (!report.ok) {
       for (final d in report.diagnostics) {
@@ -274,9 +250,9 @@ LynNode HomePage() {
     return 0;
   }
 
-  static int _cmdList(List<String> args, StringSink out) {
-    final dir = _opt(args, '--dir') ??
-        (args.isNotEmpty && !args.first.startsWith('--') ? args.first : Directory.current.path);
+  static int _cmdList(List<String> args, StringSink out, StringSink err) {
+    final dir = _appDir('list', args, err);
+    if (dir == null) return 1;
     final proj = LynProject(LynConfig.load(dir))..compileAll(writeToCache: false);
     out.writeln('Pages (${proj.pages.length}):');
     for (final p in proj.pages) {
@@ -300,21 +276,21 @@ LynNode HomePage() {
   }
 
   static Future<int> _cmdServe(List<String> args, StringSink out, StringSink err) async {
-    final dir = _opt(args, '--dir') ?? Directory.current.path;
+    final dir = _appDir('serve', args, err);
+    if (dir == null) return 1;
     final host = _opt(args, '--host') ?? '127.0.0.1';
     final port = int.tryParse(_opt(args, '--port') ?? '8080') ?? 8080;
     final enableAdmin = args.contains('--admin');
     final svc = _opt(args, '--service');
 
     if (svc != null && svc.isNotEmpty) {
-      Mesh.setSelfName(svc);
       if (ServiceAuth.hmacSecret() == null && ServiceAuth.configuredPublicKeys().isEmpty) {
         err.writeln('WARNING: --service $svc started without INTERNAL_SERVICE_KEY or LYN_SERVICE_PUBLIC_KEYS; all RPC calls will be refused (finding #10).');
       }
     }
 
     final cfg = LynConfig.load(dir, dev: !Env.isProduction(), admin: enableAdmin ? true : null, studio: !Env.isProduction());
-    final project = LynProject(cfg);
+    final project = LynProject(cfg)..serviceName = svc != null && svc.isNotEmpty ? svc : null;
     final report = project.compileAll(writeToCache: true);
     if (!report.ok) {
       for (final d in report.diagnostics) {
@@ -323,8 +299,24 @@ LynNode HomePage() {
       return 1;
     }
 
-    await project.startWorker();
-    final server = await HttpServer.bind(host, port);
+    try {
+      await project.startWorker();
+    } on DartErrors catch (e) {
+      err.writeln(e);
+      err.writeln('Found ${e.errors.length} error(s).');
+      return 1;
+    } on WorkerStartException catch (e) {
+      err.writeln('The app failed while starting: $e\n${e.stack}');
+      return 1;
+    }
+    final HttpServer server;
+    try {
+      server = await HttpServer.bind(host, port);
+    } on SocketException catch (e) {
+      err.writeln("Can't listen on $host:$port: ${e.osError?.message ?? e.message}. Choose another port with --port.");
+      project.dispose(); // its worker would keep the command alive
+      return 1;
+    }
     out.writeln('Lyn Dart dev server running at http://$host:$port');
     if (cfg.studio && !Env.isProduction()) {
       out.writeln('  Lyn Studio:    http://$host:$port/_lyn/studio');
@@ -335,34 +327,69 @@ LynNode HomePage() {
 
     // Background HMR watcher
     Timer? watcher;
+    var reloading = false;
     if (cfg.dev) {
       watcher = Timer.periodic(const Duration(milliseconds: 500), (_) async {
         try {
+          if (reloading) return;
+          reloading = true;
           if (await project.reloadIfChanged()) {
-            out.writeln('[HMR] Recompiled and hot-swapped worker isolate.');
+            project.failure == null
+                ? out.writeln('[HMR] The app was compiled again and now runs.')
+                : err.writeln('${project.failure}\n[HMR] The change has an error. The app before it goes on.');
           }
         } catch (e) {
-          err.writeln('[HMR] Compile error: $e');
+          err.writeln('[HMR] $e');
+        } finally {
+          reloading = false;
         }
       });
     }
 
-    await for (final httpReq in server) {
+    Future<void> answer(HttpRequest httpReq) async {
       try {
         final lynReq = await LynRequest.fromHttpRequest(httpReq);
-        final lynRes = await project.handleInWorker(lynReq);
+        final lynRes = await project.handle(lynReq);
         await lynRes.writeTo(httpReq.response);
+      } on HttpException catch (e) {
+        await LynResponse.json({'ok': false, 'error': e.message}, status: e.status).writeTo(httpReq.response);
       } catch (e, st) {
         await DevErrorPage.render(e, st, dev: cfg.dev).writeTo(httpReq.response);
       }
+    }
+
+    // Side by side: one that waits for something doesn't hold up the others
+    await for (final httpReq in server) {
+      unawaited(answer(httpReq).catchError((Object e) => err.writeln('Could not answer ${httpReq.uri.path}: $e')));
     }
     watcher?.cancel();
     project.dispose();
     return 0;
   }
 
-  static int _cmdSplitPlan(List<String> args, StringSink out) {
-    final dir = _opt(args, '--dir') ?? Directory.current.path;
+  /// Starts the app, without serving it, and runs the command in it.
+  static Future<int> _cmdAppTask(List<String> args, StringSink out, StringSink err) async {
+    final project = LynProject(LynConfig.load(_opt(args, '--dir') ?? Directory.current.path, dev: false));
+    final report = project.compileAll();
+    if (!report.ok) {
+      for (final d in report.diagnostics) {
+        err.writeln('${d['file']}:${d['line']}:${d['column']}: ${d['message']}');
+      }
+      return 1;
+    }
+    try {
+      return await project.runTask(args, out: out.writeln, err: err.writeln);
+    } on DartErrors catch (e) {
+      err.writeln(e);
+      return 1;
+    } finally {
+      project.dispose();
+    }
+  }
+
+  static int _cmdSplitPlan(List<String> args, StringSink out, StringSink err) {
+    final dir = _appDir('split:plan', args, err);
+    if (dir == null) return 1;
     final replicas = int.tryParse(_opt(args, '--replicas') ?? '1') ?? 1;
     final proj = LynProject(LynConfig.load(dir))..compileAll(writeToCache: false);
     final byService = <String, List<String>>{};
@@ -381,6 +408,13 @@ LynNode HomePage() {
     return 0;
   }
 
+  /// Nothing of yours is replaced.
+  static bool _exists(File f, StringSink err) {
+    if (FileSystemEntity.typeSync(f.path, followLinks: false) == FileSystemEntityType.notFound) return false;
+    err.writeln('${f.path} exists already. Delete it first, or choose another name.');
+    return true;
+  }
+
   static int _cmdMakeComponent(List<String> args, StringSink out, StringSink err) {
     if (args.isEmpty) {
       err.writeln('Usage: lynd make <ComponentName> [--dir DIR]');
@@ -390,6 +424,7 @@ LynNode HomePage() {
     final dir = _opt(args, '--dir') ?? Directory.current.path;
     final compDir = Directory('$dir/ui/components')..createSync(recursive: true);
     final f = File('${compDir.path}/$name.lynd');
+    if (_exists(f, err)) return 1;
     f.writeAsStringSync('''LynNode $name({String title = '$name'}) {
   return (
     <section class="card">
@@ -412,6 +447,7 @@ LynNode HomePage() {
     final dir = _opt(args, '--dir') ?? Directory.current.path;
     final pagesDir = Directory('$dir/ui/pages')..createSync(recursive: true);
     final f = File('${pagesDir.path}/${raw.toLowerCase()}.lynd');
+    if (_exists(f, err)) return 1;
     f.writeAsStringSync('''LynNode $pascal() {
   Page.title('$pascal');
   return (
@@ -435,19 +471,21 @@ LynNode HomePage() {
     final dir = _opt(args, '--dir') ?? Directory.current.path;
     final modelsDir = Directory('$dir/lib/models')..createSync(recursive: true);
     final f = File('${modelsDir.path}/${name.toLowerCase()}.dart');
+    if (_exists(f, err)) return 1;
     f.writeAsStringSync('''import 'package:lyn_dart/lyn_dart.dart';
 
+/// A row of `$table`: `Model.create($name.new, {'name': 'A'})`, `Model.find($name.new, 1)`,
+/// `Model.query($name.new).where('name', 'A').get()`.
 class $name extends Model {
-  $name([super.attrs, super.exists]);
+  @override
+  String get table => '$table';
 
-  static final ModelDescriptor<$name> meta = ModelDescriptor<$name>(
-    table: '$table',
-    fillable: const ['name'],
-    hydrate: (attrs, {bool exists = false}) => $name(attrs, exists),
-  );
+  /// Columns that `Model.create` and `fill` may set.
+  @override
+  List<String> get fillable => const ['name'];
 
   @override
-  ModelDescriptor<$name> get descriptor => meta;
+  bool get timestamps => true;
 }
 ''');
     out.writeln('Created model -> ${f.path}');
@@ -484,6 +522,39 @@ final migration = Migration(
     return 0;
   }
 
+  /// Options that take the next argument as their value.
+  static const _valueOptions = {'--dir', '--host', '--port', '--service', '--replicas'};
+
+  /// The first argument that is neither an option nor an option's value.
+  static String? _positional(List<String> args) {
+    for (var i = 0; i < args.length; i++) {
+      if (_valueOptions.contains(args[i])) {
+        i++;
+      } else if (!args[i].startsWith('-')) {
+        return args[i];
+      }
+    }
+    return null;
+  }
+
+  /// The app's folder: `lynd serve my-app`, `--dir my-app`, or the current one. Null (and a message) when it isn't one.
+  static String? _appDir(String command, List<String> args, StringSink err) {
+    final given = _opt(args, '--dir') ?? _positional(args);
+    final dir = given ?? Directory.current.path;
+    if (!Directory(dir).existsSync()) {
+      err.writeln('There is no folder "$dir".');
+      return null;
+    }
+    if (!File('$dir${Platform.pathSeparator}lyn.json').existsSync()) {
+      err.writeln('There is no lyn.json in ${Directory(dir).absolute.path}, so this is not the folder of a Lyn app.');
+      err.writeln(given == null
+          ? 'Go to the folder that has one, or name it: lynd $command <folder>'
+          : 'Name the folder that has one (`lynd new <name>` makes a new app).');
+      return null;
+    }
+    return dir;
+  }
+
   static String? _opt(List<String> args, String flag) {
     for (var i = 0; i < args.length; i++) {
       if (args[i] == flag && i + 1 < args.length) return args[i + 1];
@@ -500,7 +571,7 @@ Usage: lynd <command> [options]
 
 Commands:
   new <name> [--minimal|--api|--saas]  Scaffold a new Lyn Dart project
-  serve [--dir DIR] [--port 8080]      Start dev server with Isolate HMR & Studio
+  serve [dir] [--port 8080]            Start dev server with Isolate HMR & Studio
         [--host 127.0.0.1] [--admin] [--service NAME]
   check [dir]                          Compile & type-check all .lynd files
   build [dir] | compile <file|dir>     Compile .lynd files to Dart + JS bundles
@@ -511,8 +582,10 @@ Commands:
   make:migration <name>                Generate a database migration
   ui:list | ui:add | ui:crud           Manage pre-built zero-JS UI Kit components
   ui:export | ui:install               Export / install portable component JSON bundles
-  queue:work|status|failed|retry       Manage durable background job queues
-  schedule:list | schedule:run         List or run due scheduled cron tasks
+  migrate [:status | :rollback]        Apply the migrations of the app, list them, or undo the last batch
+  queue:work [--watch] [--queue NAME]  Run the jobs that are due; with --watch, go on until stopped
+  queue:status | failed | retry <id>   Look after background jobs
+  schedule:list | schedule:run         List scheduled tasks, or run those that are due now
   split:plan [--replicas N]            Print microservice --split topology plan
   service:keygen [name]                Generate Ed25519 signing/public key pair
   lsp                                  Start built-in LSP 3.17 stdio language server

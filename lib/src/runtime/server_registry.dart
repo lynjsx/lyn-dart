@@ -2,17 +2,21 @@
 library;
 
 import 'dart:async';
+import '../admin/admin_access.dart';
 import '../auth/auth.dart';
 import '../auth/permissions.dart';
 import '../auth/rate_limiter.dart';
 import '../compiler/analyzer.dart';
 import '../config/env.dart';
+import '../core/error_log.dart';
 import '../core/errors.dart';
 import '../core/json_util.dart';
+import '../dev/profiler.dart';
 import '../http/middleware.dart';
 import '../http/request.dart';
 import '../http/response.dart';
 import '../service/mesh.dart';
+import 'argument_types.dart';
 
 typedef RpcHandler = FutureOr<dynamic> Function(List<dynamic> args, Map<String, dynamic> namedArgs, LynRequest request);
 typedef RpcGlobalGuard = bool Function(String fnName, LynRequest request);
@@ -53,6 +57,9 @@ class ServerRegistry {
 
   final Map<String, ServerFunctionEntry> _functions = {};
   RpcGlobalGuard? _globalGuard;
+
+  /// Who may call an `@Admin` function: see [AdminAccess].
+  AdminAccess? adminAccess;
   bool _debug = false;
 
   void configure({RpcGlobalGuard? guard, bool? debug}) {
@@ -183,8 +190,8 @@ class ServerRegistry {
     Map<String, dynamic> body;
     try {
       body = effectiveReq.jsonMap(maxDepth: LynRequest.maxJsonDepth);
-    } catch (e) {
-      return LynResponse.json({'ok': false, 'error': 'Invalid JSON payload: $e'}, status: 400);
+    } on FormatException catch (e) {
+      return LynResponse.json({'ok': false, 'error': 'Invalid JSON payload: ${e.message}'}, status: 400);
     }
 
     // Batched call `{batch: [...]}`
@@ -205,7 +212,7 @@ class ServerRegistry {
         final fnName = item['fn']?.toString() ?? '';
         final rawArgs = item['args'];
         final single = await _invokeSingle(fnName, rawArgs, effectiveReq);
-        results.add(single);
+        results.add({...single}..remove('_response'));
       }
       return LynResponse.json({'ok': true, 'results': results});
     }
@@ -214,15 +221,33 @@ class ServerRegistry {
     final rawArgs = body['args'];
     final res = await _invokeSingle(fnName, rawArgs, effectiveReq);
     final status = (res['status'] as int?) ?? (res['ok'] == true ? 200 : 400);
-    final payload = Map<String, dynamic>.from(res)..remove('status');
-    return LynResponse.json(payload, status: status);
+    final inner = res['_response'] as LynResponse?;
+    final payload = Map<String, dynamic>.from(res)..remove('status')..remove('_response');
+    var response = LynResponse(
+      status: status,
+      headers: const {'Content-Type': 'application/json; charset=utf-8'},
+      body: LynJson.encode(payload),
+      cookies: inner?.cookies,
+    );
+    // Headers that @Middleware set, except those that describe its body
+    inner?.headers.forEach((name, value) {
+      if (!name.toLowerCase().startsWith('content-')) response = response.withHeader(name, value);
+    });
+    final retry = RpcError('', status, res['data']).responseHeaders;
+    return retry.isEmpty ? response : response.withHeaders(retry);
   }
+
+  /// Runs a function for the admin console: like a call from the browser, with guards that ask for the console's user.
+  Future<Map<String, dynamic>> invokeForConsole(String fnName, dynamic args, LynRequest request, ConsoleUser console) =>
+      _invokeSingle(fnName, args, request, console: console);
 
   Future<Map<String, dynamic>> _invokeSingle(
     String fnName,
     dynamic rawArgs,
-    LynRequest request,
-  ) async {
+    LynRequest request, {
+    ConsoleUser? console,
+  }) async {
+    Profiler.noteRoute('rpc', '/_lyn/rpc', fnName);
     final entry = _functions[fnName];
     if (entry == null) {
       return {'ok': false, 'status': 404, 'error': 'Unknown server function "$fnName"'};
@@ -231,6 +256,16 @@ class ServerRegistry {
     // Global guard (H-13: must explicitly return true)
     if (_globalGuard != null && _globalGuard!(fnName, request) != true) {
       return {'ok': false, 'status': 403, 'error': 'Forbidden'};
+    }
+
+    // The console is the web app's: its rule is asked here, also for a function that runs on another node, which trusts the
+    // signed call of this one
+    if (entry.admin != null && console == null && Mesh.selfName() == null) {
+      try {
+        AdminAccess.check(adminAccess, request, entry.admin!, auth: entry.auth, permissions: entry.permissions);
+      } on RpcError catch (e) {
+        return {'ok': false, 'status': e.status, 'error': e.message};
+      }
     }
 
     // Remote microservice forwarding if `@Service('...')` is split onto another node
@@ -273,19 +308,19 @@ class ServerRegistry {
         (req) async {
           // @Auth
           if (entry.auth != null) {
-            if (!Auth.check()) {
+            if (!(console?.call(null) ?? Auth.check())) {
               throw const RpcError('Unauthenticated', 401);
             }
             if (entry.auth!.ability != null &&
                 entry.auth!.ability!.isNotEmpty &&
-                !Auth.can(entry.auth!.ability!)) {
+                !(console ?? Auth.can)(entry.auth!.ability!)) {
               throw const RpcError('Forbidden', 403);
             }
           }
 
           // @Permission
           for (final perm in entry.permissions) {
-            if (perm.enforce && !Permissions.allowed(perm.key)) {
+            if (perm.enforce && !(console ?? Permissions.allowed)(perm.key)) {
               throw RpcError('Missing permission "${perm.key}"', 403);
             }
           }
@@ -293,7 +328,7 @@ class ServerRegistry {
           // @RateLimit (repeatable + optional `by: 'argName'`) (H-14)
           for (var i = 0; i < entry.rateLimits.length; i++) {
             final rl = entry.rateLimits[i];
-            var bucketKey = 'rpc:$fnName:$i:${req.clientIp}';
+            var bucketKey = 'rpc:$fnName:$i:${req.clientNetwork}';
             if (rl.by != null && rl.by!.isNotEmpty) {
               final argVal = _extractNamedArgValue(entry.params, posArgs, namedArgs, rl.by!);
               bucketKey = 'rpc:$fnName:$i:by:${rl.by}=$argVal';
@@ -306,10 +341,23 @@ class ServerRegistry {
         },
       );
 
-      final decoded = pipelineRes.body.isNotEmpty
-          ? LynJson.decodeObject(pipelineRes.body)
-          : <String, dynamic>{'ok': pipelineRes.status < 400};
-      return {...decoded, 'status': pipelineRes.status};
+      if (pipelineRes.status == 200 && pipelineRes.header('content-type')?.startsWith('application/json') == true) {
+        return {...LynJson.decodeObject(pipelineRes.body), 'status': 200, '_response': pipelineRes};
+      }
+      // A middleware answered in the function's place: that is a refusal, whatever it sent
+      final status = pipelineRes.status >= 400 ? pipelineRes.status : 403;
+      String? message;
+      try {
+        message = LynJson.decodeObject(pipelineRes.body)['error']?.toString();
+      } on FormatException {
+        if (pipelineRes.header('content-type')?.startsWith('text/plain') == true) message = pipelineRes.body;
+      }
+      return {
+        'ok': false,
+        'status': status,
+        'error': message == null || message.isEmpty ? 'Refused by middleware' : message,
+        '_response': pipelineRes.status >= 400 ? pipelineRes : null,
+      };
     } on ValidationError catch (e) {
       return {'ok': false, 'status': 422, 'error': e.message, 'data': e.data};
     } on RpcError catch (e) {
@@ -321,7 +369,9 @@ class ServerRegistry {
       };
     } on HttpException catch (e) {
       return {'ok': false, 'status': e.status, 'error': e.message};
-    } catch (e) {
+    } catch (e, st) {
+      Profiler.noteError(e);
+      ErrorLog.report('$fnName()', e, st);
       return {
         'ok': false,
         'status': 500,
@@ -373,7 +423,7 @@ class ServerRegistry {
       for (var i = 0; i < posDefs.length; i++) {
         final p = posDefs[i];
         if (i < rawArgs.length) {
-          posOut.add(_coerceType(p.name, p.type, rawArgs[i]));
+          posOut.add(ArgumentTypes.convert(p.name, p.type, rawArgs[i]));
         } else if (!p.isOptionalPositional && p.defaultExpr == null) {
           throw RpcError('Missing required argument "${p.name}"', 400);
         }
@@ -391,14 +441,14 @@ class ServerRegistry {
       }
       for (final p in posDefs) {
         if (rawArgs.containsKey(p.name)) {
-          posOut.add(_coerceType(p.name, p.type, rawArgs[p.name]));
+          posOut.add(ArgumentTypes.convert(p.name, p.type, rawArgs[p.name]));
         } else if (!p.isOptionalPositional && p.defaultExpr == null) {
           throw RpcError('Missing required argument "${p.name}"', 400);
         }
       }
       for (final p in namedDefs.values) {
         if (rawArgs.containsKey(p.name)) {
-          namedOut[p.name] = _coerceType(p.name, p.type, rawArgs[p.name]);
+          namedOut[p.name] = ArgumentTypes.convert(p.name, p.type, rawArgs[p.name]);
         } else if (p.isRequired) {
           throw RpcError('Missing required named argument "${p.name}"', 400);
         }
@@ -407,57 +457,6 @@ class ServerRegistry {
     }
 
     throw const RpcError('RPC args must be a JSON array or object', 400);
-  }
-
-  static dynamic _coerceType(String name, String rawType, dynamic value) {
-    final t = rawType.trim();
-    final nullable = t.endsWith('?') || t == 'dynamic' || t == 'Object?';
-    if (value == null) {
-      if (nullable) return null;
-      throw RpcError('Argument "$name" cannot be null (expected $t)', 400);
-    }
-    final base = t.endsWith('?') ? t.substring(0, t.length - 1) : t;
-    switch (base) {
-      case 'int':
-        if (value is int) return value;
-        if (value is String && RegExp(r'^-?\d+$').hasMatch(value.trim())) {
-          return int.parse(value.trim());
-        }
-        throw RpcError('Argument "$name" must be int', 400);
-      case 'double':
-        if (value is num) return value.toDouble();
-        if (value is String) {
-          final d = double.tryParse(value.trim());
-          if (d != null) return d;
-        }
-        throw RpcError('Argument "$name" must be double', 400);
-      case 'num':
-        if (value is num) return value;
-        if (value is String) {
-          final n = num.tryParse(value.trim());
-          if (n != null) return n;
-        }
-        throw RpcError('Argument "$name" must be num', 400);
-      case 'bool':
-        if (value is bool) return value;
-        if (value == 'true' || value == 1) return true;
-        if (value == 'false' || value == 0) return false;
-        throw RpcError('Argument "$name" must be bool', 400);
-      case 'String':
-        if (value is String) return value;
-        if (value is num || value is bool) return value.toString();
-        throw RpcError('Argument "$name" must be String', 400);
-      case 'Dict':
-      case 'Map<String, dynamic>':
-        if (value is Map) return Map<String, dynamic>.from(value);
-        throw RpcError('Argument "$name" must be a JSON object', 400);
-      default:
-        if (base.startsWith('List')) {
-          if (value is List) return value;
-          throw RpcError('Argument "$name" must be a JSON array', 400);
-        }
-        return value;
-    }
   }
 
   static String _extractNamedArgValue(
