@@ -103,34 +103,29 @@ rounds later, `Auth.attempt(…, onRehash: (user, hash) { … })` gives you a ne
 
 ## Protecting functions, endpoints and pages
 
-Guards are annotations. **In 0.8.1 not every guard works everywhere, and one that doesn't work is ignored without a warning:**
+Guards are annotations:
 
-| | Server function | JSON endpoint | Page | Component in a page |
-| --- | --- | --- | --- | --- |
-| `@Auth()`, `@Auth('ability')` | yes | yes | yes | **no** |
-| `@Permission('key')` | **no** | **no** | yes | yes |
-| `@RateLimit(...)` | yes | **no** | **no** | **no** |
-| `@Middleware(...)` | **no** | **no** | **no** | **no** |
-
-Where it says no, check in the code:
+| | Server function, endpoint, page, layout | Component in a page |
+| --- | --- | --- |
+| `@Auth()`, `@Auth('ability')` | Someone must be signed in, and have the ability | Left out for others |
+| `@Permission('key')` | The user must have the [permission](#permissions) | Shows the `fallback` to others |
+| `@RateLimit(max: 30, perSeconds: 60)` | Counts calls, see [below](#rate-limits) | A compile error |
+| `@Middleware(MyMiddleware)` | Runs around the request, see [Middleware](#middleware) | A compile error |
 
 ```dart
 // ui/api/orders.lynd
 @Auth('orders.refund')
 Dict refund(int orderId) => {'refunded': orderId};
 
-@Auth()
+@Permission('tasks.delete')
 void deleteTask(int id) {
-  if (!isAllowed('tasks.delete')) throw RpcError('Forbidden', 403);
   Db.table('tasks').where('id', '=', id).delete();
 }
 
 @Route('/api/export')
 @Auth()
-List<Dict> export(LynRequest req) {
-  RateLimiter.enforce('export:${req.clientIp}', max: 10, perSeconds: 60);
-  return Db.table('tasks').get();
-}
+@RateLimit(max: 10, perSeconds: 60)
+List<Dict> export() => Db.table('tasks').get();
 
 @Auth()
 @Route('/settings')
@@ -142,20 +137,21 @@ LynNode Settings() {
 | Guard refuses | Server function and endpoint | Page |
 | --- | --- | --- |
 | Nobody is signed in | 401 `Unauthenticated` | 401, the text `Unauthenticated` |
-| The user may not | 403 `Forbidden` | 403, the text `Forbidden` (or the `fallback` of `@Permission`, as plain text) |
-| Too many calls | 429 `Too Many Requests. Retry after 42s.`, with `retryAfter` in the data | |
+| The user may not | 403 `Forbidden`, or `Missing permission "tasks.delete"` | 403, the text `Forbidden`, or the `fallback` of `@Permission` |
+| Too many calls | 429 `Too Many Requests. Retry after 42s.`, with `retryAfter` in the data and a `Retry-After` header | 429, the same text |
 
 To send visitors to a sign-in page instead of a bare 401, redirect in the page as `Account` does.
 
 - Guards check calls from outside. A page that calls `refund(1)` while it renders isn't checked.
 - Every function that a handler calls can be called by anyone. A button that isn't shown protects nothing.
-- A function with `@Admin` needs its own `@Auth`. See [the admin console](admin.md#guard-every-admin-function).
-- A page's guard doesn't come from its layout. Put it on each page.
+- The guards of a **layout** hold for every page inside it, and for the 404 page if it is the outermost one. Keep the sign-in page out of such a
+  layout's folder.
+- A function with `@Admin` and no guard of its own is for users of [the admin console](admin.md#who-may-call-them) only.
 
 ### Rate limits
 
-`@RateLimit(max: 30, perSeconds: 60)` counts calls per function and client address. `by: 'email'` counts per value of that argument
-instead. Several may stand together, as on `signIn`. In code, `RateLimiter.enforce(key, max: …, perSeconds: …)` throws the same 429.
+`@RateLimit(max: 30, perSeconds: 60)` counts calls per function, endpoint or page and client address. On a server function `by: 'email'` counts
+per value of that argument instead. Several may stand together, as on `signIn`. In code, `RateLimiter.enforce(key, max: …, perSeconds: …)` throws the same 429.
 
 Counts are kept in memory, per process, for up to 10,000 keys. `RateLimiter.useDirectory('/srv/app/limits')` keeps them in files, which
 survive a restart. Behind a proxy, name it in [`LYN_TRUSTED_PROXIES`](security.md#behind-a-proxy); otherwise all visitors share one
@@ -333,6 +329,10 @@ void setUpMiddleware(LynApp app) {
 
 The `catch` sees exceptions of pages and endpoints. Those of server functions are turned into an answer before it, and can be seen only
 with `app.rpc.configure(debug: true)` in development.
+
+For some functions, endpoints or pages only, name the class on them: `@Middleware(RequireSignIn)`, `@Middleware(Stamp('x'))`, or a list. It
+must be a class that the file can see, from a `.lynd` file or an import. On a server function, a middleware that answers itself refuses the
+call: the browser gets its status, or 403, and its text or `error`.
 
 `response.withHeader(name, value)` gives a copy with a header. `Cors` and `SecurityHeaders` are middleware too; see
 [Security](security.md).

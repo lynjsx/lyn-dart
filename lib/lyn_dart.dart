@@ -65,6 +65,7 @@ export 'src/service/mesh.dart';
 export 'src/storage/storage.dart';
 
 // Dev Tools, Studio, Admin Console, UI Kit, LSP, Testing & Integration
+export 'src/admin/admin_access.dart';
 export 'src/admin/admin_panel.dart';
 export 'src/admin/admin_registry.dart';
 export 'src/dev/error_page.dart';

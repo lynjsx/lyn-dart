@@ -4,7 +4,7 @@ Write a web app in Dart: pages, the parts that react in the browser, and server 
 HTML. Event handlers are translated to JavaScript, and a handler that calls a server function makes the HTTP request for you. Lyn Dart needs
 Dart 3.5 or newer and has no package dependencies.
 
-**Version 0.8.1 is a preview.** Some parts don't work yet, and some guards aren't checked everywhere. Read [Limits](docs/limits.md) and
+**Version 0.8.1 is a preview.** Some parts don't work yet. Read [Limits](docs/limits.md) and
 [Security](docs/security.md#check-these-first) before you put an app online.
 
 Lyn Dart belongs to the [LynJSX](https://lynjsx.com) family, with the same ideas for other languages.
@@ -102,7 +102,7 @@ lynd serve --dir examples/kanban --port 8764
 | --- | --- | --- |
 | Components | `state()`, derived values, `context()`, `call()`, drag and drop. Pages without interactive parts can do without scripts | [Components](docs/components.md) |
 | Pages | Files as URLs, parameters, nested layouts, titles, 404 | [Pages](docs/pages.md) |
-| Server functions | Called from handlers, with checked arguments, `@Auth` and `@RateLimit` | [Components](docs/components.md#server-functions) |
+| Server functions | Called from handlers, with checked arguments, `@Auth`, `@Permission` and `@RateLimit` | [Components](docs/components.md#server-functions) |
 | Endpoints | `@Route`, uploads, `validate()`, CORS | [Endpoints](docs/endpoints.md) |
 | Database | SQLite without a package: queries, tables, migrations, models | [Database](docs/database.md) |
 | Auth | Passwords, sessions, tokens, OAuth, roles and permissions in markup: `<button permission="tasks.delete">`, `isAllowed('…')` | [Auth](docs/auth-and-middleware.md) |

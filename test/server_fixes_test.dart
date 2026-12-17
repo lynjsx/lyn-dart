@@ -11,6 +11,125 @@ import 'harness.dart';
 const _json = {'content-type': 'application/json'};
 const _admin = {'x-lyn-admin': '1', 'content-type': 'application/json', 'host': 'localhost:8080'};
 
+/// An app made of [files], running in its worker as `lynd serve` runs it.
+class _App {
+  final Directory dir;
+  final LynProject project;
+  String? cookie;
+  _App(this.dir, this.project);
+
+  Future<LynResponse> send(String method, String uri, {Map<String, String> headers = const {}, String? body}) async {
+    final res = await project.handleInWorker(LynRequest(
+      method: method,
+      rawUri: uri,
+      headers: {'host': 'localhost:8080', if (cookie != null) 'cookie': cookie!, ...headers},
+      rawBody: Uint8List.fromList(utf8.encode(body ?? '')),
+    ));
+    for (final c in res.setCookies) {
+      if (c.startsWith('lyn_session=')) cookie = c.split(';').first;
+    }
+    return res;
+  }
+
+  Future<LynResponse> get(String uri, [Map<String, String> headers = const {}]) => send('GET', uri, headers: headers);
+
+  Future<LynResponse> rpc(String fn, [dynamic args = const [], Map<String, String> headers = const {}]) =>
+      send('POST', '/_lyn/rpc', headers: {..._json, 'x-lyn-rpc': '1', ...headers}, body: jsonEncode({'fn': fn, 'args': args}));
+}
+
+Future<void> _withApp(
+  Map<String, String> files,
+  Future<void> Function(_App app) body, {
+  Map<String, dynamic> config = const {},
+  bool dev = false,
+}) async {
+  final dir = Directory(Directory.systemTemp.createTempSync('lyn_fixes_').resolveSymbolicLinksSync());
+  final project = LynProject(_write(dir, files, config, dev));
+  try {
+    final report = project.compileAll();
+    expect(report.diagnostics, const []);
+    await body(_App(dir, project));
+  } finally {
+    project.dispose();
+    Permissions.reset();
+    Env.reset();
+    dir.deleteSync(recursive: true);
+  }
+}
+
+LynConfig _write(Directory dir, Map<String, String> files, [Map<String, dynamic> config = const {}, bool dev = false]) {
+  files.forEach((path, code) => File('${dir.path}/$path')
+    ..parent.createSync(recursive: true)
+    ..writeAsStringSync(code));
+  File('${dir.path}/lyn.json').writeAsStringSync(jsonEncode({
+    if (files.containsKey('bootstrap.dart')) 'bootstrap': 'bootstrap.dart',
+    ...config,
+  }));
+  return LynConfig.load(dir.path, dev: dev, studio: dev);
+}
+
+List<String> _diagnostics(Map<String, String> files) {
+  final dir = Directory.systemTemp.createTempSync('lyn_fixes_');
+  try {
+    return [for (final d in LynProject(_write(dir, files)).compileAll(writeToCache: false).diagnostics) '${d['message']}'];
+  } finally {
+    Permissions.reset();
+    dir.deleteSync(recursive: true);
+  }
+}
+
+const _guardedApp = {
+  'lib/stamp.dart': '''
+import 'package:lyn_dart/lyn_dart.dart';
+class Stamp implements LynMiddleware {
+  final String value;
+  const Stamp([this.value = 'yes']);
+  @override
+  Future<LynResponse> handle(LynRequest request, NextHandler next) async => (await next(request)).withHeader('X-Stamp', value);
+}
+class Closed implements LynMiddleware {
+  @override
+  Future<LynResponse> handle(LynRequest request, NextHandler next) async => LynResponse.redirect('/login');
+}
+''',
+  'bootstrap.dart': '''
+import 'package:lyn_dart/lyn_dart.dart';
+void bootstrap(LynApp app) {
+  Auth.defineGate('boss', (user, args) => user['role'] == 'boss');
+}
+''',
+  'ui/api/all.lynd': '''
+import '../../../lib/stamp.dart';
+@Route('/api/login', methods: ['POST'])
+Dict login(String role) { Auth.login({'id': 1, 'role': role, 'permissions': role == 'boss' ? ['tasks.*'] : []}); return {'ok': true}; }
+@Route('/api/perm') @Permission('tasks.delete') Dict epPerm() => {'ok': true};
+@Route('/api/rate') @RateLimit(max: 2, perSeconds: 60) Dict epRate() => {'ok': true};
+@Route('/api/mw') @Middleware(Stamp) Dict epMw() => {'ok': true};
+@Route('/api/closed') @Middleware(Closed) Dict epClosed() => {'ok': true};
+@Permission('tasks.delete') Dict rPerm() => {'ok': true};
+@Middleware(Stamp) Dict rMw() => {'ok': true};
+@Middleware([Stamp('a'), Closed]) Dict rClosed() => {'ok': true};
+@Admin(view: 'action') Dict wipe() => {'ran': true};
+@Admin(view: 'action') @Auth('boss') Dict wipeGuarded() => {'ran': true};
+@Admin(view: 'action', ability: 'orders.purge') @Auth() Dict wipeAbility() => {'ran': true};
+@Route('/api/wipe') @Admin(view: 'action') Dict epWipe() => {'ran': true};
+''',
+  'ui/pages/index.lynd': '''
+import '../../../lib/stamp.dart';
+LynNode Index() { var x = state(null); return (<main><button onClick={() { x = rPerm(); x = rMw(); x = rClosed(); }}>go</button><Inner /><InnerBoss /></main>); }
+@Auth() LynNode Inner() { return (<p>INNER</p>); }
+@Auth('boss') LynNode InnerBoss() { return (<p>BOSS</p>); }
+@Route('/p/rate') @RateLimit(max: 2, perSeconds: 60) LynNode PRate() { return (<p>rate</p>); }
+@Route('/p/mw') @Middleware(Stamp('page')) LynNode PMw() { return (<p>mw</p>); }
+@Route('/p/perm') @Permission('tasks.delete', fallback: '<p>Ask</p>') LynNode PPerm() { return (<p>perm</p>); }
+''',
+  'ui/pages/staff/layout.lynd': '''
+import '../../../lib/stamp.dart';
+@Auth('boss') @Middleware(Stamp('layout')) LynNode StaffLayout(LynNode children) { return (<div>{children}</div>); }
+''',
+  'ui/pages/staff/plan.lynd': "LynNode Plan() { var salaries = state('SECRET'); return (<p>{salaries}</p>); }",
+};
+
 void registerServerFixesTests() {
   group('Local requests', () {
     test('a proxied request or one for another host is not local for the admin console, its dev login and Studio', () async {
@@ -48,6 +167,80 @@ void registerServerFixesTests() {
       } finally {
         Env.reset();
       }
+    });
+  });
+
+  group('Guards', () {
+    test('every guard runs on server functions, endpoints, pages, layouts and components', () async {
+      await _withApp(_guardedApp, (app) async {
+        // Guest
+        expect((await app.rpc('rPerm')).status, 403);
+        expect((await app.get('/api/perm')).status, 403);
+        expect((await app.get('/p/perm')).body, '<p>Ask</p>');
+        for (final url in ['/api/rate', '/p/rate']) {
+          expect([for (var i = 0; i < 3; i++) (await app.get(url)).status], [200, 200, 429], url);
+          expectTrue((await app.get(url)).header('retry-after') != null, 'Retry-After');
+        }
+        expect((await app.get('/api/mw')).header('x-stamp'), 'yes');
+        expect((await app.get('/p/mw')).header('x-stamp'), 'page');
+        expect((await app.rpc('rMw')).header('x-stamp'), 'yes');
+        expect((await app.get('/api/closed')).status, 302);
+        final closed = await app.rpc('rClosed');
+        expect(closed.status, 403);
+        expectNotContains(closed.body, 'result');
+        final guest = (await app.get('/')).body;
+        expectNotContains(guest, 'INNER');
+        expectNotContains(guest, 'BOSS');
+        final staff = await app.get('/staff/plan');
+        expect(staff.status, 401);
+        expectNotContains(staff.body, 'SECRET');
+
+        // A member, then the boss
+        await app.send('POST', '/api/login', headers: _json, body: '{"role":"member"}');
+        expect((await app.rpc('rPerm')).status, 403);
+        final member = (await app.get('/')).body;
+        expectContains(member, 'INNER');
+        expectNotContains(member, '>BOSS<');
+        expect((await app.get('/staff/plan')).status, 403);
+        await app.send('POST', '/api/login', headers: _json, body: '{"role":"boss"}');
+        expect((await app.rpc('rPerm')).status, 200);
+        expect((await app.get('/api/perm')).status, 200);
+        expectContains((await app.get('/')).body, '>BOSS<');
+        expect((await app.get('/staff/plan')).header('x-stamp'), 'layout');
+      });
+    });
+
+    test('a guard that cannot run on a component inside a page is a compile error', () {
+      for (final guard in ['@RateLimit(max: 2)', '@Middleware(Stamp)']) {
+        final found = _diagnostics({
+          'ui/pages/index.lynd': 'LynNode Index() { return (<main><Part /></main>); }\n$guard LynNode Part() { return (<p>x</p>); }',
+        });
+        expect(found.length, 1, guard);
+        expectContains(found.single, '<Part /> is a component inside a page');
+      }
+    });
+
+    test('@Admin functions and endpoints without a guard of their own need the console, at /_lyn/rpc and at their URL', () async {
+      // The console is off: nobody
+      await _withApp(_guardedApp, (app) async {
+        expect((await app.rpc('wipe')).status, 403);
+        expect((await app.get('/api/wipe')).status, 403);
+        expect((await app.rpc('wipeGuarded')).status, 401);
+      });
+      // The console asks for a password
+      await _withApp({..._guardedApp, '.env': 'LYN_ADMIN_PASSWORD=secret\n'}, (app) async {
+        expect((await app.rpc('wipe')).status, 401);
+        expect((await app.get('/api/wipe')).status, 401);
+        await app.send('POST', '/api/login', headers: _json, body: '{"role":"boss"}');
+        expect((await app.rpc('wipe')).status, 401, 'a user of the app is not a user of the console');
+        expect((await app.rpc('wipeGuarded')).status, 200);
+        expect((await app.rpc('wipeAbility')).status, 403);
+        final login = await app.send('POST', '/_lyn/admin/api/login', headers: _admin, body: '{"username":"admin","password":"secret"}');
+        expect(login.status, 200);
+        expect((await app.rpc('wipe')).status, 200);
+        expect((await app.get('/api/wipe')).status, 200);
+        expect((await app.get('/api/wipe', {'sec-fetch-site': 'cross-site'})).status, 403);
+      }, config: {'admin': true});
     });
   });
 }

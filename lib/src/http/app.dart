@@ -42,6 +42,7 @@ class LynApp {
   final Map<String, PageHandler> _components = {};
   final Map<String, LayoutRenderer> _layouts = {};
   final Map<String, String> _componentJs = {};
+  final Map<String, AuthAnn> _componentAuth = {};
 
   bool _securityHeadersEnabled = true;
   bool _hasCustomSecurityHeaders = false;
@@ -129,11 +130,13 @@ class LynApp {
       allowedHosts: allowedHosts,
       studioUrl: _studio != null ? LynStudio.prefix : null,
     );
+    rpc.adminAccess = router.adminAccess = _admin!.access;
     return this;
   }
 
-  void registerComponent(String name, PageHandler handler, {String js = ''}) {
+  void registerComponent(String name, PageHandler handler, {String js = '', AuthAnn? auth}) {
     _components[name] = handler;
+    if (auth != null) _componentAuth[name] = auth;
     if (js.isNotEmpty) _componentJs[name] = js;
   }
 
@@ -151,8 +154,9 @@ class LynApp {
     List<RateLimitAnn> rateLimits = const [],
     List<PermissionAnn> permissions = const [],
     List<LynMiddleware> middlewares = const [],
+    List<AuthAnn> layoutAuth = const [],
   }) {
-    registerComponent(componentName, handler, js: js);
+    registerComponent(componentName, handler, js: js, auth: auth);
     router.addPage(
       pattern,
       componentName,
@@ -162,6 +166,33 @@ class LynApp {
       rateLimits: rateLimits,
       permissions: permissions,
       middlewares: middlewares,
+      layoutAuth: layoutAuth,
+    );
+  }
+
+  /// The page for URLs that nothing matches, and for `Page.notFound()`.
+  void registerNotFoundPage(
+    String componentName,
+    PageHandler handler, {
+    List<String> layouts = const [],
+    AuthAnn? auth,
+    List<RateLimitAnn> rateLimits = const [],
+    List<PermissionAnn> permissions = const [],
+    List<LynMiddleware> middlewares = const [],
+    List<AuthAnn> layoutAuth = const [],
+  }) {
+    router.notFoundPage = PageRoute(
+      pattern: '/404',
+      regex: RegExp(r'^/404$'),
+      paramNames: const [],
+      componentName: componentName,
+      handler: handler,
+      layouts: layouts,
+      auth: auth,
+      rateLimits: rateLimits,
+      permissions: permissions,
+      middlewares: middlewares,
+      layoutAuth: layoutAuth,
     );
   }
 
@@ -350,6 +381,10 @@ class LynApp {
     return LynResponse.text('Not Found', status: 404);
   }
 
+  /// Whether someone is signed in, with the ability that [auth] names.
+  static bool _authorized(AuthAnn auth) =>
+      Auth.check() && (auth.ability == null || auth.ability!.isEmpty || Auth.can(auth.ability!));
+
   Future<LynResponse> _renderPageRoute(
     PageRoute route,
     Map<String, String> params,
@@ -358,29 +393,28 @@ class LynApp {
   }) async {
     final req = request.withRouteParams(params);
     return MiddlewarePipeline(route.middlewares).run(req, (r) async {
-      if (route.auth != null) {
+      for (final auth in [...route.layoutAuth, if (route.auth != null) route.auth!]) {
         if (!Auth.check()) return LynResponse.text('Unauthenticated', status: 401);
-        if (route.auth!.ability != null &&
-            route.auth!.ability!.isNotEmpty &&
-            !Auth.can(route.auth!.ability!)) {
-          return LynResponse.text('Forbidden', status: 403);
-        }
+        if (!_authorized(auth)) return LynResponse.text('Forbidden', status: 403);
       }
       for (final p in route.permissions) {
         if (p.enforce && !Permissions.allowed(p.key)) {
-          return LynResponse.text(
-            p.fallback.isNotEmpty ? p.fallback : 'Forbidden',
-            status: 403,
-          );
+          return p.fallback.isNotEmpty
+              ? LynResponse.html(p.fallback, status: 403)
+              : LynResponse.text('Forbidden', status: 403);
         }
       }
       for (var i = 0; i < route.rateLimits.length; i++) {
         final rl = route.rateLimits[i];
-        RateLimiter.enforce(
-          'page:${route.pattern}:$i:${r.clientIp}',
-          max: rl.max,
-          perSeconds: rl.perSeconds,
-        );
+        try {
+          RateLimiter.enforce(
+            'page:${route.pattern}:$i:${r.clientIp}',
+            max: rl.max,
+            perSeconds: rl.perSeconds,
+          );
+        } on RpcError catch (e) {
+          return LynResponse.text(e.message, status: e.status, headers: e.responseHeaders);
+        }
       }
 
       final renderSw = Stopwatch()..start();
@@ -392,7 +426,8 @@ class LynApp {
               componentJsMap: _componentJs,
               componentLookup: (name, props) {
                 final fn = _components[name];
-                if (fn == null) return LynNode.empty;
+                final auth = _componentAuth[name];
+                if (fn == null || (auth != null && !_authorized(auth))) return LynNode.empty;
                 final out = fn(props, r);
                 return out is LynNode ? out : LynNode.empty;
               },

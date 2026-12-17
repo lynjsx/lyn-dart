@@ -62,10 +62,13 @@ Dict adminPurge() => {'deleted': Db.table('orders').delete()};
 
 `@Admin` can also stand on an endpoint, under its `@Route`.
 
-### Guard every admin function
+### Who may call them
 
-In 0.8.1, `@Admin` and its `ability:` aren't enough to protect a function. **Put `@Auth('…')` on each one as well**, on endpoints too, as in
-the example. Calls made through the console skip `@Auth`, because the console has checked its user already.
+A function with `@Admin` belongs to the console. Without `@Auth` or `@Permission` of its own, only who [may use the console](#who-gets-in) can
+call it, also from a page of your app or, for an endpoint, at its URL. While the console is off, nobody can.
+
+With a guard of its own, as in the example, that guard decides for calls from elsewhere. `ability:` is asked for in any case. Calls made through
+the console skip `@Auth` and `@Permission`, because the console has checked its user already.
 
 ### Options
 
@@ -76,7 +79,7 @@ the example. Calls made through the console skip `@Auth`, because the console ha
 | `view` | `'auto'` | How the result is meant to be shown, see below |
 | `description` | the function's `///` comment | |
 | `order` | `100` | Lower first |
-| `ability` | none | Ability the console asks for, in addition to `@Auth` |
+| `ability` | none | Ability needed to call it |
 | `confirm` | `false` | Ask before running |
 | `submitLabel` | `'Run'` | Text of the button |
 
@@ -114,7 +117,7 @@ AdminRegistry.register(
 );
 ```
 
-Put this in the bootstrap file. Items registered this way are reached through the console only, so they need no `@Auth`.
+Put this in the bootstrap file. Items registered this way are reached through the console only.
 
 ## Who gets in
 

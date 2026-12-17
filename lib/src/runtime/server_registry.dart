@@ -2,6 +2,7 @@
 library;
 
 import 'dart:async';
+import '../admin/admin_access.dart';
 import '../auth/auth.dart';
 import '../auth/permissions.dart';
 import '../auth/rate_limiter.dart';
@@ -53,6 +54,9 @@ class ServerRegistry {
 
   final Map<String, ServerFunctionEntry> _functions = {};
   RpcGlobalGuard? _globalGuard;
+
+  /// Who may call an `@Admin` function: see [AdminAccess].
+  AdminAccess? adminAccess;
   bool _debug = false;
 
   void configure({RpcGlobalGuard? guard, bool? debug}) {
@@ -205,7 +209,7 @@ class ServerRegistry {
         final fnName = item['fn']?.toString() ?? '';
         final rawArgs = item['args'];
         final single = await _invokeSingle(fnName, rawArgs, effectiveReq);
-        results.add(single);
+        results.add({...single}..remove('_response'));
       }
       return LynResponse.json({'ok': true, 'results': results});
     }
@@ -214,8 +218,20 @@ class ServerRegistry {
     final rawArgs = body['args'];
     final res = await _invokeSingle(fnName, rawArgs, effectiveReq);
     final status = (res['status'] as int?) ?? (res['ok'] == true ? 200 : 400);
-    final payload = Map<String, dynamic>.from(res)..remove('status');
-    return LynResponse.json(payload, status: status);
+    final inner = res['_response'] as LynResponse?;
+    final payload = Map<String, dynamic>.from(res)..remove('status')..remove('_response');
+    var response = LynResponse(
+      status: status,
+      headers: const {'Content-Type': 'application/json; charset=utf-8'},
+      body: LynJson.encode(payload),
+      cookies: inner?.cookies,
+    );
+    // Headers that @Middleware set, except those that describe its body
+    inner?.headers.forEach((name, value) {
+      if (!name.toLowerCase().startsWith('content-')) response = response.withHeader(name, value);
+    });
+    final retry = RpcError('', status, res['data']).responseHeaders;
+    return retry.isEmpty ? response : response.withHeaders(retry);
   }
 
   Future<Map<String, dynamic>> _invokeSingle(
@@ -231,6 +247,16 @@ class ServerRegistry {
     // Global guard (H-13: must explicitly return true)
     if (_globalGuard != null && _globalGuard!(fnName, request) != true) {
       return {'ok': false, 'status': 403, 'error': 'Forbidden'};
+    }
+
+    // The console is the web app's: its rule is asked here, also for a function that runs on another node, which trusts the
+    // signed call of this one
+    if (entry.admin != null && Mesh.selfName() == null) {
+      try {
+        AdminAccess.check(adminAccess, request, entry.admin!, auth: entry.auth, permissions: entry.permissions);
+      } on RpcError catch (e) {
+        return {'ok': false, 'status': e.status, 'error': e.message};
+      }
     }
 
     // Remote microservice forwarding if `@Service('...')` is split onto another node
@@ -306,10 +332,23 @@ class ServerRegistry {
         },
       );
 
-      final decoded = pipelineRes.body.isNotEmpty
-          ? LynJson.decodeObject(pipelineRes.body)
-          : <String, dynamic>{'ok': pipelineRes.status < 400};
-      return {...decoded, 'status': pipelineRes.status};
+      if (pipelineRes.status == 200 && pipelineRes.header('content-type')?.startsWith('application/json') == true) {
+        return {...LynJson.decodeObject(pipelineRes.body), 'status': 200, '_response': pipelineRes};
+      }
+      // A middleware answered in the function's place: that is a refusal, whatever it sent
+      final status = pipelineRes.status >= 400 ? pipelineRes.status : 403;
+      String? message;
+      try {
+        message = LynJson.decodeObject(pipelineRes.body)['error']?.toString();
+      } on FormatException {
+        if (pipelineRes.header('content-type')?.startsWith('text/plain') == true) message = pipelineRes.body;
+      }
+      return {
+        'ok': false,
+        'status': status,
+        'error': message == null || message.isEmpty ? 'Refused by middleware' : message,
+        '_response': pipelineRes.status >= 400 ? pipelineRes : null,
+      };
     } on ValidationError catch (e) {
       return {'ok': false, 'status': 422, 'error': e.message, 'data': e.data};
     } on RpcError catch (e) {

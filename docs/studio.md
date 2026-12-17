@@ -37,7 +37,7 @@ curl $S/routes
 | --- | --- |
 | `overview` | Versions, counts, and the app's environment variables with secrets masked |
 | `routes` | Pages, endpoints and server functions, with parameters and guards |
-| `middlewares` | Global middleware, and the guards that are active for each endpoint and function. An empty list here means the guard isn't checked |
+| `middlewares` | Global middleware, and the guards of each endpoint and function |
 | `services` | [Microservices](microservices.md) and their addresses |
 | `db/tables` | Table names |
 | `db/rows?table=notes&limit=50&offset=0` | Columns, rows and the total |

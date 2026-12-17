@@ -33,6 +33,11 @@ class RpcError implements Exception {
 
   const RpcError(this.message, [this.status = 400, this.data]);
 
+  /// `Retry-After` of a refused rate limit.
+  Map<String, String> get responseHeaders => {
+        if (status == 429 && data is Map && data['retryAfter'] != null) 'Retry-After': '${data['retryAfter']}',
+      };
+
   @override
   String toString() => 'RpcError($status): $message';
 }

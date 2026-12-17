@@ -3,6 +3,7 @@
 library;
 
 import 'dart:async';
+import '../admin/admin_access.dart';
 import '../auth/auth.dart';
 import '../auth/permissions.dart';
 import '../auth/rate_limiter.dart';
@@ -30,6 +31,9 @@ class PageRoute {
   final List<PermissionAnn> permissions;
   final List<LynMiddleware> middlewares;
 
+  /// The @Auth of the layouts around the page.
+  final List<AuthAnn> layoutAuth;
+
   const PageRoute({
     required this.pattern,
     required this.regex,
@@ -43,6 +47,7 @@ class PageRoute {
     this.rateLimits = const [],
     this.permissions = const [],
     this.middlewares = const [],
+    this.layoutAuth = const [],
   });
 }
 
@@ -92,6 +97,9 @@ class LynRouter {
   final List<PageRoute> pages = [];
   final List<EndpointRoute> endpoints = [];
   PageRoute? notFoundPage;
+
+  /// Who may call an `@Admin` endpoint: see [AdminAccess].
+  AdminAccess? adminAccess;
 
   static (RegExp, List<String>) compilePattern(String pattern) {
     final norm = normalizePattern(pattern);
@@ -155,6 +163,7 @@ class LynRouter {
     List<RateLimitAnn> rateLimits = const [],
     List<PermissionAnn> permissions = const [],
     List<LynMiddleware> middlewares = const [],
+    List<AuthAnn> layoutAuth = const [],
   }) {
     final (re, names) = compilePattern(pattern);
     pages.add(PageRoute(
@@ -170,6 +179,7 @@ class LynRouter {
       rateLimits: rateLimits,
       permissions: permissions,
       middlewares: middlewares,
+      layoutAuth: layoutAuth,
     ));
   }
 
@@ -258,6 +268,9 @@ class LynRouter {
 
     try {
       return await MiddlewarePipeline(ep.middlewares).run(req, (r) async {
+        if (ep.admin != null) {
+          AdminAccess.check(adminAccess, r, ep.admin!, auth: ep.auth, permissions: ep.permissions);
+        }
         if (ep.auth != null) {
           if (!Auth.check()) throw const RpcError('Unauthenticated', 401);
           if (ep.auth!.ability != null &&
@@ -290,6 +303,7 @@ class LynRouter {
       return LynResponse.json(
         {'ok': false, 'error': e.message, if (e.data != null) 'data': e.data},
         status: e.status,
+        headers: e.responseHeaders,
       );
     } on HttpException catch (e) {
       return LynResponse.json({'ok': false, 'error': e.message}, status: e.status);

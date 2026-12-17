@@ -63,8 +63,8 @@ LynNode Index() {                               // the page is the component nam
 
 ## Security
 
-- Guards in 0.8.1: `@Auth('ability')` works on server functions, endpoints and pages, not on components inside a page. `@RateLimit(max: 5, perSeconds: 60, by: 'email')` works on server functions only. `@Permission('key')` works on pages and components only. `@Middleware` does nothing. Elsewhere check in code: `if (!isAllowed('key')) throw RpcError('Forbidden', 403);`, `RateLimiter.enforce(key, max: 10, perSeconds: 60)`.
-- Every `@Admin` function needs its own `@Auth('…')`.
+- Guards on server functions, endpoints, pages and layouts (for every page inside): `@Auth('ability')`, `@Permission('key')`, `@RateLimit(max: 5, perSeconds: 60, by: 'email')`, `@Middleware(MyMiddleware)`. `@Auth` and `@Permission` also leave out a component inside a page.
+- An `@Admin` function without a guard of its own can be called only by users of the console.
 - Page parameters come from the URL: never decide access by one.
 - State and the props of interactive components are in the page's source. Take the fields you need from a row first (`final name = user['name'];`).
 - `APP_ENV=production` and an `APP_KEY` of 32 bytes or more wherever others can reach the app.

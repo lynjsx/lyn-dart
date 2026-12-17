@@ -223,9 +223,9 @@ LynNode Keys() {
 ```dart
 // ui/pages/articles.lynd
 @Auth()
+@Permission('articles.publish')
 @RateLimit(max: 20, perSeconds: 60)
 void publishArticle(int id) {
-  if (!isAllowed('articles.publish')) throw RpcError('You may not publish', 403);
   print('Published $id');
 }
 

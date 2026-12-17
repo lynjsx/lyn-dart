@@ -421,7 +421,6 @@ LynNode Tabs() {
 - **A value that only a derived value uses.** With `final total = rows.length;` from a prop and `final last = min(total, page * 10);`
   from state, the browser reports `total is not defined`: `total` isn't sent, as no markup or handler reads it. Write the expression out:
   `min(rows.length, page * 10)`.
-- **`@Auth` on a component inside a page.** It is checked on pages only. `@Permission` works on both.
 
 ## Common mistakes
 

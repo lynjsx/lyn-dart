@@ -207,8 +207,8 @@ void bootstrap(LynApp app) {
 
 ## Guards
 
-Only `@Auth` works on endpoints in this version. **`@Permission`, `@RateLimit` and `@Middleware` are ignored on them.** What to write
-instead is in [Auth and Middleware](auth-and-middleware.md#protecting-functions-endpoints-and-pages).
+`@Auth`, `@Permission`, `@RateLimit` and `@Middleware` stand above or below `@Route`:
+[Auth and Middleware](auth-and-middleware.md#protecting-functions-endpoints-and-pages).
 
 ## Limits
 

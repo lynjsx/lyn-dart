@@ -25,6 +25,7 @@ import '../http/request.dart';
 import '../http/response.dart';
 import '../http/router.dart';
 import '../runtime/server_registry.dart';
+import 'admin_access.dart';
 import 'admin_registry.dart';
 
 typedef AdminGuard = bool Function(LynRequest request);
@@ -78,6 +79,12 @@ class AdminPanel {
       );
     }
   }
+
+  /// The console's rule for `@Admin` functions and endpoints called from elsewhere.
+  AdminAccess get access => AdminAccess(
+        console: (request) => _hostError(request)?.status ?? _checkAccess(request, true)?.status,
+        hasAbility: _hasAbility,
+      );
 
   static String _normalizePrefix(String raw) {
     final clean = '/${raw.replaceAll(RegExp(r'^/+|/+$'), '')}';
