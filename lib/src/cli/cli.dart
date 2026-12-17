@@ -454,17 +454,18 @@ LynNode HomePage() {
     final f = File('${modelsDir.path}/${name.toLowerCase()}.dart');
     f.writeAsStringSync('''import 'package:lyn_dart/lyn_dart.dart';
 
+/// A row of `$table`: `Model.create($name.new, {'name': 'A'})`, `Model.find($name.new, 1)`,
+/// `Model.query($name.new).where('name', 'A').get()`.
 class $name extends Model {
-  $name([super.attrs, super.exists]);
+  @override
+  String get table => '$table';
 
-  static final ModelDescriptor<$name> meta = ModelDescriptor<$name>(
-    table: '$table',
-    fillable: const ['name'],
-    hydrate: (attrs, {bool exists = false}) => $name(attrs, exists),
-  );
+  /// Columns that `Model.create` and `fill` may set.
+  @override
+  List<String> get fillable => const ['name'];
 
   @override
-  ModelDescriptor<$name> get descriptor => meta;
+  bool get timestamps => true;
 }
 ''');
     out.writeln('Created model -> ${f.path}');

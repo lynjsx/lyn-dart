@@ -13,6 +13,7 @@ argument.
 | `lynd build [dir]` | Writes the app as Dart code, for [a binary](building-and-deploying.md) and [tests](testing.md). `lynd compile` is the same |
 | `lynd list [dir]` | Shows pages, endpoints, server functions and permissions |
 | `lynd make <Component>`, `lynd make:page <name>` | Writes `ui/components/<Component>.lynd` or `ui/pages/<name>.lynd`. **An existing file is replaced** |
+| `lynd make:model <Name>` | Writes a [model](database.md#models) to `lib/models/` |
 | `lynd make:migration <name>` | Writes a [migration](database.md#migrations) to `migrations/` |
 | `lynd ui:list`, `ui:add`, `ui:crud`, `ui:export`, `ui:install` | [UI components](ui-components.md) |
 | `lynd split:plan [--replicas N]`, `lynd service:keygen [name]` | [Microservices](microservices.md) |
@@ -27,8 +28,6 @@ These start your app without serving it, and work with its database, jobs and ta
 | `lynd queue:work [--watch] [--queue NAME]` | Runs the [jobs](queue-and-schedule.md) that are due; with `--watch` it goes on |
 | `lynd queue:status`, `queue:failed`, `queue:retry <id>` | Looks after jobs |
 | `lynd schedule:list`, `schedule:run` | Lists [scheduled tasks](queue-and-schedule.md#schedules), or runs those of this minute |
-
-`lynd make:model <Name>` writes code that doesn't compile in 0.8.1: see [Models](database.md#models).
 
 ## Serving
 

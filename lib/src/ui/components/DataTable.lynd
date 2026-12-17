@@ -22,7 +22,7 @@ LynNode DataTable({
   final lastPage = max(1, ceilDiv(total, pageSize));
   final curPage = max(1, min(lastPage, page));
   final offset = (curPage - 1) * pageSize;
-  final visible = slice(sorted, offset, offset + pageSize);
+  final visible = slice(sorted, toInt(offset), toInt(offset + pageSize));
   final from = total == 0 ? 0 : offset + 1;
   final to = min(total, offset + pageSize);
   final selectedCount = size(selected);

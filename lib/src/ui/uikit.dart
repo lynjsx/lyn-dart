@@ -94,45 +94,62 @@ class UiKit {
   }
 
   /// Generates a complete reactive CRUD page `.lynd` for [resourceName] and [fields].
-  static String generateCrudPage(String resourceName, List<String> fields) {
+  static String generateCrudPage(String resourceName, List<String> fieldNames) {
     final cleanName = resourceName.replaceAll(RegExp(r'[^A-Za-z0-9_]'), '');
     final pascal = cleanName.isEmpty
         ? 'Items'
         : '${cleanName[0].toUpperCase()}${cleanName.substring(1)}';
-    final cols = fields.isEmpty ? ['name', 'status'] : fields;
-    final colDefs = cols
-        .map((c) => "dict('key', '$c', 'label', '${c[0].toUpperCase()}${c.substring(1)}')")
-        .join(', ');
-    final sampleRow = cols.map((c) => "'$c', 'Sample $c'").join(', ');
+    final cols = fieldNames.isEmpty ? ['name', 'status'] : fieldNames;
+    String title(String name) => '${name[0].toUpperCase()}${name.substring(1)}';
+    final fields = cols.map((c) => c.replaceAll(RegExp(r'[^A-Za-z0-9_]'), '')).where((c) => c.isNotEmpty).toList();
+    final empty = '{${fields.map((c) => "'$c': ''").join(', ')}}';
+    final inputs = fields.map((c) => '''
+        <input value={str(get(draft, '$c'))} placeholder="${title(c)}" onInput={(e) { draft = withKey(draft, '$c', e.target.value); }} />''').join('\n');
+    final heads = fields.map((c) => '<th>${title(c)}</th>').join();
+    final cells = fields.map((c) => "<td>{str(get(row, '$c'))}</td>").join();
 
-    return '''/// Auto-generated CRUD Page for $pascal (zero custom JS).
+    return '''/// A list of ${pascal.toLowerCase()} rows to add to, change and delete from. Made by `lynd ui:crud`.
+/// The rows are only in the page: read them from your database where `rows` starts, and save them in server functions that the
+/// handlers call.
 LynNode ${pascal}CrudPage() {
-  var rows = state(<Dict>[dict('id', 1, $sampleRow)]);
-  var draft = state('');
+  Page.title('$pascal');
+  List<dynamic> rows = state([{'id': 1, ${fields.map((c) => "'$c': 'Sample $c'").join(', ')}}]);
+  Dict draft = state($empty);
+  var editing = state(0);
   var nextId = state(2);
 
   return (
-    <main style="max-width:960px;margin:24px auto;font-family:system-ui,sans-serif">
-      <h1>$pascal Manager</h1>
-      <div style="display:flex;gap:8px;margin-bottom:16px">
-        <input
-          value={draft}
-          placeholder="New $cleanName ${cols.first}..."
-          onInput={(e) { draft = e.target.value; }}
-          style="flex:1;padding:8px 12px;border:1px solid #cbd5e1;border-radius:6px"
-        />
-        <button
-          onClick={() {
-            if (size(trim(draft)) > 0) {
-              rows = concat(rows, dict('id', nextId, '${cols.first}', trim(draft)));
-              nextId = nextId + 1;
-              draft = '';
-            }
-          }}
-          style="padding:8px 16px;background:#0175c2;color:#fff;border:none;border-radius:6px;cursor:pointer"
-        >Create</button>
-      </div>
-      <DataTable title="$pascal" rows={rows} columns={[$colDefs]} />
+    <main>
+      <h1>$pascal</h1>
+      <form onSubmit={(e) {
+        e.preventDefault();
+        if (trim(get(draft, '${fields.first}')) == '') return;
+        if (editing == 0) {
+          rows = [...rows, withKey(draft, 'id', nextId)];
+          nextId = nextId + 1;
+        } else {
+          rows = rows.map((r) => r['id'] == editing ? withKey(draft, 'id', editing) : r).toList();
+        }
+        draft = $empty;
+        editing = 0;
+      }}>
+$inputs
+        <button type="submit">{editing == 0 ? 'Add' : 'Save'}</button>
+      </form>
+      <table>
+        <thead><tr>$heads<th></th></tr></thead>
+        <tbody>
+          {rows.map((row) => (
+            <tr key={row['id']}>
+              $cells
+              <td>
+                <button type="button" onClick={() { draft = row; editing = row['id']; }}>Edit</button>
+                <button type="button" onClick={() { rows = rows.where((r) => r['id'] != row['id']).toList(); }}>Delete</button>
+              </td>
+            </tr>
+          )).toList()}
+        </tbody>
+      </table>
     </main>
   );
 }

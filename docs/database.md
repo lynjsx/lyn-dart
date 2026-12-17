@@ -294,7 +294,7 @@ Setting a column with `post['admin'] = true` is your own code and isn't limited 
 `belongsToMany` add `pivotTable` and `relatedPivotKey`; `foreignKey` is then the column of this model in the pivot table. Related rows
 that are soft deleted are loaded too. Nested names like `posts.comments` are accepted but load nothing.
 
-`lynd make:model` writes code for an older `Model` class that doesn't compile. Start from the example above.
+`lynd make:model Post` writes `lib/models/post.dart` to start from. It replaces a file of the same name.
 
 ## In the profiler
 

@@ -7,12 +7,12 @@ lynd ui:add Pagination
 # Installed UI component -> /app/ui/components/Pagination.lynd
 ```
 
-| Component | What it is | In 0.8.1 |
-| --- | --- | --- |
-| `Pagination` | Previous and next, with a page number | Works |
-| `CrudPanel` | A list with search, add, edit and delete | Works |
-| `DataTable` | A table with search, sorting, selection and pages | Needs [one change](#fixing-datatable) before the app compiles |
-| `VirtualList` | A long list that renders only the visible rows | Needs [three changes](#fixing-virtuallist) |
+| Component | What it is |
+| --- | --- |
+| `Pagination` | Previous and next, with a page number |
+| `CrudPanel` | A list with search, add, edit and delete |
+| `DataTable` | A table with search, sorting, selection and pages |
+| `VirtualList` | A long list that renders only the visible rows |
 
 They are ordinary components with inline styles, without other files. Read the source for details.
 
@@ -81,16 +81,6 @@ columns you show, and not a whole `users` row.
 
 Rows are props, so they stay as they were when the page was rendered.
 
-### Fixing DataTable
-
-As it comes, the app doesn't compile any more: `The argument type 'num' can't be assigned to the parameter type 'int'`. Change this line in
-`ui/components/DataTable.lynd`:
-
-```text
-final visible = slice(sorted, offset, offset + pageSize);
-final visible = slice(sorted, toInt(offset), toInt(offset + pageSize));
-```
-
 ## VirtualList
 
 ```text
@@ -100,25 +90,16 @@ final visible = slice(sorted, toInt(offset), toInt(offset + pageSize));
 `overscan` (4) is the number of rows rendered above and below the visible ones. Every row has the same height, and all items are sent to the
 browser.
 
-### Fixing VirtualList
-
-In `ui/components/VirtualList.lynd`:
-
-1. `slice(items, startIdx, endIdx)` becomes `slice(items, toInt(startIdx), toInt(endIdx))`.
-2. The line of `endIdx` becomes
-   `final endIdx = min(size(items), startIdx + ceil(height / rowHeight) + overscan * 2);`.
-3. The four `style="…${…}…"` become `style={"…${…}…"}`: text in plain quotes isn't interpolated.
-
 ## A CRUD page
 
 ```bash
-lynd ui:add DataTable            # and fix it, as above
 lynd ui:crud Product name,price
 # Generated CRUD page -> /app/ui/pages/product.lynd
 ```
 
-This writes a page `/product` with a table and an input. In 0.8.1 the Create button adds a row that the table doesn't show, because the
-table's rows don't change after rendering. Treat the page as a first sketch; `CrudPanel` is closer to a working list.
+This writes a page `/product` with a form and a table: add, edit and delete rows with the fields you name. The rows are only in the page. To keep
+them, start `rows` from a server function that reads your database, and call server functions in the handlers. It needs no other component, and
+replaces a file of the same name.
 
 ## Sharing components
 

@@ -7,25 +7,22 @@ LynNode VirtualList({
   String labelKey = 'name',
 }) {
   var scrollTop = state(0);
-  final total = size(items);
-  final totalHeight = total * rowHeight;
-  final startIdx = max(0, floor(scrollTop / rowHeight) - overscan);
-  final visibleCount = ceil(height / rowHeight) + overscan * 2;
-  final endIdx = min(total, startIdx + visibleCount);
-  final visible = slice(items, startIdx, endIdx);
-  final padTop = startIdx * rowHeight;
+  final first = max(0, floor(scrollTop / rowHeight) - overscan);
+  final last = min(size(items), first + ceil(height / rowHeight) + overscan * 2);
+  final visible = slice(items, toInt(first), toInt(last));
+  final padTop = first * rowHeight;
 
   return (
     <div
       onScroll={(e) { scrollTop = toInt(e.target.scrollTop); }}
-      style="height:${height}px;overflow-y:auto;border:1px solid #e2e8f0;border-radius:8px;background:#fff;position:relative"
+      style={'height:${height}px;overflow-y:auto;border:1px solid #e2e8f0;border-radius:8px;background:#fff;position:relative'}
     >
-      <div style="height:${totalHeight}px;position:relative">
-        <div style="transform:translateY(${padTop}px)">
+      <div style={'height:${size(items) * rowHeight}px;position:relative'}>
+        <div style={'transform:translateY(${padTop}px)'}>
           {map(visible, (item) => (
             <div
               key={get(item, 'id')}
-              style="height:${rowHeight}px;display:flex;align-items:center;padding:0 14px;border-bottom:1px solid #f1f5f9;box-sizing:border-box;font-size:13px"
+              style={'height:${rowHeight}px;display:flex;align-items:center;padding:0 14px;border-bottom:1px solid #f1f5f9;box-sizing:border-box;font-size:13px'}
             >
               {str(get(item, labelKey))}
             </div>

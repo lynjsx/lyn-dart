@@ -532,6 +532,47 @@ void registerServerFixesTests() {
     });
   });
 
+  group('Generators', () {
+    test('make:model, ui:add and ui:crud write code that compiles', () async {
+      final dir = Directory(Directory.systemTemp.createTempSync('lyn_fixes_').resolveSymbolicLinksSync());
+      Future<void> lynd(List<String> args) async {
+        final res = await Process.run('bin/lynd', [...args, '--dir', dir.path]);
+        expect(res.exitCode, 0, '${res.stderr}');
+      }
+
+      try {
+        _write(dir, {
+          'ui/pages/index.lynd': """
+List<Dict> people() => [for (var i = 1; i <= 100; i++) {'id': i, 'name': 'Person \$i'}];
+LynNode Index() {
+  return (<main><DataTable rows={people()} columns={[{'key': 'name', 'label': 'Name'}]} perPage={10} /><VirtualList items={people()} height={200} />
+    <CrudPanel initialRows={people()} /><Pagination total={5} /></main>);
+}
+""",
+        }, {'cache': 'lyn-cache'});
+        await lynd(['make:model', 'Post']);
+        for (final c in UiKit.catalog) {
+          await lynd(['ui:add', c.name]);
+        }
+        await lynd(['ui:crud', 'Product', 'name,price']);
+        final project = LynProject(LynConfig.load(dir.path));
+        expect(project.compileAll().diagnostics, const []);
+        File('${dir.path}/.dart_tool/package_config.json')
+          ..createSync(recursive: true)
+          ..writeAsStringSync(File('${dir.path}/lyn-cache/.dart_tool/package_config.json').readAsStringSync());
+        final analyzed = Process.runSync('dart', ['analyze', dir.path]);
+        expectNotContains('${analyzed.stdout}', 'error -');
+        final page = (await project.handleInWorker(LynRequest(method: 'GET', rawUri: '/', headers: const {'host': 'localhost'}))).body;
+        expectContains(page, 'style="height:200px;');
+        expect(RegExp('<tr data-').allMatches(page).length + RegExp('<tr style="border-bottom:1px solid #f1f5f9"').allMatches(page).length, 10);
+        project.dispose();
+      } finally {
+        Permissions.reset();
+        dir.deleteSync(recursive: true);
+      }
+    });
+  });
+
   group('Commands that need the app', () {
     test('migrate, queue:* and schedule:* run in the app of the folder', () async {
       final dir = Directory.systemTemp.createTempSync('lyn_fixes_');
