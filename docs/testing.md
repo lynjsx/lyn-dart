@@ -91,8 +91,8 @@ value, so the program ends with an error.
 
 Cookies of the answers are kept, so a sign-in lasts for the following calls.
 
-`actingAs(user)` doesn't work in 0.8.1: the request doesn't see that user. Sign in through your own login function, or send a token:
-`t.withHeader('Authorization', 'Bearer ${Auth.issueToken({'id': 1, 'name': 'Ada'})}')`.
+`t.actingAs({'id': 1, 'name': 'Ada'})` sends the calls that follow as this user, without a sign-in. `t.actingAs(null)` makes them a guest
+again. Use your own login function to test the sign-in itself.
 
 The answers have `status`, `body`, `headers`, `json()`, and the checks `assertOk`, `assertStatus(404)`, `assertRedirect('/login')`,
 `assertSee(text)`, `assertDontSee(text)`, `assertHeader(name, [value])`, `assertHeaderMissing(name)` and `assertJsonPath('a.0.b', value)`.

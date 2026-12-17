@@ -993,6 +993,19 @@ final migration = Migration(name: '1_tags', up: () => Schema.create('tags', (t) 
       });
     });
   });
+
+  group('AppTester', () {
+    test('actingAs signs the requests in', () async {
+      final app = LynApp(LynConfig.load(Directory.systemTemp.path));
+      app.registerEndpoint('/api/me', 'me', (r) => {'name': Auth.user()?['name'], 'boss': Auth.can('boss')});
+      Auth.defineGate('boss', (user, args) => user['role'] == 'boss');
+      final t = AppTester(app);
+      t.actingAs({'id': 7, 'name': 'Ada', 'role': 'boss'});
+      expect((await t.get('/api/me')).json(), {'name': 'Ada', 'boss': true});
+      t.actingAs(null);
+      expect((await t.get('/api/me')).json(), {'name': null, 'boss': false});
+    });
+  });
 }
 
 /// `lynd serve` in a process of its own.

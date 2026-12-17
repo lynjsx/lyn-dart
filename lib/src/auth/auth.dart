@@ -16,6 +16,7 @@ typedef UserResolver = dynamic Function(dynamic id);
 typedef CredentialsResolver = dynamic Function(Map<String, dynamic> credentials);
 
 class Auth {
+  static const String actingAsAttribute = '_lyn_acting_as';
   static const String tokenAccess = 'lyn-access';
   static const String tokenReset = 'lyn-reset';
   static const String tokenVerify = 'lyn-verify';
@@ -213,8 +214,9 @@ class Auth {
       rawToken = request.cookie(cookieName);
     }
 
-    dynamic resolvedUser;
-    if (rawToken != null && rawToken.isNotEmpty) {
+    // The user a test acts as: see AppTester.actingAs. (Only code can set an attribute, never a request from outside.)
+    dynamic resolvedUser = request.attributes[actingAsAttribute];
+    if (resolvedUser == null && rawToken != null && rawToken.isNotEmpty) {
       try {
         final claims = verifyToken(
           rawToken,

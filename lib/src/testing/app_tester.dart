@@ -4,6 +4,7 @@ library;
 import 'dart:convert';
 import 'dart:typed_data';
 import '../auth/auth.dart';
+import '../auth/permissions.dart';
 import '../core/json_util.dart';
 import '../http/app.dart';
 import '../http/request.dart';
@@ -107,8 +108,12 @@ class AppTester {
 
   AppTester(this.app);
 
+  Map<String, dynamic>? _user;
+
+  /// Sends the requests that follow as [user], or as a guest when it is null. A user who signs in through the app wins.
   AppTester actingAs(Map<String, dynamic>? user) {
-    Auth.actingAs(user);
+    _user = user;
+    Permissions.clearCache();
     return this;
   }
 
@@ -155,6 +160,7 @@ class AppTester {
       rawBody: body ?? Uint8List(0),
       remoteAddr: remoteAddr ?? _remoteAddr,
       isSecure: isSecure ?? _isSecure,
+      attributes: {if (_user != null) Auth.actingAsAttribute: _user},
     );
     final res = await app.handle(req);
 
