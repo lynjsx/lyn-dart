@@ -12,6 +12,7 @@ import '../auth/session.dart';
 import '../compiler/analyzer.dart';
 import '../config/env.dart';
 import '../core/context.dart';
+import '../core/error_log.dart';
 import '../core/errors.dart';
 import '../core/page.dart';
 import '../db/db.dart';
@@ -23,6 +24,7 @@ import '../dev/studio.dart';
 import '../live/live.dart';
 import '../mail/mail.dart';
 import '../queue/queue.dart';
+import '../runtime/argument_types.dart';
 import '../runtime/browser_runtime.dart';
 import '../runtime/component_context.dart';
 import '../runtime/lyn_node.dart';
@@ -157,6 +159,7 @@ class LynApp {
     String pattern,
     String componentName,
     PageHandler handler, {
+    List<ParamDef> params = const [],
     List<String> layouts = const [],
     String js = '',
     AuthAnn? auth,
@@ -171,6 +174,7 @@ class LynApp {
       pattern,
       componentName,
       handler,
+      params: params,
       layouts: layouts,
       auth: auth,
       rateLimits: rateLimits,
@@ -184,6 +188,7 @@ class LynApp {
   void registerNotFoundPage(
     String componentName,
     PageHandler handler, {
+    List<ParamDef> params = const [],
     List<String> layouts = const [],
     AuthAnn? auth,
     List<RateLimitAnn> rateLimits = const [],
@@ -197,6 +202,7 @@ class LynApp {
       paramNames: const [],
       componentName: componentName,
       handler: handler,
+      params: params,
       layouts: layouts,
       auth: auth,
       rateLimits: rateLimits,
@@ -287,8 +293,15 @@ class LynApp {
       return res;
     } catch (e, st) {
       Profiler.noteError(e);
+      ErrorLog.report(_routeOf(request), e, st);
       return DevErrorPage.render(e, st, dev: config.dev);
     }
+  }
+
+  /// `GET /orders/{id}`: the route and not the URL, which may hold a token.
+  String _routeOf(LynRequest request) {
+    final route = router.matchEndpoint(request.path, request.method).$1?.route.pattern ?? router.matchPage(request.path)?.route.pattern;
+    return '${request.method} ${route ?? ErrorLog.clean(request.path)}';
   }
 
   Future<LynResponse> _dispatchCore(LynRequest request) async {
@@ -447,7 +460,7 @@ class LynApp {
               },
             );
             final bodyNode = await ComponentContext.runScoped(ctx, () async {
-              final mergedProps = <String, dynamic>{...r.query, ...params};
+              final mergedProps = PageArgs.bind(r, params, route.params, lenient: route == router.notFoundPage);
               var inner = await route.handler(mergedProps, r);
               // Layouts render after the page, and give a title only to one without
               final title = Page.current.titleValue;

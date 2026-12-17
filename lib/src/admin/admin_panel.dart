@@ -19,6 +19,7 @@ import '../auth/rate_limiter.dart';
 import '../auth/session.dart';
 import '../config/env.dart';
 import '../core/crypto.dart';
+import '../core/error_log.dart';
 import '../core/errors.dart';
 import '../core/resources.dart';
 import '../db/db.dart';
@@ -484,8 +485,9 @@ class AdminPanel {
       return refuse(e.status, e.message);
     } on HttpException catch (e) {
       return refuse(e.status, e.message);
-    } catch (e) {
+    } catch (e, st) {
       Profiler.noteError(e);
+      ErrorLog.report('Admin item $id', e, st);
       return refuse(500, Env.isProduction() ? 'Internal server error' : '$e');
     }
   }

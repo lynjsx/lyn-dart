@@ -320,8 +320,8 @@ void setUpMiddleware(LynApp app) {
       final response = await next(request);
       print('${request.method} ${request.path} ${response.status} ${watch.elapsedMilliseconds}ms');
       return response;
-    } catch (error, stack) {
-      print('${request.method} ${request.path} failed: $error\n$stack');
+    } on RpcError catch (error) {
+      print('${request.method} ${request.path} ${error.status}');
       rethrow;
     }
   }));
@@ -329,8 +329,7 @@ void setUpMiddleware(LynApp app) {
 }
 ```
 
-The `catch` sees exceptions of pages and endpoints. Those of server functions are turned into an answer before it, and can be seen only
-with `app.rpc.configure(debug: true)` in development.
+Exceptions are [logged](building-and-deploying.md#errors) without a middleware.
 
 For some functions, endpoints or pages only, name the class on them: `@Middleware(RequireSignIn)`, `@Middleware(Stamp('x'))`, or a list. It
 must be a class that the file can see, from a `.lynd` file or an import. On a server function, a middleware that answers itself refuses the

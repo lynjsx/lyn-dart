@@ -518,6 +518,12 @@ class LynProject {
       sb.writeln('  app.migrations.add(migration_$i.migration);');
     }
 
+    // The lines of the .lynd files, for error messages
+    for (final cf in compiledFiles.values) {
+      final path = _literal(_relPath(cf.file));
+      sb.writeln("  LynSourceMap.register('${cf.className}.dart', '\${cfg.root}/' $path, $path, const [${cf.lineMap.join(',')}]);");
+    }
+
     // Instantiate each compiled module class
     for (final cf in compiledFiles.values) {
       sb.writeln('  final m_${cf.className} = ${cf.className}();');
@@ -566,6 +572,7 @@ class LynProject {
       // A layout's guards hold for every page inside it, before any of it renders
       final layoutComps = [for (final (_, c) in p.layoutComps) c];
       final guards = [
+        'params: ${_paramsCode(p.comp.params)}',
         'auth: ${_authCode(p.comp.auth)}',
         'layoutAuth: const [${layoutComps.where((c) => c.auth != null).map((c) => _authCode(c.auth)).join(', ')}]',
         'permissions: ${_permissionsCode([for (final c in layoutComps) ...c.permissions, ...p.comp.permissions])}',

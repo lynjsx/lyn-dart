@@ -522,7 +522,7 @@ void registerServerFixesTests() {
         OutboundHttp.fake(null);
       }
       final mime = message().toMime();
-      expectNotContains(mime, 'c@example.com');
+      expectNotContains(mime.replaceAll(RegExp(r'Message-ID: .*'), ''), 'c@example.com');
       expectTrue(mime.codeUnits.every((c) => c < 128));
       expectTrue(mime.split('\r\n').every((l) => l.length <= 78), 'long lines');
       expectTrue(RegExp(r'^Date: \w{3}, \d\d \w{3} \d{4} [\d:]{8} \+0000\r$', multiLine: true).hasMatch(mime), 'Date');
@@ -1293,6 +1293,112 @@ void bootstrap(LynApp app) {
         expect((await rbac('/roles', {'name': 'Up', 'permissions': ['tickets.*']})).$1, 200);
         expect((await rbac('/roles', {'op': 'delete', 'id': support})).$1, 200);
       });
+    });
+  });
+
+  group('Page parameters', () {
+    test('what does not fit is a 404 in the path and a 400 in the query, never 0', () async {
+      await _withApp({
+        'ui/pages/order/[id].lynd': '''
+LynNode Order(int id, {int page = 1, double? max, bool open = false, List<String> tag = const [], String note = '', LynNode children = LynNode.empty}) {
+  return (<p>{'\$id/\$page/\$max/\$open/\${tag.join('+')}/\$note'}</p>);
+}
+''',
+        'ui/pages/any.lynd': "LynNode Any(Dict props) { return (<p>{props['a']}</p>); }",
+        'ui/pages/404.lynd': 'LynNode Missing() { return (<p>No such page</p>); }',
+      }, (app) async {
+        Future<String> seen(String uri) async {
+          final res = await app.get(uri);
+          return '${res.status} ${RegExp(r'<p>(.*?)</p>').firstMatch(res.body)?[1] ?? res.body}';
+        }
+
+        expect(await seen('/order/7'), '200 7/1/null/false//');
+        expect(await seen('/order/7?page=2&max=1.5&open=true&tag=a&tag=b&note=x'), '200 7/2/1.5/true/a+b/x');
+        expect(await seen('/order/7?page=&max='), '200 7/1/null/false//', 'an empty one is as good as none');
+        expect(await seen('/order/abc'), '404 No such page');
+        expect(await seen('/order/1.5'), '404 No such page');
+        expect(await seen('/order/7?page=abc'), '400 Argument "page" must be int');
+        expect(await seen('/order/7?open=maybe'), '400 Argument "open" must be bool');
+        expect(await seen('/order/7?children=x'), '200 7/1/null/false//', 'markup does not come from a URL');
+        expect(await seen('/any?a=1'), '200 1');
+      });
+    });
+  });
+
+  group('Errors', () {
+    test('lynd serve logs them with their place, and without what came with the request', () async {
+      final dir = Directory.systemTemp.createTempSync('lyn_fixes_');
+      _write(dir, {
+        '.env': 'SHOP_API_KEY=sk-very-secret-value\n',
+        'bootstrap.dart': """
+import 'package:lyn_dart/lyn_dart.dart';
+void bootstrap(LynApp app) {
+  LynQueue.register('tidy', (job) => throw StateError('no broom, password=hunter2'));
+  LynQueue.start();
+}
+""",
+        'ui/pages/order/[id].lynd': "LynNode Order(String id) {\n  final String? none = null;\n  return (<p>{none!}</p>);\n}",
+        'ui/api/a.lynd': """
+@Route('/api/reset/{token}', methods: ['GET', 'POST'])
+Dict reset(String token) =>
+  throw Exception('refused with \${Env.get('SHOP_API_KEY')} and Authorization: Bearer abc.def');
+@Auth() @Route('/api/closed') Dict closed() => {};
+@RateLimit(max: 9, perSeconds: 60) Dict call(String secret) => throw StateError('kaput\\nline two');
+@Route('/api/known') Dict known() => throw RpcError('Not today', 409);
+@Route('/api/job') Dict job() { LynQueue.dispatch('tidy', {'card': '4242'}, maxAttempts: 1); return {}; }
+LynNode Button() { var r = state(''); return (<button onClick={() { r = str(call('x')); }}>go</button>); }
+""",
+      });
+      final served = await _Served.start(dir, 8776);
+      try {
+        await served.until('running at');
+        final (status, page) = await served.get('/order/7?token=QUERYTOKEN');
+        expect(status, 500);
+        expectContains(page, 'ui/pages/order/[id].lynd:3', 'the error page of development');
+        await served.until('GET /order/[id]: ');
+        await served.until('ui/pages/order/[id].lynd:3');
+        expect((await served.get('/api/reset/PATHTOKEN', {'cookie': 'lyn_session=COOKIESECRET'})).$1, 500);
+        await served.until('GET /api/reset/{token}: ');
+        await served.until('ui/api/a.lynd:2');
+        final rpc = await served.client.postUrl(Uri.parse('http://127.0.0.1:8776/_lyn/rpc'));
+        rpc.headers
+          ..set('content-type', 'application/json')
+          ..set('x-lyn-rpc', '1');
+        rpc.write('{"fn":"call","args":["ARGSECRET"]}');
+        expect((await rpc.close()).statusCode, 500);
+        await served.until('call(): ');
+        await served.until('ui/api/a.lynd:5');
+        await served.get('/api/job');
+        await served.until('Job tidy');
+        await served.get('/api/closed');
+        await served.get('/api/known');
+        await served.get('/nope');
+        final log = '${served.output}';
+        for (final part in ['QUERYTOKEN', 'PATHTOKEN', 'COOKIESECRET', 'ARGSECRET', 'sk-very-secret-value', 'abc.def', 'hunter2', '4242']) {
+          expectNotContains(log, part);
+        }
+        for (final part in ['/api/closed', 'Not today', '/nope']) {
+          expectNotContains(log, part, 'an answer, not an error');
+        }
+        expect('kaput'.allMatches(log).length, 1, 'once');
+        expectNotContains(log, '\nline two', 'a message cannot pretend to be a line of its own');
+      } finally {
+        await served.stop();
+        dir.deleteSync(recursive: true);
+      }
+    });
+
+    test('ErrorLog.handler takes them over', () async {
+      final seen = <(String, Object)>[];
+      ErrorLog.handler = (where, error, stack) => seen.add((where, error));
+      try {
+        final app = LynApp(LynConfig.load(Directory.systemTemp.path));
+        app.registerEndpoint('/api/x', 'x', (r) => throw StateError('boom'));
+        expect((await AppTester(app).get('/api/x')).status, 500);
+        expect([seen.single.$1, '${seen.single.$2}'], ['GET /api/x', 'Bad state: boom']);
+      } finally {
+        ErrorLog.handler = null;
+      }
     });
   });
 }

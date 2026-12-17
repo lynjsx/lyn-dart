@@ -6,6 +6,7 @@ export 'src/config/env.dart';
 export 'src/core/annotations.dart' hide Auth;
 export 'src/core/context.dart';
 export 'src/core/crypto.dart';
+export 'src/core/error_log.dart';
 export 'src/core/errors.dart';
 export 'src/core/json_util.dart';
 export 'src/core/page.dart';

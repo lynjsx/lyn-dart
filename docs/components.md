@@ -293,7 +293,7 @@ In `catch (err)`:
 
 `on RpcError catch (err)` catches every error, whatever type is named. An error that isn't caught goes to the browser's console.
 
-The server doesn't log exceptions in server functions. While developing, put `app.rpc.configure(debug: true);` in the bootstrap file:
+An exception other than `RpcError` is [logged](building-and-deploying.md#errors) on the server. While developing, put `app.rpc.configure(debug: true);` in the bootstrap file:
 `err.message` then has the real message. Production ignores it.
 
 ## Requests with call()

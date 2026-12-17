@@ -60,8 +60,10 @@ Segments and the query string fill the component's parameters by name. `/product
 
 - A path value wins over a query value of the same name.
 - **Every parameter can be set from the query string.** Never use one to decide what a visitor may see; ask `Auth` instead.
-- Text is converted to the parameter's type: `?page=2` gives an `int page` of `2`. Text that doesn't fit gives `0` (or `false`), not
-  an error, so `/orders/abc` renders the page with `id` 0. Check it:
+- Text is converted to the parameter's type: `?page=2` gives an `int page` of `2`, and `?tag=a&tag=b` a `List<String> tag` of both. What
+  doesn't fit is an error: `/orders/abc` is the 404 page, and `?page=abc` a 400 (`Argument "page" must be int`). `?page=` is as good as
+  none. Markup and maps can't come from the URL.
+- A number that fits may still name nothing. Check it:
 
 ```dart
 // ui/pages/orders.lynd

@@ -4,6 +4,7 @@ library;
 import 'dart:async';
 import 'dart:io';
 import '../core/crypto.dart';
+import '../core/error_log.dart';
 import '../queue/queue.dart';
 
 class CronExpression {
@@ -203,7 +204,7 @@ class LynSchedule {
       } catch (e, st) {
         // One that fails doesn't keep the others from running
         lastErrors[task.name] = e;
-        stderr.writeln('Scheduled task ${task.name} failed: $e\n$st');
+        ErrorLog.report('Scheduled task ${task.name}', e, st);
       } finally {
         if (task.withoutOverlapping) _releaseLock(task.name);
       }

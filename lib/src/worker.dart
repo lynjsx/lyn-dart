@@ -4,12 +4,12 @@ library;
 
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 import 'dart:isolate';
 import 'dart:typed_data';
 import 'auth/session.dart';
 import 'cli/app_tasks.dart';
 import 'config/env.dart';
+import 'core/error_log.dart';
 import 'http/app.dart';
 import 'http/request.dart';
 import 'http/response.dart';
@@ -71,7 +71,7 @@ Future<void> _answer(LynApp app, Map<dynamic, dynamic> msg) async {
     if (stream == null) return;
     final chunks = stream.listen(
       (chunk) => reply.send(Uint8List.fromList(chunk)),
-      onError: (Object e) => stderr.writeln('A streamed response failed: $e'),
+      onError: (Object e) => ErrorLog.report('A streamed response', e),
       onDone: () {
         reply.send(null);
         stop!.close();
@@ -123,7 +123,7 @@ class WorkerHost {
       errors.listen((error) {
         if (!first.isCompleted) return settle(error);
         // An uncaught error of a timer or a future nobody awaited: the app goes on
-        stderr.writeln('Uncaught error in the app: ${(error as List)[0]}\n${error[1]}');
+        ErrorLog.report('Uncaught', '${(error as List)[0]}', StackTrace.fromString('${error[1]}'));
       });
       final value = await first.future;
       ready.close();

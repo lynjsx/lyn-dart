@@ -61,6 +61,37 @@ class ArgumentTypes {
   }
 }
 
+List<String>? _allOf(LynRequest req, String name) =>
+    Uri(query: req.rawUri.split('?').skip(1).join('?').split('#').first).queryParametersAll[name];
+
+/// The props of a page, from its path and the query string, as the types that its parameters name.
+class PageArgs {
+  static final _fromUrl = RegExp(r'^(?:(?:String|int|double|num|bool)\??|List<(?:String|int|double|num|bool)>\??|dynamic)$');
+
+  /// What doesn't fit in the path is a page that doesn't exist, and in the query string a wrong request (400). With [lenient]
+  /// it is as good as none. A parameter of another type (markup, a map) is never taken from a URL.
+  static Map<String, dynamic> bind(LynRequest req, Map<String, String> path, List<ParamDef> params, {bool lenient = false}) {
+    final out = <String, dynamic>{...req.query, ...path};
+    for (final p in params) {
+      if (!out.containsKey(p.name) || (params.length == 1 && p.name == 'props')) continue;
+      final inPath = path.containsKey(p.name);
+      final type = p.type.replaceAll(' ', '');
+      if (!_fromUrl.hasMatch(type) || (!inPath && out[p.name] == '' && !type.startsWith('String'))) {
+        out.remove(p.name);
+        continue;
+      }
+      try {
+        out[p.name] = ArgumentTypes.convert(p.name, type, type.startsWith('List') && !inPath ? _allOf(req, p.name) : out[p.name]);
+      } on RpcError {
+        if (!lenient && inPath) throw const NotFoundException();
+        if (!lenient) rethrow;
+        out.remove(p.name);
+      }
+    }
+    return out;
+  }
+}
+
 /// The parameters of an `@Route` function, by name: from the path, the query string, then the body (JSON, or a form).
 class EndpointArgs {
   static Map<String, dynamic> bind(LynRequest req, List<ParamDef> params) {
@@ -80,7 +111,7 @@ class EndpointArgs {
       if (req.routeParams.containsKey(p.name)) {
         value = req.routeParams[p.name];
       } else if (req.query.containsKey(p.name)) {
-        value = isList ? Uri(query: req.rawUri.split('?').skip(1).join('?').split('#').first).queryParametersAll[p.name] : req.query[p.name];
+        value = isList ? _allOf(req, p.name) : req.query[p.name];
       } else if (req.isJson) {
         json ??= req.jsonMap();
         given = json.containsKey(p.name);

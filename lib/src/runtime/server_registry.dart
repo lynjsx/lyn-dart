@@ -8,6 +8,7 @@ import '../auth/permissions.dart';
 import '../auth/rate_limiter.dart';
 import '../compiler/analyzer.dart';
 import '../config/env.dart';
+import '../core/error_log.dart';
 import '../core/errors.dart';
 import '../core/json_util.dart';
 import '../dev/profiler.dart';
@@ -368,8 +369,9 @@ class ServerRegistry {
       };
     } on HttpException catch (e) {
       return {'ok': false, 'status': e.status, 'error': e.message};
-    } catch (e) {
+    } catch (e, st) {
       Profiler.noteError(e);
+      ErrorLog.report('$fnName()', e, st);
       return {
         'ok': false,
         'status': 500,

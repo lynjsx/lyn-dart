@@ -141,6 +141,29 @@ Future<void> main(List<String> args) async {
 
 A changed stylesheet is thus seen after an hour at most, unless its URL changes too (`/app.css?v=2`).
 
+## Errors
+
+An exception that your code doesn't catch is written to the terminal (stderr), while developing and in production, for requests, server
+functions, jobs, scheduled tasks and timers:
+
+```text
+[lyn] 2026-12-18T09:30:05Z GET /orders/{id}: Bad state: No element
+    at ui/pages/orders.lynd:8
+    at /srv/shop/lib/orders.dart:21
+```
+
+The line names the route and not the URL. Queries, bodies, cookies, arguments and the payload of a job are left out. In the message, the
+values of secret environment variables and what looks like a password or token are covered. Don't put secrets in messages all the same.
+`RpcError` and failed validation are answers, not errors, and aren't logged.
+
+To send errors elsewhere, set a handler in the bootstrap file. It gets the message as it is:
+
+```dart
+ErrorLog.handler = (where, error, stack) {
+  File('errors.log').writeAsStringSync('$where ${ErrorLog.clean('$error')}\n$stack\n', mode: FileMode.append);
+};
+```
+
 ## One process
 
 Sessions, the cache, live events, waiting jobs and rate limits are in the memory of the process.

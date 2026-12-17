@@ -6,9 +6,9 @@ library;
 
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io' show stderr;
 import '../config/env.dart';
 import '../core/crypto.dart';
+import '../core/error_log.dart';
 import '../core/errors.dart';
 import '../db/db.dart';
 import '../db/query.dart';
@@ -465,6 +465,7 @@ class LynQueue {
       }
     });
     Object? failure;
+    StackTrace trace = StackTrace.empty;
     dynamic result;
     try {
       result = await _handlers[claimed.name]!(JobContext(
@@ -476,8 +477,9 @@ class LynQueue {
         ownerId: claimed.ownerId,
       ));
       jsonEncode(result); // (a result that isn't JSON is the handler's mistake)
-    } catch (e) {
+    } catch (e, st) {
       failure = e;
+      trace = st;
     } finally {
       beat.cancel();
     }
@@ -513,7 +515,7 @@ class LynQueue {
           'failed_at': DateTime.now().toUtc().toIso8601String(),
         }, ['job_id']);
       }
-      stderr.writeln('Job ${job.name} (${job.id}) failed after ${job.attempts} attempt(s): $failure');
+      ErrorLog.report('Job ${job.name} (${job.id}), attempt ${job.attempts} and the last', failure, trace);
     }
     store.save(job);
     _tell(job);
@@ -530,8 +532,8 @@ class LynQueue {
       busy = true;
       try {
         await work(queue: queue);
-      } catch (e) {
-        stderr.writeln('The queue stumbled: $e');
+      } catch (e, st) {
+        ErrorLog.report('The queue', e, st);
       } finally {
         busy = false;
       }

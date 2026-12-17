@@ -23,6 +23,7 @@ class PageRoute {
   final List<String> paramNames;
   final String componentName;
   final PageHandler handler;
+  final List<ParamDef> params;
   final List<String> layouts;
   final String file;
   final bool explicit;
@@ -40,6 +41,7 @@ class PageRoute {
     required this.paramNames,
     required this.componentName,
     required this.handler,
+    this.params = const [],
     this.layouts = const [],
     this.file = '<dart>',
     this.explicit = false,
@@ -156,6 +158,7 @@ class LynRouter {
     String pattern,
     String componentName,
     PageHandler handler, {
+    List<ParamDef> params = const [],
     List<String> layouts = const [],
     String file = '<dart>',
     bool explicit = false,
@@ -172,6 +175,7 @@ class LynRouter {
       paramNames: names,
       componentName: componentName,
       handler: handler,
+      params: params,
       layouts: layouts,
       file: file,
       explicit: explicit,
