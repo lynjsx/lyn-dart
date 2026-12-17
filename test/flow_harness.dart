@@ -31,7 +31,7 @@ class FlowApp {
       final low = name.toLowerCase();
       final code = body.replaceAllMapped(RegExp(r'VIEW<(.*?)>VIEW'), (m) => view(m[1]!));
       File('${dir.path}/ui/pages/$low.lynd').writeAsStringSync('''
-LynNode Box$name({int start = 0, bool on = false, bool admin = false, String secret = '', String other = '', List<dynamic> rows = const []}) {
+LynNode Box$name({int start = 0, bool on = false, bool admin = false, String secret = '', String other = '', List<dynamic> rows = const [], List<dynamic> people = const [], Map<String, dynamic> person = const {}}) {
   var n = state(start);
   var m = state<bool>(on);
 $code
@@ -39,8 +39,13 @@ $code
 
 LynNode $name() {
   final admin = Page.query('admin') == '1';
+  Map<String, dynamic> one(int id, String name, String city) => {
+    'id': id, 'name': name, 'since': 2000 + id, 'pass': ['S3C', 'RET'].join(), 'tags': [name, 'x'], 'none': null,
+    'home': {'city': city, 'door': ['S3C', 'RET'].join()},
+  };
+  final people = [one(1, 'Ada', 'Cebu'), one(2, 'Bo', 'Iloilo'), one(3, 'Cy', 'Davao')];
   return (<main><Box$name start={int.parse(Page.query('n', '0'))} on={Page.query('m') == '1'} admin={admin}
-    secret={['S3C', 'RET'].join()} other={['PUB', 'L1C'].join()} rows={[1, 2, 3]} /></main>);
+    secret={['S3C', 'RET'].join()} other={['PUB', 'L1C'].join()} rows={[1, 2, 3]} people={people} person={people[0]} /></main>);
 }
 ''');
     });

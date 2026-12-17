@@ -840,16 +840,19 @@ class DartToJs {
       ];
     }
     final each = [for (final f in from) f.field(Read.each)];
-    return args.map((x) {
+    return args.indexed.map((arg) {
+      final (place, x) = arg;
       final v = Flow.bare(x.value);
       if (v is! Lambda) {
-        if (items != null && items.isNotEmpty && v is Ident && a.scope.env[v.name]?.val.kind == VK.fn && !a.scope.bound.containsKey(v.name)) {
+        // (fold() has what it starts with before its function)
+        final called = items != null && items.isNotEmpty && place == (items.first == 1 ? 1 : 0);
+        if (called && v is Ident && a.scope.env[v.name]?.val.kind == VK.fn && !a.scope.bound.containsKey(v.name)) {
           final fn = a.scope.env[v.name]!.val;
           final params = [for (var i = 0; i < (fn.expr as Lambda).params.length; i++) 'a$i'];
           final call = _callFn(fn, params.join(', '), [for (final (i, p) in params.indexed) _Out(p, items.contains(i) ? each : const [])], x.value, a);
           return '(${params.join(', ')}) => $call';
         }
-        if (items != null && items.isNotEmpty) _read(from, Part.whole, a);
+        if (called) _read(from, Part.whole, a);
         return expr(x.value, a);
       }
       // (of a map, a function gets the key and the value)

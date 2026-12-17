@@ -30,6 +30,7 @@ void registerFlowTests() {
           'HandlerAfterChange': ('P', 'P'),
           'HandlerLater': ('PS', ''),
           'HandlerSwitch': ('P', 'P'),
+          'FieldsHandler': ('', ''),
         };
         for (final MapEntry(key: name, value: (guest, admin)) in given.entries) {
           for (final (who, words) in [(false, guest), (true, admin)]) {

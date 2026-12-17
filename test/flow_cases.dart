@@ -83,6 +83,22 @@ const flowCases = <String, String>{
   'StateIsTrue': "if (m == true && !admin) return VIEW<denied>VIEW; return VIEW<{m ? secret : 'no'}>VIEW;",
   'Role': "final role = admin ? (n > 0 ? 'boss' : 'idle') : 'guest'; return VIEW<{role == 'boss' ? secret : role}>VIEW;",
 
+  // Rows have more than what is read of them: their 'pass' and 'door' can never be shown
+  'FieldOfRow': "return VIEW<{person['name'] != null && n > 0 ? person['since'] : ''}>VIEW;",
+  'FieldNested': "return VIEW<{n > 0 ? person['home']['city'] : get(get(person, 'home', {}), 'city', '-')}>VIEW;",
+  'FieldOfEach': "return VIEW<{n > 0 ? people.map((u) => u['since']).join(',') : ''}{people.map((u) => u['id'] == n ? <b>{u['name']}</b> : null)}>VIEW;",
+  'FieldsWhere': "final shown = people.where((u) => u['since'] > 2000 + n); return VIEW<{shown.length}{shown.map((u) => <i>{u['home']['city']}</i>)}{shown.isEmpty ? 'none' : shown.first['name']}>VIEW;",
+  'FieldsHelpers': "final shown = sortBy(filter(people, (u) => u['id'] != n), 'name', true); return VIEW<{size(shown)}{map(shown, (u) => <i>{get(u, 'id')}{size(u['tags'])}</i>)}>VIEW;",
+  'FieldsFound': "return VIEW<{(people.firstWhere((u) => u['id'] == n + 1))['name']}{find(people, (u) => u['id'] == n)?['name'] ?? 'nobody'}>VIEW;",
+  'FieldsFold': "return VIEW<{people.fold(n, (sum, u) => sum + (u['id'] as int))}{people.any((u) => u['id'] == n)}{people[n]['name']}>VIEW;",
+  'FieldsIndirect': "String label(Map<String, dynamic> u, String tail) => '\${u['name']} of \${u['home']['city']}\$tail'; return VIEW<{people.map((u) => <i>{label(u, '\$n')}</i>)}>VIEW;",
+  'FieldsChosen': "final u = m ? people[0] : person; final v = admin ? u : people.last; return VIEW<{v['name']} {n}>VIEW;",
+  'FieldsCounted': "return VIEW<{n > 0 ? people.length : 'few'}{n > 1 && people.isNotEmpty ? 'some' : ''}{n > 0 && person['none'] == null ? 'x' : 'y'}>VIEW;",
+  'FieldsLoop': "String names() { var out = ''; for (final u in people) { if (u['id'] > n) out += u['name']; } return out; } return VIEW<{names()}>VIEW;",
+  'FieldsHandler': "var got = state('-'); return <section>${_buttons}<button id=\"go\" onClick={() { final u = people[n]; got = '\${u['name']} \${u['tags'].length}'; for (final x in people) { if (x['home'] != null) got += x['id'].toString(); } }}>go</button></section>;",
+  'FieldsSpread': "return VIEW<{[...people.map((u) => u['name']), if (n > 0) '+'].join(' ')}{[for (final u in people) if (u['id'] > n) u['home']['city']].length}>VIEW;",
+  'RowsOfState': "return VIEW<{[0, 1, 2].map((x) => <i class={x == n ? 'on' : 'off'}>{x == n ? '*' : x}</i>)}>VIEW;",
+
   // Handlers run later, and may change the state first
   'HandlerDenied': "var got = state('-'); return <section>${_buttons}<button id=\"go\" onClick={() { if (admin && n > 0) { got = secret; } else { got = 'no'; } }}>go</button></section>;",
   'HandlerFlag': "var got = state('-'); return <section>${_buttons}<button id=\"go\" onClick={() { final ok = admin && m; if (!ok) return; got = secret; }}>go</button></section>;",
