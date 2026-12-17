@@ -127,11 +127,28 @@ Db.transaction(() {
 ```
 
 An exception rolls everything back and is thrown on. A transaction inside another one is a savepoint. `immediate: true` takes the
-write lock at the start, which avoids a failed upgrade when you read first and write later.
+write lock at the start, which avoids a failed upgrade when you read first and write later. Events for [live pages](live.md) are sent after the
+commit.
 
-**The function must not be `async`.** Nothing stops you, but the transaction then ends at the first `await`: what was written before it
-stays, and what comes after isn't part of it. Fetch what you need first, then start the transaction. For the same reason don't write `BEGIN`
-and `COMMIT` yourself with an `await` in between: all requests share the connection, so theirs would join in.
+When something inside has to be awaited, use `transactionAsync`:
+
+```dart
+final id = await Db.transactionAsync(() async {
+  final order = Db.table('orders').insertGetId({'code': 'A1', 'user_id': 1});
+  final res = await Outbound.send('POST', 'https://pay.example.com/charge', body: '{"order":$order}');
+  if (!res.ok) throw RpcError('The payment failed', 402);
+  return order;
+});
+print(id);
+```
+
+It has a connection of its own: what other requests do meanwhile isn't part of it, and their pages see the database as it was before. SQLite has
+one writer at a time, so such transactions take turns, and other requests except `GET` wait for them, up to 5 seconds. Code that writes without
+waiting, such as a `GET` endpoint, gets 503 `The database is busy with another transaction. Try again.`; `await Db.whenIdle()` before writing
+avoids that. Keep the transaction short, and await everything in it. With a database in memory, all other requests wait.
+
+`Db.transaction` refuses an `async` callback before anything is written. Don't write `BEGIN` and `COMMIT` yourself with an `await` in between: all
+requests share one connection, so theirs would join in.
 
 ## Tables
 

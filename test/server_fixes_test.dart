@@ -268,6 +268,127 @@ void registerServerFixesTests() {
     });
   });
 
+  group('Transactions', () {
+    Future<void> withDb(String dsn, Future<void> Function() body) async {
+      Db.connect(dsn);
+      Schema.create('t', (t) { t.id(); t.string('who').unique(); });
+      try {
+        await body();
+      } finally {
+        Db.disconnectAll();
+        Live.reset();
+        for (final f in Directory.systemTemp.listSync()) {
+          if (f.path.contains('lyn_tx_$pid')) f.deleteSync();
+        }
+      }
+    }
+
+    List<dynamic> rows() => [for (final r in Db.table('t').orderBy('id').get()) r['who']];
+    Future<void> pause([int ms = 30]) => Future.delayed(Duration(milliseconds: ms));
+
+    final file = '${Directory.systemTemp.path}/lyn_tx_$pid.sqlite';
+    for (final dsn in [file, ':memory:']) {
+      test('an asynchronous callback is one transaction, on ${dsn == file ? 'a file' : 'a database in memory'}', () async {
+        await withDb(dsn, () async {
+          // Committed as a whole, and its value comes back with its type
+          final sum = Db.transactionAsync(() async {
+            Db.table('t').insert({'who': 'a'});
+            await pause();
+            final id = Db.table('t').insertGetId({'who': 'b'});
+            return id + rows().length;
+          });
+          expect(await sum + 0, 4);
+          expect(rows(), ['a', 'b']);
+
+          // Rolled back as a whole, also what came before the first await, and nobody hears of it
+          Live.watch('t');
+          final events = Live.latestCursor();
+          await expectThrowsAsync<StateError>(() => Db.transactionAsync(() async {
+                Db.table('t').insert({'who': 'c'});
+                await pause();
+                await Db.transactionAsync(() async {
+                  Db.table('t').insert({'who': 'd'});
+                  await pause();
+                });
+                throw StateError('no');
+              }));
+          expect(rows(), ['a', 'b']);
+          expect(Live.latestCursor(), events);
+
+          // A part that fails is rolled back alone
+          await Db.transactionAsync(() async {
+            Db.table('t').insert({'who': 'c'});
+            try {
+              await Db.transactionAsync(() async {
+                Db.table('t').insert({'who': 'd'});
+                await pause();
+                throw 'no';
+              });
+            } catch (_) {}
+          });
+          expect(rows(), ['a', 'b', 'c']);
+          expectTrue(Live.latestCursor() > events, 'committed writes are announced');
+
+          // They take turns
+          await Future.wait([
+            for (final n in ['x', 'y', 'z'])
+              Db.transactionAsync(() async {
+                final before = Db.table('t').count();
+                await pause(10);
+                expect(Db.table('t').count(), before);
+                Db.table('t').insert({'who': n});
+              }),
+          ]);
+          expect(rows().length, 6);
+        });
+      });
+
+      test('what other requests do meanwhile is not part of it, on ${dsn == file ? 'a file' : 'a database in memory'}', () async {
+        await withDb(dsn, () async {
+          final app = LynApp();
+          app.rpc.registerFn('add', (a, n, r) => Db.table('t').insert({'who': 'other'}));
+          app.registerEndpoint('/list', 'list', (r) => rows());
+          final t = AppTester(app);
+          final open = Db.transactionAsync(() async {
+            Db.table('t').insert({'who': 'mine'});
+            await pause(80);
+            throw 'roll back';
+          });
+          final ended = open.then((_) => true, onError: (_) => false);
+          await pause(10);
+          expectThrows<DatabaseBusyException>(() => Db.table('t').insert({'who': 'direct'}));
+          expect((await t.get('/list')).json(), const []);
+          expect((await t.rpc('add')).status, 200, 'waits for its turn');
+          expect(await ended, false);
+          expect(rows(), ['other']);
+        });
+      });
+    }
+
+    test('transaction refuses an asynchronous callback, and code that goes on after the end gets an error', () async {
+      await withDb(':memory:', () async {
+        Future<void> both() async {
+          Db.table('t').insert({'who': 'a'});
+          await pause(1);
+          Db.table('t').insert({'who': 'b'});
+        }
+
+        expectContains('${expectThrows<ArgumentError>(() => Db.transaction(both))}', 'Db.transactionAsync');
+        expectThrows<ArgumentError>(() => Db.transaction<void>(both));
+        await pause(20);
+        expect(rows(), const []);
+        Object? late;
+        await Db.transactionAsync(() async {
+          unawaited(pause(20).then((_) => Db.table('t').insert({'who': 'c'})).then<void>((_) {}, onError: (Object e) => late = e));
+        });
+        await pause(40);
+        expect(rows(), const []);
+        expectContains('$late', 'This transaction has ended');
+        expect(Db.transaction(() => Db.table('t').insertGetId({'who': 'sync'})), 1);
+      });
+    });
+  });
+
   group('Service nodes', () {
     const app = {
       'ui/pages/index.lynd': """

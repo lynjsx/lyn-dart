@@ -63,7 +63,7 @@ Sessions are in memory only.
 ## Database
 
 - SQLite only, unless you write a driver. Calls block the process while they run.
-- Transactions can't contain an `await`: [Transactions](database.md#transactions).
+- One writer at a time: [Transactions](database.md#transactions).
 - No nested conditions, no `ALTER TABLE` builder, no nested eager loading.
 
 ## Jobs, mail, storage

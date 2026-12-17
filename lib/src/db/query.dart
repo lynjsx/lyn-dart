@@ -292,14 +292,14 @@ class Query {
     final placeholders = List.filled(data.length, '?').join(', ');
     final sql = 'INSERT INTO ${_conn.quoteIdentifier(tableName)} ($cols) VALUES ($placeholders)';
     final affected = _conn.execute(sql, data.values.toList());
-    Db.notifyWrite(tableName, data['id']);
+    _conn.notifyWrite(tableName, data['id']);
     return affected;
   }
 
   int insertGetId(Map<String, dynamic> data) {
     insert(data);
     final id = _conn.lastInsertId;
-    Db.notifyWrite(tableName, id);
+    _conn.notifyWrite(tableName, id);
     return id;
   }
 
@@ -316,7 +316,7 @@ class Query {
     );
     _appendWhere(sb, bindings);
     final affected = _conn.execute(sb.toString(), bindings);
-    Db.notifyWrite(tableName, _trackedRowId);
+    _conn.notifyWrite(tableName, _trackedRowId);
     return affected;
   }
 
@@ -354,7 +354,7 @@ class Query {
       }
     }
     final affected = _conn.execute(sql, data.values.toList());
-    Db.notifyWrite(tableName, data['id']);
+    _conn.notifyWrite(tableName, data['id']);
     return affected;
   }
 
@@ -363,7 +363,7 @@ class Query {
     final bindings = <dynamic>[];
     _appendWhere(sb, bindings);
     final affected = _conn.execute(sb.toString(), bindings);
-    Db.notifyWrite(tableName, _trackedRowId);
+    _conn.notifyWrite(tableName, _trackedRowId);
     return affected;
   }
 

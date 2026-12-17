@@ -14,6 +14,7 @@ import '../config/env.dart';
 import '../core/context.dart';
 import '../core/errors.dart';
 import '../core/page.dart';
+import '../db/db.dart';
 import '../dev/error_page.dart';
 import '../dev/hmr.dart';
 import '../dev/profiler.dart';
@@ -257,6 +258,9 @@ class LynApp {
         ..._middlewares,
       ];
 
+      // A request that may write waits for the transactions that others have open
+      await Db.whenIdle(reads: request.method == 'GET' || request.method == 'HEAD');
+
       final res = await Session.withSession(request, () {
         return Auth.withRequestAuth(request, () {
           return Context.runScoped(() {
@@ -476,6 +480,10 @@ class LynApp {
           return _renderPageRoute(router.notFoundPage!, const {}, request, defaultStatus: 404);
         }
         return LynResponse.text(nf.message, status: 404);
+      } on RpcError catch (e) {
+        return LynResponse.text(e.message, status: e.status, headers: e.responseHeaders);
+      } on HttpException catch (e) {
+        return LynResponse.text(e.message, status: e.status, headers: e.headers);
       }
     });
   }
