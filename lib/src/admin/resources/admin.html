@@ -356,7 +356,7 @@ function renderTopTabs() {
     html += `<button class="top-nav ${activeTab === g.slug ? 'active' : ''}" data-tab="${esc(g.slug)}" onclick="switchTab(${jsArg(g.slug)}, null)">${groupIcon(g, 14)}<span>${esc(g.label)}</span><span class="top-count">${g.count}</span></button>`;
   }
   const rbacSum = schema.rbacSummary || { roles: 0, permissions: 0, groups: 0 };
-  html += `<button class="top-nav ${activeTab === 'rbac' ? 'active' : ''}" data-tab="rbac" onclick="switchTab('rbac', 'roles')">${svgIcon('shield', 14)}<span>Access Control</span><span class="top-count">${rbacSum.roles}</span></button>`;
+  if (schema.canManageRbac) html += `<button class="top-nav ${activeTab === 'rbac' ? 'active' : ''}" data-tab="rbac" onclick="switchTab('rbac', 'roles')">${svgIcon('shield', 14)}<span>Access Control</span><span class="top-count">${rbacSum.roles}</span></button>`;
   html += `<button class="top-nav ${activeTab === 'docs' ? 'active' : ''}" data-tab="docs" onclick="switchTab('docs', 'functions')">${svgIcon('book', 14)}<span>Docs</span></button>`;
   nav.innerHTML = html;
 
@@ -2127,7 +2127,7 @@ async function boot(readHash = true) {
     const parts = location.hash.slice(1).split('/');
     const tab = decodeURIComponent(parts[0] || 'overview');
     const sub = parts[1] ? decodeURIComponent(parts.slice(1).join('/')) : null;
-    if (tab === 'overview' || tab === 'rbac' || tab === 'docs' || (schema.groups || []).some(g => g.slug === tab)) {
+    if (tab === 'overview' || (tab === 'rbac' && schema.canManageRbac) || tab === 'docs' || (schema.groups || []).some(g => g.slug === tab)) {
       activeTab = tab;
       activeSub = sub;
     }

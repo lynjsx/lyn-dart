@@ -679,6 +679,7 @@ void bootstrap(LynApp app) {
   Auth.configure(credentialsResolver: (input) => Db.table('users').where('email', input['email']).first());
   Auth.defineGate('admin.access', (user, args) => user['role'] != 'member');
   Auth.defineGate('boss', (user, args) => user['role'] == 'boss');
+  Auth.defineGate('*', (user, args) => user['role'] == 'boss');
   app.admin(title: 'Shop <b>', ability: 'admin.access');
 }
 ''',
@@ -1204,6 +1205,93 @@ LynNode Own() { var n = state(0); final rows = [{'id': 1, 'name': secret('R')}];
           expectContains(boss, 'STATE-$mark');
         }
         expectContains((await app.get('/own')).body, '"STATE-R"');
+      });
+    });
+  });
+
+  group('Roles in the admin console', () {
+    test('who gets in cannot give themselves more: full access, or admin.rbac within what one holds', () async {
+      const files = {
+        'bootstrap.dart': '''
+import 'package:lyn_dart/lyn_dart.dart';
+void bootstrap(LynApp app) {
+  Db.connect('sqlite:\${app.config.root}/a.sqlite');
+  Permissions.ensureTables();
+  if (Permissions.listRoles().isEmpty) {
+    final support = Permissions.createRole('support', 'Support', permissions: ['console', 'tickets.*']);
+    final manager = Permissions.createRole('manager', 'Manager', permissions: ['console', 'admin.rbac', 'tickets.read']);
+    final boss = Permissions.createRole('boss', 'Boss', permissions: ['*']);
+    Permissions.assignRoleToUser('sam', support['id'] as int);
+    Permissions.assignRoleToUser('rita', manager['id'] as int);
+    final bosses = Permissions.createUserGroup('bosses', 'Bosses');
+    Permissions.assignRoleToGroup(bosses['id'] as int, boss['id'] as int);
+    Permissions.addUserToGroup(bosses['id'] as int, 'root');
+  }
+  app.admin(ability: 'console');
+}
+''',
+        'ui/api/a.lynd': '''
+@Route('/api/in') Dict signIn(String id) { Auth.login({'id': id}); return {}; }
+@Route('/api/may') bool may(String key) => isAllowed(key);
+''',
+      };
+      await _withApp(files, (app) async {
+        Future<(int, dynamic)> rbac(String path, [Map<String, dynamic>? body, String method = 'POST']) async {
+          final res = body == null
+              ? await app.get('/_lyn/admin/api/rbac$path', _admin)
+              : await app.send(method, '/_lyn/admin/api/rbac$path', headers: _admin, body: jsonEncode(body));
+          return (res.status, jsonDecode(res.body));
+        }
+
+        Future<dynamic> schema() async => jsonDecode((await app.get('/_lyn/admin/api/schema', _admin)).body);
+        const support = 1, manager = 2, boss = 3, bosses = 1;
+
+        await app.get('/api/in?id=sam');
+        expect((await schema())['canManageRbac'], false);
+        for (final (path, body) in <(String, Map<String, dynamic>?)>[
+          ('', null),
+          ('/inspect?userId=root', null),
+          ('/roles', {'name': 'Mine', 'permissions': ['*']}),
+          ('/roles', {'id': support, 'permissions': ['*']}),
+          ('/roles', {'op': 'permissions', 'id': support, 'permissions': ['*']}),
+          ('/roles', {'op': 'delete', 'id': manager}),
+          ('/groups', {'op': 'add_member', 'groupId': bosses, 'userId': 'sam'}),
+          ('/groups', {'op': 'assign_user_role', 'userId': 'sam', 'roleId': boss}),
+          ('/permissions', {'key': 'admin.rbac'}),
+        ]) {
+          expect((await rbac(path, body)).$1, 403, '$path $body');
+        }
+
+        await app.get('/api/in?id=rita');
+        expect((await schema())['canManageRbac'], true);
+        expect((await rbac('')).$1, 200);
+        final (made, answer) = await rbac('/roles', {'name': 'Reader', 'permissions': ['tickets.read']});
+        expect(made, 200);
+        final reader = answer['role']['id'] as int;
+        for (final (path, body) in <(String, Map<String, dynamic>)>[
+          ('/roles', {'name': 'Up', 'permissions': ['tickets.*']}),
+          ('/roles', {'name': 'Up', 'permissions': ['tickets.read|*']}),
+          ('/roles', {'id': reader, 'permissions': ['tickets.read', 'orders.view']}),
+          ('/roles', {'op': 'permissions', 'id': reader, 'permissions': ['*']}),
+          ('/roles', {'id': support, 'name': 'Renamed'}),
+          ('/roles', {'id': boss, 'permissions': <String>[]}),
+          ('/roles', {'op': 'delete', 'id': boss}),
+          ('/groups', {'name': 'Up', 'roleIds': [boss], 'memberIds': ['rita']}),
+          ('/groups', {'id': bosses, 'roleIds': <int>[], 'memberIds': ['rita']}),
+          ('/groups', {'op': 'add_member', 'groupId': bosses, 'userId': 'rita'}),
+          ('/groups', {'op': 'remove_member', 'groupId': bosses, 'userId': 'root'}),
+          ('/groups', {'op': 'assign_user_role', 'userId': 'rita', 'roleId': boss}),
+          ('/groups', {'op': 'delete', 'id': bosses}),
+        ]) {
+          expect((await rbac(path, body)).$1, 403, '$path $body');
+        }
+        final group = (await rbac('/groups', {'name': 'Readers', 'roleIds': [reader], 'memberIds': ['tom']})).$2['group'];
+        expect((await rbac('/groups', {'op': 'assign_role', 'groupId': group['id'], 'roleId': boss})).$1, 403);
+        expect((await app.get('/api/may?key=orders.view')).body, 'false');
+
+        await app.get('/api/in?id=root');
+        expect((await rbac('/roles', {'name': 'Up', 'permissions': ['tickets.*']})).$1, 200);
+        expect((await rbac('/roles', {'op': 'delete', 'id': support})).$1, 200);
       });
     });
   });

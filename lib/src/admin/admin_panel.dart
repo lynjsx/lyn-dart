@@ -39,7 +39,31 @@ typedef AdminAuthenticator = FutureOr<Map<String, dynamic>?> Function(
   LynRequest request,
 );
 
+/// Changes of roles and groups by somebody who hasn't full access: within the permissions they hold.
+class _RbacAccess {
+  final bool full;
+  final bool Function(String permission) holds;
+  const _RbacAccess(this.full, this.holds);
+
+  void permissions(Iterable<String> keys) {
+    if (full) return;
+    final missing = {for (final k in keys) ...Permissions.splitKeys(k)}.where((k) => !holds(k)).toList();
+    if (missing.isNotEmpty) throw RpcError("You can only hand out or change permissions that you hold. You don't hold: ${missing.join(', ')}", 403);
+  }
+
+  void role(int id) => permissions(Permissions.rolePermissions(id));
+
+  /// Who joins a group gets its roles.
+  void group(int id) {
+    for (final g in Permissions.listUserGroups().where((g) => g['id'] == id)) {
+      (g['role_ids'] as List<int>).forEach(role);
+    }
+  }
+}
+
 class AdminPanel {
+  /// Lets somebody without full access manage roles and groups, within the permissions they hold.
+  static const String rbacAbility = 'admin.rbac';
   static const String defaultPrefix = '/_lyn/admin';
   static const String headerName = 'X-Lyn-Admin';
   static const String sessionKey = '_lyn_admin_auth';
@@ -333,6 +357,7 @@ class AdminPanel {
         case 'export':
           return await _apiExport(request);
         case 'rbac':
+          _rbacAccess(request);
           return LynResponse.json({
             'ok': true,
             'stored': Db.hasConnection,
@@ -361,6 +386,7 @@ class AdminPanel {
 
   Map<String, dynamic> _schema(LynRequest request) {
     final found = discover(_consoleUser(request));
+    final mayManage = _hasFullAccess(request) || _hasAbility(rbacAbility);
     final items = found['items'] as List<Map<String, dynamic>>;
     final byType = <String, int>{};
     for (final i in items) {
@@ -385,10 +411,10 @@ class AdminPanel {
         'functions': items.where((i) => i['kind'] != 'endpoint').length,
         'byType': byType,
       },
-      'rbacSummary': {'roles': Permissions.listRoles().length},
+      'rbacSummary': {'roles': mayManage ? Permissions.listRoles().length : 0},
       'groups': found['groups'],
       'items': items,
-      'canManageRbac': true,
+      'canManageRbac': mayManage,
     };
   }
 
@@ -512,6 +538,7 @@ class AdminPanel {
   }
 
   LynResponse _apiRbacInspect(LynRequest request) {
+    _rbacAccess(request);
     final body = request.method == 'POST' ? request.jsonMap() : request.query;
     final id = body['user'] ?? body['userId'] ?? body['id'] ?? '';
     if ('$id'.isEmpty) throw ArgumentError('Say which user: {"user": 7}');
@@ -529,7 +556,8 @@ class AdminPanel {
   }
 
   static List<String> _strings(Object? list) => [for (final e in list is List ? list : const []) '$e'];
-  static List<int> _ids(Object? list) => [for (final e in _strings(list)) int.parse(e)];
+  static List<int> _ids(Object? list) =>
+      [for (final e in _strings(list)) int.tryParse(e) ?? (throw ArgumentError('"$e" is no id'))];
 
   static int _id(Map<String, dynamic> body, [String key = 'id']) =>
       int.tryParse('${body[key]}') ?? (throw ArgumentError('"$key" must be a number'));
@@ -553,10 +581,23 @@ class AdminPanel {
     return slug;
   }
 
+  /// Getting into the console isn't enough: whoever answers tickets there could make themselves an administrator.
+  _RbacAccess _rbacAccess(LynRequest request) {
+    final full = _hasFullAccess(request);
+    if (!full && !_hasAbility(rbacAbility)) {
+      throw const RpcError("Access Control needs full access ('*') or the permission '$rbacAbility'", 403);
+    }
+    return _RbacAccess(full, _hasAbility);
+  }
+
+  bool _hasFullAccess(LynRequest request) => _isOpenHere(request) || _hasAbility('*');
+
   LynResponse _apiRbacPermissions(LynRequest request) {
+    final access = _rbacAccess(request);
     final body = request.jsonMap();
     final key = '${body['key'] ?? ''}';
     if (_op(request, body) == 'delete') {
+      access.permissions([key]);
       Permissions.deleteCustom(key);
       return LynResponse.json({'ok': true, 'permissions': _permissionObjects()});
     }
@@ -570,9 +611,13 @@ class AdminPanel {
   }
 
   LynResponse _apiRbacRoles(LynRequest request) {
+    final access = _rbacAccess(request);
     final body = request.jsonMap();
     Map<String, dynamic>? role;
-    switch (_op(request, body)) {
+    final op = _op(request, body);
+    if (op != 'create') access.role(_id(body));
+    access.permissions(_strings(body['permissions']));
+    switch (op) {
       case 'delete':
         Permissions.deleteRole(_id(body));
       case 'permissions':
@@ -598,6 +643,7 @@ class AdminPanel {
   }
 
   LynResponse _apiRbacGroups(LynRequest request) {
+    final access = _rbacAccess(request);
     final body = request.jsonMap();
     int? changed;
     void members(int group) {
@@ -606,7 +652,12 @@ class AdminPanel {
       changed = group;
     }
 
-    switch (_op(request, body)) {
+    final op = _op(request, body);
+    if (op == 'update' || op == 'delete') access.group(_id(body));
+    if (body['groupId'] != null) access.group(_id(body, 'groupId'));
+    if (body['roleId'] != null) access.role(_id(body, 'roleId'));
+    _ids(body['roleIds']).forEach(access.role);
+    switch (op) {
       case 'delete':
         Permissions.deleteUserGroup(_id(body));
       case 'assign_role':

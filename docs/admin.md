@@ -209,7 +209,18 @@ A Permission Object is a permission key the app knows, with a label and a catego
 | The console | Access Control, Permission Objects |
 
 Roles hold permissions, groups hold roles and users, and a user has the sum. Manage them under Access Control, with the calls above, or
-[from code](auth-and-middleware.md#permissions). With a database they are stored in tables; without one they are gone after a restart. Anyone
-who can use the console can change them, and so give themselves any permission.
+[from code](auth-and-middleware.md#permissions). With a database they are stored in tables; without one they are gone after a restart.
+
+### Who may change roles
+
+Getting into the console isn't enough. Everybody else gets a 403, and doesn't see Access Control:
+
+| | May |
+| --- | --- |
+| Full access: the permission `*` (or a gate with that name), who signed in with the password from the environment, a map with `'isSuperAdmin': true` from `authenticate`, and you on your own computer while the console is open there | Change everything |
+| The permission `admin.rbac` | See roles, groups and users. Make, change, hand out and delete those whose permissions they hold themselves |
+
+The first one with `*` comes from the bootstrap file: `Permissions.createRole('owner', 'Owner', permissions: ['*'])` and
+`assignRoleToUser`. Or sign in with the password from the environment, which works next to `ability:`.
 
 What the keys allow is up to your code: `isAllowed('orders.delete')`.
