@@ -242,6 +242,9 @@ class Auth {
 
   // ---- Session Login / Attempt / Logout / Impersonation ----
 
+  /// Whether [attempt] can find accounts: `Auth.configure(credentialsResolver: ...)` was called.
+  static bool get canAttempt => _credentialsResolver != null;
+
   static bool attempt(
     Map<String, dynamic> credentials, {
     void Function(dynamic user, String newHash)? onRehash,

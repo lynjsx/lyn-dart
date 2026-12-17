@@ -663,6 +663,136 @@ Dict add(String item, [int total = 1]) => {};
     });
   });
 
+  group('The admin console', () {
+    const files = {
+      'bootstrap.dart': '''
+import 'package:lyn_dart/lyn_dart.dart';
+void bootstrap(LynApp app) {
+  Db.connect('sqlite:\${app.config.root}/a.sqlite');
+  Schema.create('users', (t) { t.id(); t.string('name'); t.string('email'); t.string('role'); t.string('password_hash'); });
+  if (Db.table('users').count() == 0) {
+    for (final name in ['ada', 'bob', 'eve']) {
+      Db.table('users').insert({'name': name, 'email': '\$name@x.yz', 'role': name == 'ada' ? 'boss' : name == 'bob' ? 'clerk' : 'member',
+        'password_hash': Auth.hashPassword('pw', iterations: 1000)});
+    }
+  }
+  Auth.configure(credentialsResolver: (input) => Db.table('users').where('email', input['email']).first());
+  Auth.defineGate('admin.access', (user, args) => user['role'] != 'member');
+  Auth.defineGate('boss', (user, args) => user['role'] == 'boss');
+  app.admin(title: 'Shop <b>', ability: 'admin.access');
+}
+''',
+      'ui/pages/index.lynd': "LynNode Home() { return (<b permission=\"orders.delete\">x</b>); }",
+      'ui/api/a.lynd': '''
+@Admin(group: 'Shop floor', view: 'table', order: 1) List<Dict> allOrders() => [{'item': 'Tea, green', 'total': 3}];
+@Admin(view: 'stats') @Auth('boss') Dict profit() => {'sum': 9};
+@Admin(view: 'form') @Permission('orders.add') Dict add(String item, {int total = 1, bool gift = false, String? note, List<String>? tags}) => {'item': item};
+@Admin(view: 'form') @RateLimit(max: 1, perSeconds: 60) Dict once(String item) => validate({'item': item}, {'item': 'min:3'});
+@Admin(view: 'import') Dict bring(List<dynamic> rows) => {'rows': rows};
+@Admin(view: 'detail') @Route('/api/one/{id}') Dict one(int id, {int more = 2}) => {'id': id, 'more': more};
+@Admin(view: 'custom') @Route('/api/plain') LynResponse plain() => LynResponse.text('just text');
+''',
+    };
+
+    test('its pages are filled in, and the sign-in page takes the accounts of the app', () async {
+      await _withApp(files, (app) async {
+        expect((await app.get('/_lyn/admin')).status, 302);
+        final login = (await app.get('/_lyn/admin/login')).body;
+        expect(RegExp('__[A-Z_]+__').hasMatch(login), false);
+        expectContains(login, 'Sign in to Shop &lt;b&gt;');
+        Future<int> signIn(String name, [String password = 'pw']) async => (await app.send('POST', '/_lyn/admin/api/login',
+            headers: _admin, body: jsonEncode({'email': '$name@x.yz', 'password': password}))).status;
+        expect([await signIn('ada', 'no'), await signIn('nobody')], [401, 401]);
+
+        expect(await signIn('eve'), 200);
+        final refused = await app.get('/_lyn/admin');
+        expect(refused.status, 403);
+        expectContains(refused.body, 'This account may not use the console');
+
+        expect(await signIn('ada'), 200);
+        final page = await app.get('/_lyn/admin');
+        expect([page.status, RegExp('__[A-Z_]+__').hasMatch(page.body)], [200, false]);
+        expectContains(page.body, 'const BASE = "/_lyn/admin"');
+        final user = jsonDecode((await app.get('/_lyn/admin/api/schema', _admin)).body)['user'] as Map;
+        expect(user.keys.toList()..sort(), ['email', 'id', 'name', 'role']);
+      });
+    });
+
+    test('an item is described as its page needs it, and runs with the guards of its function', () async {
+      await _withApp(files, (app) async {
+        Future<(int, dynamic)> call(String id, Map<String, dynamic> args, [String? csv]) async {
+          final res = await app.send('POST', '/_lyn/admin/api/invoke',
+              headers: _admin, body: jsonEncode({'id': id, 'args': args, if (csv != null) 'csv': csv}));
+          return (res.status, jsonDecode(res.body));
+        }
+
+        Future<Map<String, dynamic>> items(String name) async {
+          await app.send('POST', '/_lyn/admin/api/login', headers: _admin, body: jsonEncode({'email': '$name@x.yz', 'password': 'pw'}));
+          final schema = jsonDecode((await app.get('/_lyn/admin/api/schema', _admin)).body);
+          return {for (final i in schema['items']) i['name'] as String: i};
+        }
+
+        final bob = await items('bob');
+        expect(bob.containsKey('profit') || bob.containsKey('add'), false, 'what Bob may not use');
+        expect((await call('rpc:profit', {})).$1, 403);
+        expect((await call('rpc:add', {'item': 'x'})).$1, 403);
+
+        final ada = await items('ada');
+        expect([ada['allOrders']['label'], ada['allOrders']['groupSlug'], ada['allOrders']['autoLoad']], ['All Orders', 'shop-floor', true]);
+        expect([ada['one']['autoLoad'], ada['one']['placeholders'], ada['one']['method']], [false, ['id'], 'GET']);
+        expect([for (final p in ada['once']['params']) [p['input'], p['required']]], [['text', true]]);
+        expect((await call('rpc:profit', {})).$2['data'], {'sum': 9});
+        expect((await call('ep:one', {'id': '7'})).$2['data'], {'id': 7, 'more': 2});
+        expect((await call('ep:plain', {})).$2['data'], 'just text');
+        final (status, answer) = await call('rpc:once', {'item': 'x'});
+        expect([status, (answer['errors'] as Map).keys.toList()], [422, ['item']]);
+        expect((await call('rpc:once', {'item': 'x'})).$1, 429);
+        expect((await call('rpc:bring', {}, 'item,note\r\n"Mug, big","two\nlines"\n')).$2['data'], {
+          'rows': [{'item': 'Mug, big', 'note': 'two\nlines'}],
+        });
+        expectContains((await app.send('POST', '/_lyn/admin/api/export', headers: _admin, body: '{"id":"rpc:allOrders"}')).body, '"Tea, green",3');
+      });
+    });
+
+    test('roles, groups and added permissions are saved, changed and deleted', () async {
+      await _withApp(files, (app) async {
+        Future<void> signIn() => app.send('POST', '/_lyn/admin/api/login', headers: _admin, body: '{"email":"ada@x.yz","password":"pw"}');
+        await signIn();
+        Future<dynamic> rbac(String path, Map<String, dynamic> body, [String method = 'POST']) async =>
+            jsonDecode((await app.send(method, '/_lyn/admin/api/rbac$path', headers: _admin, body: jsonEncode(body))).body);
+
+        final role = (await rbac('/roles', {'name': 'Clerk', 'permissions': ['orders.view']}))['role'];
+        expect((await rbac('/roles', {'name': 'clerk'}))['ok'], false, 'a second one does not replace the first');
+        expect((await rbac('/roles', {'id': role['id'], 'name': 'Desk', 'permissions': ['orders.*']}))['role']['permissions'], ['orders.*']);
+
+        final group = (await rbac('/groups', {'name': 'Sales', 'roleIds': [role['id']], 'memberIds': []}))['group'];
+        final saved = (await rbac('/groups', {'id': group['id'], 'roleIds': [role['id']], 'memberIds': ['2']}))['group'];
+        expect([saved['name'], saved['role_ids'], saved['members']], ['Sales', [role['id']], ['2']]);
+
+        final seen = jsonDecode((await app.get('/_lyn/admin/api/rbac/inspect?userId=2&check=orders.delete', _admin)).body);
+        expect([seen['check']['allowed'], seen['roles'].single['via'], seen['groups'].single['name']], [true, ['group Sales'], 'Sales']);
+
+        expect((await rbac('/permissions', {'key': 'orders.delete'}))['ok'], false, 'the code has this one');
+        await rbac('/permissions', {'key': 'billing.pay', 'label': 'Pay'});
+        await app.project.startWorker();
+        await signIn();
+        final state = jsonDecode((await app.get('/_lyn/admin/api/rbac', _admin)).body);
+        expect({for (final p in state['permissions']) p['key']: p['isCustom']}['billing.pay'], true, 'kept over a restart');
+        expect([for (final u in state['users']) (u as Map).containsKey('password_hash')], [false, false, false]);
+        await rbac('/permissions', {'key': 'billing.pay'}, 'DELETE');
+        await rbac('/groups', {'id': group['id']}, 'DELETE');
+        expect((await rbac('/roles', {'id': role['id']}, 'DELETE'))['roles'], const []);
+      });
+    });
+
+    test('permissions that one user map brings along are not those of another user with the same id', () {
+      Permissions.reset();
+      expect(Permissions.allowed('a.b', user: {'id': 1, 'permissions': ['*']}), true);
+      expect(Permissions.allowed('a.b', user: {'id': 1}), false);
+      Permissions.reset();
+    });
+  });
+
   group('Endpoints', () {
     test('parameters get their types from the path, the query, JSON and forms; what does not fit is refused', () async {
       await _withApp({

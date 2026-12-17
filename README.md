@@ -109,7 +109,7 @@ lynd serve --dir examples/kanban --port 8764
 | Live updates | `live()` with channels that are closed until you open them | [Live Updates](docs/live.md) |
 | Background work | Jobs with progress, a cron-like schedule | [Jobs](docs/queue-and-schedule.md) |
 | Storage, mail, cache | Local disk and S3, SMTP and HTTP services, memory, files and Redis | [Storage](docs/uploads-and-storage.md), [Mail](docs/mail.md), [Cache](docs/cache.md) |
-| Admin console | `/_lyn/admin`: functions marked `@Admin`, CSV import and export, roles and Permission Objects. Its pages don't work in 0.8.1; its API does | [Admin Console](docs/admin.md) |
+| Admin console | `/_lyn/admin`: functions marked `@Admin`, CSV import and export, roles and Permission Objects | [Admin Console](docs/admin.md) |
 | Tools | `AppTester`, a language server, Studio, one binary for production | [Testing](docs/testing.md), [Editors](docs/editors.md), [Studio](docs/studio.md), [Deploying](docs/building-and-deploying.md) |
 
 ## Documentation

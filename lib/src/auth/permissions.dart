@@ -84,6 +84,52 @@ class Permissions {
     );
   }
 
+  /// The source of keys that were added in the admin console. They are kept in the database, if there is one.
+  static const String customSource = 'admin';
+
+  /// The keys that the code defines, and those added in the console, sorted.
+  static List<PermissionObjectDef> catalog() {
+    if (Db.hasConnection && hasTables()) {
+      for (final r in Db.table(tablePermissions).where('source', customSource).get()) {
+        final key = '${r['perm_key']}';
+        if (_defined.containsKey(key)) continue;
+        define(key, label: '${r['label'] ?? ''}', category: '${r['category'] ?? ''}', description: '${r['description'] ?? ''}', source: customSource);
+      }
+    }
+    return _defined.values.toList()..sort((a, b) => a.key.compareTo(b.key));
+  }
+
+  static void _refuseCodeKey(String key) {
+    final known = _defined[key];
+    if (known != null && known.source != customSource) throw ArgumentError('"$key" is defined in the code (${known.source})');
+  }
+
+  static PermissionObjectDef saveCustom(String key, {String label = '', String category = '', String description = ''}) {
+    final clean = normalizeKey(key);
+    _refuseCodeKey(clean);
+    define(clean, label: label, category: category, description: description, source: customSource);
+    final saved = _defined[clean]!;
+    if (Db.hasConnection) {
+      ensureTables();
+      Db.table(tablePermissions).where('perm_key', clean).delete();
+      Db.table(tablePermissions).insert({
+        'perm_key': clean,
+        'label': saved.label,
+        'category': saved.category,
+        'description': saved.description,
+        'source': customSource,
+      });
+    }
+    return saved;
+  }
+
+  static void deleteCustom(String key) {
+    final clean = normalizeKey(key);
+    _refuseCodeKey(clean);
+    _defined.remove(clean);
+    if (Db.hasConnection && hasTables()) Db.table(tablePermissions).where('perm_key', clean).delete();
+  }
+
   static Map<String, PermissionObjectDef> get defined => Map.unmodifiable(_defined);
 
   static void resolveUsing(PermissionResolver? resolver) {
@@ -155,7 +201,9 @@ class Permissions {
     if (target == null) return const [];
 
     final uid = _userIdOf(target);
-    if (uid != null && _cache.containsKey(uid)) return _cache[uid]!;
+    // A list that a user map brings along holds for that map only: another one may have the same id
+    final cached = target is! Map || target['permissions'] is! List;
+    if (cached && _cache.containsKey(uid)) return _cache[uid]!;
 
     final perms = <String>[];
     if (target is Map && target['permissions'] is List) {
@@ -184,7 +232,7 @@ class Permissions {
     }
 
     final result = normalizeList(perms);
-    if (uid != null) _cache[uid] = result;
+    if (cached && uid != null) _cache[uid] = result;
     return result;
   }
 
@@ -311,6 +359,18 @@ class Permissions {
     };
   }
 
+  /// Changes what is given, and leaves the rest. The slug stays.
+  static Map<String, dynamic> updateRole(int roleId, {String? name, String? description, List<String>? permissions}) {
+    clearCache();
+    final changes = {if (name != null) 'name': name, if (description != null) 'description': description};
+    if (!listRoles().any((r) => r['id'] == roleId)) throw ArgumentError('There is no role with the id $roleId');
+    if (changes.isNotEmpty) {
+      Db.hasConnection ? Db.table(tableRoles).where('id', roleId).update(changes) : _memRoles[roleId]!.addAll(changes);
+    }
+    if (permissions != null) setRolePermissions(roleId, permissions);
+    return listRoles().firstWhere((r) => r['id'] == roleId);
+  }
+
   static void deleteRole(int roleId) {
     clearCache();
     if (Db.hasConnection) {
@@ -421,6 +481,34 @@ class Permissions {
       'description': description,
     };
     return Map<String, dynamic>.from(_memGroups[id]!);
+  }
+
+  /// Changes what is given, and leaves the rest. The slug stays.
+  static void updateUserGroup(int groupId, {String? name, String? description}) {
+    final changes = {if (name != null) 'name': name, if (description != null) 'description': description};
+    if (!listUserGroups().any((g) => g['id'] == groupId)) throw ArgumentError('There is no group with the id $groupId');
+    if (changes.isEmpty) return;
+    Db.hasConnection ? Db.table(tableGroups).where('id', groupId).update(changes) : _memGroups[groupId]!.addAll(changes);
+  }
+
+  static void setGroupRoles(int groupId, List<int> roleIds) {
+    final now = listUserGroups().firstWhere((g) => g['id'] == groupId)['role_ids'] as List<int>;
+    for (final id in now) {
+      if (!roleIds.contains(id)) removeRoleFromGroup(groupId, id);
+    }
+    for (final id in roleIds) {
+      assignRoleToGroup(groupId, id);
+    }
+  }
+
+  static void setGroupMembers(int groupId, List<String> userIds) {
+    final now = listUserGroups().firstWhere((g) => g['id'] == groupId)['members'] as List<String>;
+    for (final id in now) {
+      if (!userIds.contains(id)) removeUserFromGroup(groupId, id);
+    }
+    for (final id in userIds) {
+      addUserToGroup(groupId, id);
+    }
   }
 
   static void deleteUserGroup(int groupId) {
@@ -541,17 +629,30 @@ class Permissions {
     }).toList();
   }
 
-  /// Effective access inspector for `/_lyn/admin#rbac/inspector`.
-  static Map<String, dynamic> inspectUser(dynamic userId) {
-    final uid = userId.toString();
-    final roleIds = Db.hasConnection && hasTables()
-        ? _dbUserRoleIds(uid)
-        : _memUserRoleIds(uid);
-    final perms = effectivePermissions(user: {'id': uid});
+  /// What a user (an id, or a map with one) may do, and through which roles and groups.
+  static Map<String, dynamic> inspectUser(dynamic user) {
+    final uid = _userIdOf(user) ?? '$user';
+    final stored = Db.hasConnection && hasTables();
+    final roleIds = stored ? _dbUserRoleIds(uid) : _memUserRoleIds(uid);
+    final direct = stored
+        ? {for (final r in Db.table(tableUserRoles).where('user_id', uid).get()) (r['role_id'] as num).toInt()}
+        : _memUserRoles[uid] ?? const <int>{};
+    final groups = listUserGroups().where((g) => (g['members'] as List).contains(uid)).toList();
     return {
       'user_id': uid,
       'role_ids': roleIds,
-      'permissions': perms,
+      'groups': [for (final g in groups) {'id': g['id'], 'slug': g['slug'], 'name': g['name']}],
+      'roles': [
+        for (final r in listRoles().where((r) => roleIds.contains(r['id'])))
+          {
+            ...r,
+            'via': [
+              if (direct.contains(r['id'])) 'given directly',
+              for (final g in groups) if ((g['role_ids'] as List).contains(r['id'])) 'group ${g['name']}',
+            ],
+          },
+      ],
+      'permissions': effectivePermissions(user: user is Map ? user : {'id': uid}),
       'defined_catalog': _defined.values.map((d) => d.toMap()).toList(),
     };
   }

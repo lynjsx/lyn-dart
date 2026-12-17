@@ -3,10 +3,6 @@
 The admin console is a place for an app's own admin functions at `/_lyn/admin`: lists, forms, CSV imports and actions, taken from functions
 you mark with `@Admin`, and the management of roles and **Permission Objects**.
 
-> **In 0.8.1 the console's pages don't work**, the sign-in page included. They stop at "Loading admin console..." with
-> `__BASE_JSON__ is not defined` in the browser's console. Everything described here works through [its API](#the-api), which you can call
-> from a script or from admin pages of your own.
-
 Turn it on with `"admin": true` in `lyn.json` (`lynd new` does), with `lynd serve --admin`, or in the bootstrap file:
 
 ```dart
@@ -67,28 +63,30 @@ Dict adminPurge() => {'deleted': Db.table('orders').delete()};
 A function with `@Admin` belongs to the console. Without `@Auth` or `@Permission` of its own, only who [may use the console](#who-gets-in) can
 call it, also from a page of your app or, for an endpoint, at its URL. While the console is off, nobody can.
 
-With a guard of its own, as in the example, that guard decides for calls from elsewhere. `ability:` is asked for in any case. Calls made through
-the console skip `@Auth` and `@Permission`, because the console has checked its user already.
+With a guard of its own, as in the example, that guard decides for calls from elsewhere. `ability:` is asked for in any case.
+
+The console asks for the same things: `ability:`, `@Auth` and `@Permission`, of the user who is in the console. Items that this user may not
+use aren't listed. `@RateLimit` and `@Middleware` run too. Who signed in with the password from the environment may use everything, and so may
+you on your own computer while the console is open there.
 
 ### Options
 
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `group` | `'General'` | Group in the console |
-| `label` | the function's name | Title |
+| `label` | the function's name, as words | Title |
 | `view` | `'auto'` | How the result is meant to be shown, see below |
 | `description` | the function's `///` comment | |
 | `order` | `100` | Lower first |
 | `ability` | none | Ability needed to call it |
 | `confirm` | `false` | Ask before running |
 | `submitLabel` | `'Run'` | Text of the button |
-
-| `icon` | by the view | Icon name |
+| `icon` | by the view | Icon name. The page *Docs* of the console lists them |
 | `columns` | all | Columns of a table, in order |
 | `sampleHeaders` | none | Columns of the CSV template of an import |
 | `exportCsv` | `true` | Offer a table as CSV |
 | `confirmMessage` | `''` | Text of the question that `confirm` asks |
-| `doc` | `''` | A longer text |
+| `doc` | `''` | A longer text, shown below the description |
 | `hidden` | `false` | Leave it out of the console. It can still be called by who may use the console |
 
 `@AdminField` describes one input, above the function it belongs to:
@@ -105,15 +103,17 @@ Dict setRate(String currency, double rate) => {'currency': currency, 'rate': rat
 
 | `view` | Return |
 | --- | --- |
-| `table`, `log` | A list of maps |
-| `stats`, `detail` | A map |
-| `chart` | A list of `{'label': 'Open', 'value': 12}` |
+| `table`, `log` | A list of maps. It can be searched, sorted and saved as CSV |
+| `stats` | A map: a number for each key, and a table for each list of maps |
+| `detail` | A map |
+| `chart` | A list of `{'label': 'Open', 'value': 12}`, or a map of numbers |
 | `form` | Any map. The parameters are the inputs |
 | `import` | Any map. A parameter `List<dynamic> rows` gets the rows of a CSV file, as maps by column name, all values as text |
 | `action` | Any map |
 | `custom` | Anything |
 
-`view` is only passed on to the page that shows the result.
+Tables, logs, numbers, charts and details load by themselves when their tab opens, unless they need an input first. Everything else waits for
+its button, also an item without a `view`.
 
 ### Items from Dart code
 
@@ -141,7 +141,7 @@ The first of these that is set decides:
 | --- | --- |
 | `guard: (request) => bool` | Whoever your function accepts |
 | `ability: 'admin.access'` | Users signed in to your app who have that [ability](auth-and-middleware.md#abilities) |
-| `authenticate: (name, password, request) async => {...}` | Whoever signs in with a name and password that your function accepts. It returns a user map, or `null` |
+| `authenticate: (name, password, request) async => {...}` | Whoever signs in with a name and password that your function accepts. It returns a user map, or `null`. Abilities and permissions are asked of that map; with `'isSuperAdmin': true` it has them all |
 | `LYN_ADMIN_PASSWORD` in the environment | Whoever signs in with it |
 | none of these | In production the app doesn't start. While developing, with `"admin": true` or `allowLoopbackDev: true`: you, without signing in. Otherwise nobody |
 
@@ -152,6 +152,10 @@ The development rules are for your own computer only: a request that came throug
 let in by them. Still, run every copy of the app that others can reach, a test site too, with `APP_ENV=production`.
 
 ### Signing in
+
+With `ability:`, the console's sign-in page at `/_lyn/admin/login` takes the accounts of your app, if you set
+[`credentialsResolver`](auth-and-middleware.md#signing-in). Signing in to the app works as well. While developing, with
+`allowLoopbackDev: true`, the page has a button that lets you in as a local admin.
 
 With a password from the environment, the name is `LYN_ADMIN_USER`, or `admin`. Better than the password itself is its hash in
 `LYN_ADMIN_PASSWORD_HASH`, made with `Auth.hashPassword`. Someone who signed in this way may use every item. More than 10 attempts a minute
@@ -179,18 +183,18 @@ curl -b jar -H 'X-Lyn-Admin: 1' -H 'Content-Type: application/json' \
 | Call | Does |
 | --- | --- |
 | `POST login`, `POST logout` | |
-| `GET schema` | Groups and items with their parameters |
+| `GET schema` | Groups, and the items you may use, with their inputs |
 | `POST invoke` | Runs an item: `{"id": …, "args": {…}}`, with `"csv"` for an import. Ids are `rpc:<function>`, `ep:<endpoint function>`, or the id you registered |
 | `POST export` | The same, answered as a CSV file when the result is a list of maps |
-| `GET rbac` | Permission Objects, roles and groups |
-| `POST rbac/permissions` | `{"key": "orders.view", "label": "See orders"}` |
-| `POST rbac/roles` | `{"name": "Clerk", "permissions": ["orders.*"]}`; `{"op": "permissions", "id": 1, "permissions": [...]}`; `{"op": "delete", "id": 1}` |
-| `POST rbac/groups` | `{"name": "Sales"}`; `"op"` can be `assign_role` and `remove_role` (`groupId`, `roleId`), `add_member` and `remove_member` (`groupId`, `userId`), `assign_user_role` (`userId`, `roleId`), or `delete` (`id`) |
-| `POST rbac/inspect` | `{"user": 7}`: the roles and permissions of a user |
+| `GET rbac` | Permission Objects, roles, groups, and the accounts of the `users` table |
+| `POST rbac/permissions` | `{"key": "orders.view", "label": "See orders"}`. `{"op": "delete", "key": …}` removes one that was added here |
+| `POST rbac/roles` | `{"name": "Clerk", "permissions": ["orders.*"]}`. With an `"id"` it changes that role. `{"op": "delete", "id": 1}` |
+| `POST rbac/groups` | `{"name": "Sales", "roleIds": [1], "memberIds": [7]}`. With an `"id"` it changes that group. `"op"` can be `assign_role` and `remove_role` (`groupId`, `roleId`), `add_member` and `remove_member` (`groupId`, `userId`), `assign_user_role` (`userId`, `roleId`), or `delete` (`id`) |
+| `POST rbac/inspect` | `{"user": 7, "check": "orders.delete"}`: the groups, roles and permissions of a user, and whether one is allowed |
 
 Errors look like `{"ok":false,"error":"Forbidden"}`, with 401 for nobody signed in, 403 for not allowed and 422 for failed validation.
 
-In CSV, a value in quotes may contain commas, and `""` is a quote. A line break inside a value isn't supported.
+In CSV, a value in quotes may contain commas and line breaks, and `""` is a quote.
 
 ## Roles and Permission Objects
 
@@ -202,8 +206,9 @@ A Permission Object is a permission key the app knows, with a label and a catego
 | Annotations | `@Permission('orders.view', label: 'See orders', group: 'Orders')` |
 | Checks in `.lynd` files | `isAllowed('orders.edit')` |
 | Dart code | `Permissions.define('orders.refund', label: 'Refund', category: 'Orders')` |
+| The console | Access Control, Permission Objects |
 
-Roles hold permissions, groups hold roles and users, and a user has the sum. Manage them with the calls above or
+Roles hold permissions, groups hold roles and users, and a user has the sum. Manage them under Access Control, with the calls above, or
 [from code](auth-and-middleware.md#permissions). With a database they are stored in tables; without one they are gone after a restart. Anyone
 who can use the console can change them, and so give themselves any permission.
 

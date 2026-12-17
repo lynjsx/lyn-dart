@@ -10,6 +10,9 @@ import '../http/request.dart';
 /// The console's own rule: null when [request] may use the console, or the status that refuses it.
 typedef ConsoleAccess = int? Function(LynRequest request);
 
+/// Whether the console's user may do what a guard names, for functions that the console runs. Null stands for "signed in".
+typedef ConsoleUser = bool Function(String? ability);
+
 class AdminAccess {
   /// Null while no console is mounted.
   final ConsoleAccess console;

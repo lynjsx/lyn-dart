@@ -13,7 +13,6 @@ library;
 
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 import '../auth/auth.dart';
 import '../auth/permissions.dart';
 import '../auth/rate_limiter.dart';
@@ -21,11 +20,16 @@ import '../auth/session.dart';
 import '../config/env.dart';
 import '../core/crypto.dart';
 import '../core/errors.dart';
+import '../core/resources.dart';
+import '../db/db.dart';
+import '../db/schema.dart';
+import '../dev/profiler.dart';
 import '../http/request.dart';
 import '../http/response.dart';
 import '../http/router.dart';
 import '../runtime/server_registry.dart';
 import 'admin_access.dart';
+import 'admin_items.dart';
 import 'admin_registry.dart';
 
 typedef AdminGuard = bool Function(LynRequest request);
@@ -130,7 +134,9 @@ class AdminPanel {
           headers: {'Allow': 'GET, HEAD'},
         ));
       }
-      return _withAdminSecurityHeaders(LynResponse.html(_renderLoginHtml(request)));
+      return _withAdminSecurityHeaders(_canSignIn(request)
+          ? LynResponse.html(_loginPage(request))
+          : LynResponse.html(_forbidden('Sign in to the app with an account that may use this console, then come back.'), status: 403));
     }
 
     if (sub == '/api/login' || sub == '/api/dev-login' || sub == '/api/logout') {
@@ -146,7 +152,7 @@ class AdminPanel {
     if (accessErr != null) return _withAdminSecurityHeaders(accessErr);
 
     if (sub.isEmpty || sub == '/') {
-      return _withAdminSecurityHeaders(LynResponse.html(_renderAdminHtml()));
+      return _withAdminSecurityHeaders(LynResponse.html(_page()));
     }
 
     if (isApi) {
@@ -173,15 +179,14 @@ class AdminPanel {
       if (guard!(request) == true) return null;
       return isApi
           ? LynResponse.json({'ok': false, 'error': 'Forbidden'}, status: 403)
-          : LynResponse.html(_loadResource('forbidden.html'), status: 403);
+          : LynResponse.html(_forbidden('This request is not allowed to use the console.'), status: 403);
     }
 
     final adminSession = Session.get(sessionKey);
     final user = Auth.user() ?? (adminSession is Map ? Map<String, dynamic>.from(adminSession) : null);
 
     if (ability != null && ability!.isNotEmpty) {
-      if (user != null && Auth.can(ability!)) return null;
-      if (adminSession is Map && adminSession['isSuperAdmin'] == true) return null;
+      if (_hasAbility(ability!)) return null;
       return _denyOrRedirectLogin(isApi, authenticated: user != null);
     }
 
@@ -208,7 +213,10 @@ class AdminPanel {
     if (!authenticated && builtInLogin) {
       return LynResponse.redirect('$prefix/login', status: 302);
     }
-    return LynResponse.html(_loadResource('forbidden.html'), status: 403);
+    return LynResponse.html(
+      _forbidden(authenticated ? 'This account may not use the console.' : 'Sign in to the app first, with an account that may use this console.'),
+      status: 403,
+    );
   }
 
   Future<LynResponse> _apiLogin(LynRequest request) async {
@@ -234,6 +242,12 @@ class AdminPanel {
         return LynResponse.json({'ok': true, 'user': user});
       }
       return LynResponse.json({'ok': false, 'error': 'Invalid credentials'}, status: 401);
+    }
+
+    if (_signsInWithApp && !hasEnvCredentials()) {
+      return Auth.attempt({'email': username, 'username': username, 'password': password})
+          ? LynResponse.json({'ok': true})
+          : LynResponse.json({'ok': false, 'error': 'Invalid credentials'}, status: 401);
     }
 
     final envHash = Env.get('LYN_ADMIN_PASSWORD_HASH')?.trim();
@@ -267,7 +281,7 @@ class AdminPanel {
 
   LynResponse _apiDevLogin(LynRequest request) {
     // H-02: Localhost Quick Sign-In is STRICTLY disabled in production!
-    if (Env.isProduction() || !allowLoopbackDev || !request.isLocal()) {
+    if (!_devLoginAllowed(request)) {
       return LynResponse.json(
         {'ok': false, 'error': 'Dev Quick Sign-In is disabled outside local dev mode'},
         status: 403,
@@ -291,349 +305,373 @@ class AdminPanel {
     return LynResponse.json({'ok': true});
   }
 
-  /// Auto-discovers all admin endpoints, RPCs, and programmatic `AdminRegistry` items.
-  Map<String, dynamic> discover() {
-    final items = <Map<String, dynamic>>[];
-    final groupMap = <String, Map<String, dynamic>>{};
-
-    AdminRegistry.groups.forEach((k, g) {
-      groupMap[k] = g.toMap();
-    });
-
-    void ensureGroup(String name) {
-      groupMap.putIfAbsent(name, () => AdminGroupDef(name: name).toMap());
-    }
-
-    // 1. Endpoints with @Admin
-    for (final ep in router.endpoints) {
-      final a = ep.admin;
-      if (a == null || a.hidden) continue;
-      ensureGroup(a.group);
-      items.add({
-        'id': 'ep:${ep.name}',
-        'kind': 'endpoint',
-        'name': ep.name,
-        'pattern': ep.pattern,
-        'methods': ep.methods,
-        'group': a.group,
-        'label': a.label.isNotEmpty ? a.label : ep.name,
-        'view': a.view,
-        'description': a.description.isNotEmpty ? a.description : ep.docSummary,
-        'ability': a.ability,
-        'icon': a.icon,
-        'order': a.order,
-        'confirm': a.confirm,
-        'confirmMessage': a.confirmMessage,
-        'columns': a.columns,
-        'sampleHeaders': a.sampleHeaders,
-        'submitLabel': a.submitLabel,
-        'exportCsv': a.exportCsv,
-        'doc': a.doc,
-        'params': ep.params
-            .map((p) => {
-                  'name': p.name,
-                  'type': p.type,
-                  'default': p.defaultExpr,
-                  ...?a.fields[p.name],
-                })
-            .toList(),
-      });
-    }
-
-    // 2. RPC functions with @Admin
-    for (final fn in rpcRegistry.all.values) {
-      final a = fn.admin;
-      if (a == null || a.hidden) continue;
-      ensureGroup(a.group);
-      items.add({
-        'id': 'rpc:${fn.name}',
-        'kind': 'rpc',
-        'name': fn.name,
-        'group': a.group,
-        'label': a.label.isNotEmpty ? a.label : fn.name,
-        'view': a.view,
-        'description': a.description.isNotEmpty ? a.description : fn.docSummary,
-        'ability': a.ability,
-        'icon': a.icon,
-        'order': a.order,
-        'confirm': a.confirm,
-        'confirmMessage': a.confirmMessage,
-        'columns': a.columns,
-        'sampleHeaders': a.sampleHeaders,
-        'submitLabel': a.submitLabel,
-        'exportCsv': a.exportCsv,
-        'doc': a.doc,
-        'params': fn.params
-            .map((p) => {
-                  'name': p.name,
-                  'type': p.type,
-                  'default': p.defaultExpr,
-                  ...?a.fields[p.name],
-                })
-            .toList(),
-      });
-    }
-
-    // 3. Programmatic AdminRegistry items
-    for (final reg in AdminRegistry.items.values) {
-      final a = reg.meta;
-      if (a.hidden) continue;
-      ensureGroup(a.group);
-      items.add({
-        'id': reg.id,
-        'kind': 'registered',
-        'name': reg.name,
-        'group': a.group,
-        'label': a.label.isNotEmpty ? a.label : reg.name,
-        'view': a.view,
-        'description': a.description,
-        'ability': a.ability,
-        'icon': a.icon,
-        'order': a.order,
-        'confirm': a.confirm,
-        'confirmMessage': a.confirmMessage,
-        'columns': a.columns,
-        'sampleHeaders': a.sampleHeaders,
-        'submitLabel': a.submitLabel,
-        'exportCsv': a.exportCsv,
-        'doc': a.doc,
-        'params': reg.params
-            .map((p) => {
-                  'name': p.name,
-                  'type': p.type,
-                  'default': p.defaultExpr,
-                  ...?a.fields[p.name],
-                })
-            .toList(),
-      });
-    }
-
-    items.sort((a, b) => (a['order'] as int).compareTo(b['order'] as int));
-    final groups = groupMap.values.toList()
-      ..sort((a, b) => (a['order'] as int).compareTo(b['order'] as int));
-
-    return {'groups': groups, 'items': items};
+  /// The groups, and the items marked `@Admin` or registered with [AdminRegistry], that [user] may use.
+  Map<String, dynamic> discover([ConsoleUser? user]) {
+    final items = [
+      for (final i in AdminItem.all(router, rpcRegistry))
+        if (user == null || i.needs.every(user)) i.toMap(),
+    ]..sort((a, b) => (a['order'] as int).compareTo(b['order'] as int));
+    final names = {...AdminRegistry.groups.keys, for (final i in items) i['group'] as String};
+    final groups = [
+      for (final name in names)
+        {
+          ...(AdminRegistry.groups[name] ?? AdminGroupDef(name: name)).toMap(),
+          'slug': AdminItem.slug(name),
+          'count': items.where((i) => i['group'] == name).length,
+        },
+    ]..sort((a, b) => (a['order'] as int).compareTo(b['order'] as int));
+    return {'groups': groups.where((g) => g['count'] != 0).toList(), 'items': items};
   }
 
   Future<LynResponse> _handleApi(String action, LynRequest request) async {
-    switch (action) {
-      case 'schema':
-        final disc = discover();
-        return LynResponse.json({
-          'ok': true,
-          'title': title,
-          'prefix': prefix,
-          'studioUrl': studioUrl,
-          'user': Auth.user() ?? Session.get(sessionKey),
-          'groups': disc['groups'],
-          'items': disc['items'],
-          'canManageRbac': true,
-        });
-      case 'invoke':
-        return _apiInvoke(request);
-      case 'export':
-        return _apiExport(request);
-      case 'rbac':
-        return LynResponse.json({
-          'ok': true,
-          'permissions': Permissions.defined.values.map((p) => p.toMap()).toList(),
-          'roles': Permissions.listRoles(),
-          'groups': Permissions.listUserGroups(),
-        });
-      case 'rbac/permissions':
-        return _apiRbacPermissions(request);
-      case 'rbac/roles':
-        return _apiRbacRoles(request);
-      case 'rbac/groups':
-        return _apiRbacGroups(request);
-      case 'rbac/inspect':
-        final body = request.method == 'POST' ? request.jsonMap() : request.query;
-        final target = body['user'] ?? body['userId'] ?? body['id'] ?? '';
-        return LynResponse.json({'ok': true, 'inspection': Permissions.inspectUser(target)});
-      default:
-        return LynResponse.json({'ok': false, 'error': 'Unknown Admin API "$action"'}, status: 404);
+    try {
+      switch (action) {
+        case 'schema':
+          return LynResponse.json(_schema(request));
+        case 'invoke':
+          return await _apiInvoke(request);
+        case 'export':
+          return await _apiExport(request);
+        case 'rbac':
+          return LynResponse.json({
+            'ok': true,
+            'stored': Db.hasConnection,
+            'permissions': _permissionObjects(),
+            'roles': Permissions.listRoles(),
+            'groups': Permissions.listUserGroups(),
+            'users': _accounts(),
+          });
+        case 'rbac/permissions':
+          return _apiRbacPermissions(request);
+        case 'rbac/roles':
+          return _apiRbacRoles(request);
+        case 'rbac/groups':
+          return _apiRbacGroups(request);
+        case 'rbac/inspect':
+          return _apiRbacInspect(request);
+        default:
+          return LynResponse.json({'ok': false, 'error': 'Unknown Admin API "$action"'}, status: 404);
+      }
+    } on ArgumentError catch (e) {
+      return LynResponse.json({'ok': false, 'error': '${e.message}'}, status: 422);
+    } on RpcError catch (e) {
+      return LynResponse.json({'ok': false, 'error': e.message}, status: e.status);
     }
   }
 
+  Map<String, dynamic> _schema(LynRequest request) {
+    final found = discover(_consoleUser(request));
+    final items = found['items'] as List<Map<String, dynamic>>;
+    final byType = <String, int>{};
+    for (final i in items) {
+      byType.update(i['type'] as String, (n) => n + 1, ifAbsent: () => 1);
+    }
+    final session = Session.get(sessionKey);
+    final user = session is Map ? session : Auth.user();
+    return {
+      'ok': true,
+      'title': title,
+      'prefix': prefix,
+      'framework': 'lyn-dart',
+      'studioUrl': studioUrl,
+      'user': user is Map ? {for (final k in const ['id', 'name', 'username', 'email', 'role']) if (user[k] != null) k: user[k]} : null,
+      'loggedIn': user != null,
+      'loginAvailable': _canSignIn(request),
+      'open': _isOpenHere(request),
+      'counts': {
+        'total': items.length,
+        'groups': (found['groups'] as List).length,
+        'endpoints': items.where((i) => i['kind'] == 'endpoint').length,
+        'functions': items.where((i) => i['kind'] != 'endpoint').length,
+        'byType': byType,
+      },
+      'rbacSummary': {'roles': Permissions.listRoles().length},
+      'groups': found['groups'],
+      'items': items,
+      'canManageRbac': true,
+    };
+  }
+
   Future<LynResponse> _apiInvoke(LynRequest request) async {
+    final (status, answer) = await _invoke(request);
+    return LynResponse.json(answer, status: status);
+  }
+
+  /// Runs an item with its own guards, which ask for the console's user.
+  Future<(int, Map<String, dynamic>)> _invoke(LynRequest request) async {
     final body = request.jsonMap();
     final id = body['id']?.toString() ?? '';
-    final args = body['args'] is Map
-        ? Map<String, dynamic>.from(body['args'] as Map)
-        : <String, dynamic>{};
+    final args = body['args'] is Map ? Map<String, dynamic>.from(body['args'] as Map) : <String, dynamic>{};
+    final csv = body['csv'] is String && (body['csv'] as String).trim().isNotEmpty ? body['csv'] as String : null;
+    (int, Map<String, dynamic>) refuse(int status, String error, [Object? errors]) =>
+        (status, {'ok': false, 'status': status, 'error': error, if (errors != null) 'errors': errors});
 
-    // Parse CSV text into rows when provided for `import` views
-    if (body['csv'] is String && (body['csv'] as String).trim().isNotEmpty) {
-      args['rows'] = parseCsv(body['csv'] as String);
-      args['csv'] = body['csv'];
+    final item = AdminItem.all(router, rpcRegistry).where((i) => i.id == id).firstOrNull;
+    if (item == null) return refuse(404, 'Admin item "$id" not found');
+    final may = _consoleUser(request);
+    if (item.meta.ability.isNotEmpty && !may(item.meta.ability)) return refuse(403, 'Forbidden');
+
+    // A CSV file arrives as the parameters `rows` and `csv`, whichever the function has. Registered items get both
+    if (csv != null) {
+      final names = item.params.map((p) => p.name).toSet();
+      if (item.kind == 'registered' || names.contains('rows')) args['rows'] = parseCsv(csv);
+      if (item.kind == 'registered' || names.contains('csv')) args['csv'] = csv;
     }
 
     try {
-      // Programmatic registered handler
-      final reg = AdminRegistry.items[id];
-      if (reg != null) {
-        if (reg.meta.ability.isNotEmpty && !_hasAbility(reg.meta.ability)) {
-          return LynResponse.json({'ok': false, 'error': 'Forbidden'}, status: 403);
-        }
-        final res = await reg.handler(args, request);
-        return LynResponse.json({'ok': true, 'data': res});
+      if (item.kind == 'registered') {
+        return (200, <String, dynamic>{'ok': true, 'data': await AdminRegistry.items[id]!.handler(args, request)});
       }
-
-      // RPC handler
-      if (id.startsWith('rpc:')) {
-        final fnName = id.substring(4);
-        final fn = rpcRegistry.lookup(fnName);
-        if (fn == null) {
-          return LynResponse.json({'ok': false, 'error': 'RPC "$fnName" not found'}, status: 404);
-        }
-        if (fn.admin != null && fn.admin!.ability.isNotEmpty && !_hasAbility(fn.admin!.ability)) {
-          return LynResponse.json({'ok': false, 'error': 'Forbidden'}, status: 403);
-        }
-        final rpcArgs = Map<String, dynamic>.from(args);
-        if (body['csv'] is String && (body['csv'] as String).trim().isNotEmpty) {
-          final paramNames = fn.params.map((p) => p.name).toSet();
-          if (!paramNames.contains('csv')) rpcArgs.remove('csv');
-          if (!paramNames.contains('rows') && paramNames.contains('csv')) {
-            rpcArgs.remove('rows');
-          }
-        }
-        final bound = ServerRegistry.bindAndCoerceArgs(fn.params, rpcArgs);
-        final res = await fn.handler(bound.$1, bound.$2, request);
-        return LynResponse.json({'ok': true, 'data': res});
+      if (item.kind == 'rpc') {
+        final res = await rpcRegistry.invokeForConsole(item.name, args, request, may);
+        if (res['ok'] == true) return (200, <String, dynamic>{'ok': true, 'data': res['result']});
+        final data = res['data'];
+        return refuse(res['status'] as int, '${res['error']}', data is Map ? data['errors'] : null);
       }
-
-      // Endpoint handler
-      if (id.startsWith('ep:')) {
-        final epName = id.substring(3);
-        final ep = router.endpoints.where((e) => e.name == epName).firstOrNull;
-        if (ep == null) {
-          return LynResponse.json({'ok': false, 'error': 'Endpoint "$epName" not found'}, status: 404);
-        }
-        if (ep.admin != null && ep.admin!.ability.isNotEmpty && !_hasAbility(ep.admin!.ability)) {
-          return LynResponse.json({'ok': false, 'error': 'Forbidden'}, status: 403);
-        }
-        final subReq = LynRequest(
-          method: ep.methods.first,
-          rawUri: ep.pattern,
-          headers: {'content-type': 'application/json', ...request.headers},
+      final ep = item.endpoint!;
+      final method = ep.methods.contains('GET') ? 'GET' : ep.methods.first;
+      final inPath = {for (final n in ep.paramNames) n: '${args.remove(n) ?? ''}'};
+      final res = await router.dispatchEndpoint(
+        RouteMatch(ep, inPath),
+        LynRequest(
+          method: method,
+          rawUri: ep.paramNames.fold(ep.pattern, (path, n) => path.replaceFirst('{$n}', Uri.encodeComponent(inPath[n]!))),
+          headers: {...request.headers, 'content-type': 'application/json'},
+          cookies: request.cookies,
           rawBody: utf8.encode(jsonEncode(args)),
           remoteAddr: request.remoteAddr,
-        );
-        final res = await ep.handler(subReq);
-        if (res is LynResponse) {
-          return LynResponse.json({'ok': res.status < 400, 'data': jsonDecode(res.body)});
-        }
-        return LynResponse.json({'ok': true, 'data': res});
+          isSecure: request.isSecure,
+        ),
+        console: may,
+      );
+      Object? data = res.body;
+      try {
+        data = jsonDecode(res.body);
+      } on FormatException {
+        // An answer in another format is shown as text
       }
-
-      return LynResponse.json({'ok': false, 'error': 'Admin item "$id" not found'}, status: 404);
+      if (res.status < 400) return (200, <String, dynamic>{'ok': true, 'data': data});
+      return refuse(res.status, data is Map && data['error'] != null ? '${data['error']}' : 'HTTP ${res.status}', data is Map ? data['errors'] : null);
     } on ValidationError catch (e) {
-      return LynResponse.json({'ok': false, 'error': e.message, 'errors': e.errors}, status: 422);
+      return refuse(422, e.message, e.errors);
     } on RpcError catch (e) {
-      return LynResponse.json({'ok': false, 'error': e.message}, status: e.status);
+      return refuse(e.status, e.message);
+    } on HttpException catch (e) {
+      return refuse(e.status, e.message);
     } catch (e) {
-      return LynResponse.json({'ok': false, 'error': e.toString()}, status: 500);
+      Profiler.noteError(e);
+      return refuse(500, Env.isProduction() ? 'Internal server error' : '$e');
     }
   }
 
   Future<LynResponse> _apiExport(LynRequest request) async {
-    final res = await _apiInvoke(request);
-    if (res.status >= 400) return res;
-    final decoded = jsonDecode(res.body) as Map<String, dynamic>;
-    final data = decoded['data'];
-    final rows = data is List
-        ? data
-        : (data is Map && data['rows'] is List ? data['rows'] as List : const []);
-    final csv = toCsv(rows);
+    final (status, answer) = await _invoke(request);
+    if (status >= 400) return LynResponse.json(answer, status: status);
+    final data = jsonDecode(jsonEncode(answer['data']));
+    final rows = data is List ? data : (data is Map && data['rows'] is List ? data['rows'] as List : const []);
     return LynResponse(
       status: 200,
       headers: {
         'Content-Type': 'text/csv; charset=utf-8',
         'Content-Disposition': 'attachment; filename="export.csv"',
       },
-      body: csv,
+      body: toCsv(rows),
     );
+  }
+
+  List<Map<String, dynamic>> _permissionObjects() => [
+        for (final p in Permissions.catalog())
+          {
+            ...p.toMap(),
+            'isCustom': p.source == Permissions.customSource,
+            'definedIn': switch (p.source) {
+              Permissions.customSource => 'this console',
+              'programmatic' => 'Permissions.define()',
+              final file => file,
+            },
+          },
+      ];
+
+  /// Accounts of the app's `users` table, for groups and the inspector.
+  static List<Map<String, dynamic>> _accounts([dynamic id]) {
+    if (!Db.hasConnection || !Schema.hasTable('users')) return const [];
+    final has = Schema.columns('users').map((c) => '${c['name']}').toSet();
+    if (!has.contains('id')) return const [];
+    final shown = const ['id', 'name', 'email', 'role'].where(has.contains).toList();
+    final query = Db.table('users').select(id == null ? shown : ['*']);
+    final rows = id == null ? query.orderBy('id').limit(200).get() : query.where('id', id).limit(1).get();
+    return [
+      for (final r in rows)
+        {
+          ...r,
+          'name': r['name'] ?? r['email'] ?? '#${r['id']}',
+        }
+          ..remove('password')
+          ..remove('password_hash'),
+    ];
+  }
+
+  LynResponse _apiRbacInspect(LynRequest request) {
+    final body = request.method == 'POST' ? request.jsonMap() : request.query;
+    final id = body['user'] ?? body['userId'] ?? body['id'] ?? '';
+    if ('$id'.isEmpty) throw ArgumentError('Say which user: {"user": 7}');
+    final user = _accounts(id).firstOrNull ?? {'id': id};
+    final inspection = Permissions.inspectUser(user);
+    final check = '${body['check'] ?? ''}'.trim();
+    return LynResponse.json({
+      'ok': true,
+      'inspection': inspection,
+      'groups': inspection['groups'],
+      'roles': inspection['roles'],
+      'permissions': inspection['permissions'],
+      if (check.isNotEmpty) 'check': {'key': check, 'allowed': Permissions.allowed(check, user: user)},
+    });
+  }
+
+  static List<String> _strings(Object? list) => [for (final e in list is List ? list : const []) '$e'];
+  static List<int> _ids(Object? list) => [for (final e in _strings(list)) int.parse(e)];
+
+  static int _id(Map<String, dynamic> body, [String key = 'id']) =>
+      int.tryParse('${body[key]}') ?? (throw ArgumentError('"$key" must be a number'));
+
+  /// `create`, `update` (an `id` is given), `delete` (also as the method), or the name in `op`.
+  static String _op(LynRequest request, Map<String, dynamic> body) {
+    if (request.method == 'DELETE') return 'delete';
+    if (request.method != 'POST') throw const RpcError('POST required', 405);
+    return (body['op'] ?? body['action'] ?? (body['id'] == null ? 'create' : 'update')).toString().toLowerCase();
+  }
+
+  static String _name(Map<String, dynamic> body) {
+    final name = '${body['name'] ?? ''}'.trim();
+    return name.isEmpty ? throw ArgumentError('A name is required') : name;
+  }
+
+  static String _slugOf(Map<String, dynamic> body, List<Map<String, dynamic>> others, String what) {
+    final given = '${body['slug'] ?? ''}'.trim();
+    final slug = Permissions.normalizeSlug(given.isEmpty ? _name(body) : given);
+    if (others.any((o) => o['slug'] == slug)) throw ArgumentError('There is a $what "$slug" already');
+    return slug;
   }
 
   LynResponse _apiRbacPermissions(LynRequest request) {
     final body = request.jsonMap();
-    final key = body['key']?.toString() ?? '';
-    Permissions.define(
+    final key = '${body['key'] ?? ''}';
+    if (_op(request, body) == 'delete') {
+      Permissions.deleteCustom(key);
+      return LynResponse.json({'ok': true, 'permissions': _permissionObjects()});
+    }
+    final saved = Permissions.saveCustom(
       key,
-      label: body['label']?.toString() ?? '',
-      category: body['category']?.toString() ?? '',
-      description: body['description']?.toString() ?? '',
-      source: 'admin',
+      label: '${body['label'] ?? ''}',
+      category: '${body['category'] ?? ''}',
+      description: '${body['description'] ?? ''}',
     );
-    return LynResponse.json({
-      'ok': true,
-      'permissions': Permissions.defined.values.map((p) => p.toMap()).toList(),
-    });
+    return LynResponse.json({'ok': true, 'permission': saved.toMap(), 'permissions': _permissionObjects()});
   }
 
   LynResponse _apiRbacRoles(LynRequest request) {
     final body = request.jsonMap();
-    final op = (body['op'] ?? body['action'] ?? 'create').toString().toLowerCase();
-    if (op == 'delete') {
-      Permissions.deleteRole((body['id'] as num).toInt());
-    } else if (op == 'permissions' || op == 'update') {
-      final id = (body['id'] as num).toInt();
-      final perms = (body['permissions'] as List?)?.map((e) => e.toString()).toList() ?? const [];
-      Permissions.setRolePermissions(id, perms);
-    } else {
-      final perms = (body['permissions'] as List?)?.map((e) => e.toString()).toList() ?? const [];
-      final name = body['name']?.toString() ?? '';
-      final rawSlug = body['slug']?.toString() ?? '';
-      final slug = rawSlug.trim().isNotEmpty ? rawSlug : Permissions.normalizeSlug(name);
-      Permissions.createRole(
-        slug,
-        name,
-        description: body['description']?.toString() ?? '',
-        permissions: perms,
-      );
+    Map<String, dynamic>? role;
+    switch (_op(request, body)) {
+      case 'delete':
+        Permissions.deleteRole(_id(body));
+      case 'permissions':
+        Permissions.setRolePermissions(_id(body), _strings(body['permissions']));
+      case 'update':
+        role = Permissions.updateRole(
+          _id(body),
+          name: body.containsKey('name') ? _name(body) : null,
+          description: body['description']?.toString(),
+          permissions: body['permissions'] is List ? _strings(body['permissions']) : null,
+        );
+      case 'create':
+        role = Permissions.createRole(
+          _slugOf(body, Permissions.listRoles(), 'role'),
+          _name(body),
+          description: '${body['description'] ?? ''}',
+          permissions: _strings(body['permissions']),
+        );
+      default:
+        throw ArgumentError('Unknown "op"');
     }
-    return LynResponse.json({
-      'ok': true,
-      'roles': Permissions.listRoles(),
-    });
+    return LynResponse.json({'ok': true, if (role != null) 'role': role, 'roles': Permissions.listRoles()});
   }
 
   LynResponse _apiRbacGroups(LynRequest request) {
     final body = request.jsonMap();
-    final op = (body['op'] ?? body['action'] ?? 'create').toString().toLowerCase();
-    switch (op) {
-      case 'delete':
-        Permissions.deleteUserGroup((body['id'] as num).toInt());
-      case 'assign_role':
-        Permissions.assignRoleToGroup((body['groupId'] as num).toInt(), (body['roleId'] as num).toInt());
-      case 'remove_role':
-        Permissions.removeRoleFromGroup((body['groupId'] as num).toInt(), (body['roleId'] as num).toInt());
-      case 'add_member':
-        Permissions.addUserToGroup((body['groupId'] as num).toInt(), body['userId']);
-      case 'remove_member':
-        Permissions.removeUserFromGroup((body['groupId'] as num).toInt(), body['userId']);
-      case 'assign_user_role':
-        Permissions.assignRoleToUser(body['userId'], (body['roleId'] as num).toInt());
-      default:
-        final name = body['name']?.toString() ?? '';
-        final rawSlug = body['slug']?.toString() ?? '';
-        final slug = rawSlug.trim().isNotEmpty ? rawSlug : Permissions.normalizeSlug(name);
-        Permissions.createUserGroup(
-          slug,
-          name,
-          description: body['description']?.toString() ?? '',
-        );
+    int? changed;
+    void members(int group) {
+      if (body['roleIds'] is List) Permissions.setGroupRoles(group, _ids(body['roleIds']));
+      if (body['memberIds'] is List) Permissions.setGroupMembers(group, _strings(body['memberIds']));
+      changed = group;
     }
+
+    switch (_op(request, body)) {
+      case 'delete':
+        Permissions.deleteUserGroup(_id(body));
+      case 'assign_role':
+        Permissions.assignRoleToGroup(_id(body, 'groupId'), _id(body, 'roleId'));
+      case 'remove_role':
+        Permissions.removeRoleFromGroup(_id(body, 'groupId'), _id(body, 'roleId'));
+      case 'add_member':
+        Permissions.addUserToGroup(_id(body, 'groupId'), body['userId']);
+      case 'remove_member':
+        Permissions.removeUserFromGroup(_id(body, 'groupId'), body['userId']);
+      case 'assign_user_role':
+        Permissions.assignRoleToUser(body['userId'], _id(body, 'roleId'));
+      case 'update':
+        Permissions.updateUserGroup(
+          _id(body),
+          name: body.containsKey('name') ? _name(body) : null,
+          description: body['description']?.toString(),
+        );
+        members(_id(body));
+      case 'create':
+        members(Permissions.createUserGroup(
+          _slugOf(body, Permissions.listUserGroups(), 'group'),
+          _name(body),
+          description: '${body['description'] ?? ''}',
+        )['id'] as int);
+      default:
+        throw ArgumentError('Unknown "op"');
+    }
+    final groups = Permissions.listUserGroups();
     return LynResponse.json({
       'ok': true,
-      'groups': Permissions.listUserGroups(),
+      if (changed != null) 'group': groups.firstWhere((g) => g['id'] == changed),
+      'groups': groups,
     });
   }
 
+  /// No password, rule or ability is set, and this is the developer's own computer.
+  bool _isOpenHere(LynRequest request) =>
+      allowLoopbackDev &&
+      guard == null &&
+      (ability == null || ability!.isEmpty) &&
+      authenticate == null &&
+      !hasEnvCredentials() &&
+      !Env.isProduction() &&
+      request.isLocal();
+
+  bool _canSignIn(LynRequest request) =>
+      guard == null && (authenticate != null || hasEnvCredentials() || _signsInWithApp || _devLoginAllowed(request));
+
+  /// With `ability:` alone, the console's sign-in page takes the accounts of the app.
+  bool get _signsInWithApp => ability != null && ability!.isNotEmpty && Auth.canAttempt;
+
+  bool _devLoginAllowed(LynRequest request) => !Env.isProduction() && allowLoopbackDev && request.isLocal();
+
+  ConsoleUser _consoleUser(LynRequest request) {
+    final open = _isOpenHere(request);
+    return (ability) => open || (ability == null ? Auth.check() || Session.get(sessionKey) is Map : _hasAbility(ability));
+  }
+
+  /// The ability of the app's user, or of who signed in to the console.
   bool _hasAbility(String ab) {
-    final sess = Session.get(sessionKey);
-    if (sess is Map && sess['isSuperAdmin'] == true) return true;
-    return Auth.can(ab) || Permissions.allowed(ab);
+    if (Auth.can(ab) || Permissions.allowed(ab)) return true;
+    final session = Session.get(sessionKey);
+    if (session is! Map) return false;
+    return session['isSuperAdmin'] == true || Auth.can(ab, const [], session) || Permissions.allowed(ab, user: session);
   }
 
   LynResponse? _hostError(LynRequest request) {
@@ -658,52 +696,51 @@ class AdminPanel {
       .withHeaderIfAbsent('X-Frame-Options', 'DENY')
       .withHeaderIfAbsent('Referrer-Policy', 'no-referrer');
 
-  /// RFC 4180 CSV parser for `import` admin views.
+  /// The rows of a CSV file (RFC 4180) by column name, all values as text. A value in quotes may hold commas and line breaks.
   static List<Map<String, String>> parseCsv(String csv) {
-    final lines = const LineSplitter().convert(csv.trim());
-    if (lines.isEmpty) return const [];
-    final headers = _splitCsvLine(lines.first);
-    final rows = <Map<String, String>>[];
-    for (var i = 1; i < lines.length; i++) {
-      if (lines[i].trim().isEmpty) continue;
-      final vals = _splitCsvLine(lines[i]);
-      final row = <String, String>{};
-      for (var c = 0; c < headers.length; c++) {
-        row[headers[c]] = c < vals.length ? vals[c] : '';
-      }
-      rows.add(row);
+    final text = csv.startsWith('\uFEFF') ? csv.substring(1) : csv;
+    final lines = <List<String>>[];
+    var line = <String>[];
+    var cell = StringBuffer();
+    var quoted = false;
+    void endCell() {
+      line.add(cell.toString().trim());
+      cell = StringBuffer();
     }
-    return rows;
-  }
 
-  static List<String> _splitCsvLine(String line) {
-    final out = <String>[];
-    final buf = StringBuffer();
-    var inQuotes = false;
-    for (var i = 0; i < line.length; i++) {
-      final ch = line[i];
-      if (inQuotes) {
-        if (ch == '"' && i + 1 < line.length && line[i + 1] == '"') {
-          buf.write('"');
+    void endLine() {
+      endCell();
+      if (line.any((c) => c.isNotEmpty)) lines.add(line);
+      line = [];
+    }
+
+    for (var i = 0; i < text.length; i++) {
+      final c = text[i];
+      if (quoted) {
+        if (c != '"') {
+          cell.write(c);
+        } else if (i + 1 < text.length && text[i + 1] == '"') {
+          cell.write(c);
           i++;
-        } else if (ch == '"') {
-          inQuotes = false;
         } else {
-          buf.write(ch);
+          quoted = false;
         }
-      } else {
-        if (ch == '"') {
-          inQuotes = true;
-        } else if (ch == ',') {
-          out.add(buf.toString().trim());
-          buf.clear();
-        } else {
-          buf.write(ch);
-        }
+      } else if (c == '"') {
+        quoted = true;
+      } else if (c == ',') {
+        endCell();
+      } else if (c == '\n') {
+        endLine();
+      } else if (c != '\r') {
+        cell.write(c);
       }
     }
-    out.add(buf.toString().trim());
-    return out;
+    endLine();
+    if (lines.isEmpty) return const [];
+    final names = lines.removeAt(0);
+    return [
+      for (final l in lines) {for (final (i, name) in names.indexed) name: i < l.length ? l[i] : ''},
+    ];
   }
 
   static String toCsv(List<dynamic> rows) {
@@ -725,28 +762,24 @@ class AdminPanel {
     return sb.toString();
   }
 
-  String _renderAdminHtml() => _loadResource('admin.html')
-      .replaceAll('__LYN_ADMIN_PREFIX__', prefix)
-      .replaceAll('__LYN_ADMIN_TITLE__', title);
+  Map<String, String> get _places => {
+        // Inside a script: no `</script>` can end it
+        '__BASE_JSON__': jsonEncode(prefix).replaceAll('<', r'\u003c'),
+        '__ADMIN_TITLE__': htmlEscape.convert(title),
+        '__ADMIN_PREFIX__': htmlEscape.convert(prefix),
+      };
 
-  String _renderLoginHtml(LynRequest request) {
-    final devQuick = (!Env.isProduction() && allowLoopbackDev && request.isLocal())
-        ? 'true'
-        : 'false';
-    return _loadResource('login.html')
-        .replaceAll('__LYN_ADMIN_PREFIX__', prefix)
-        .replaceAll('__LYN_ADMIN_TITLE__', title)
-        .replaceAll('__LYN_DEV_QUICK__', devQuick);
-  }
+  String _page() => Resources.page('admin/resources/admin.html', _places);
 
-  static String _loadResource(String fileName) {
-    for (final candidate in [
-      '${Directory.current.path}/lib/src/admin/resources/$fileName',
-      '${File.fromUri(Platform.script).parent.parent.path}/lib/src/admin/resources/$fileName',
-    ]) {
-      final f = File(candidate);
-      if (f.existsSync()) return f.readAsStringSync();
-    }
-    return '<!doctype html><html><head><title>Lyn Admin</title></head><body><h1>Lyn Dart Admin</h1></body></html>';
-  }
+  String _forbidden(String reason) =>
+      Resources.page('admin/resources/forbidden.html', {..._places, '__FORBIDDEN_REASON__': htmlEscape.convert(reason)});
+
+  String _loginPage(LynRequest request) => Resources.page('admin/resources/login.html', {
+        ..._places,
+        '__STUDIO_LINK__': studioUrl == null ? '' : '<a class="pill" href="${htmlEscape.convert(studioUrl!)}"><span>Studio</span></a>',
+        '__DEV_PICKER__': _devLoginAllowed(request)
+            ? '<div class="field" style="margin-top:16px"><p class="sub">On your own computer, while developing:</p>'
+                '<button type="button" class="btn" data-dev-id="dev-admin">Continue as local admin</button></div>'
+            : '',
+      });
 }

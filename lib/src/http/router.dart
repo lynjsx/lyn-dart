@@ -250,10 +250,12 @@ class LynRouter {
   }
 
   /// Dispatches a matched endpoint enforcing CSRF (finding #12), Auth, Permissions, RateLimit, Middleware.
+  /// With [console], the admin console runs it, and the guards ask for the console's user.
   Future<LynResponse> dispatchEndpoint(
     RouteMatch<EndpointRoute> match,
-    LynRequest request,
-  ) async {
+    LynRequest request, {
+    ConsoleUser? console,
+  }) async {
     final ep = match.route;
     final req = request.withRouteParams(match.params);
 
@@ -268,19 +270,19 @@ class LynRouter {
 
     try {
       return await MiddlewarePipeline(ep.middlewares).run(req, (r) async {
-        if (ep.admin != null) {
+        if (ep.admin != null && console == null) {
           AdminAccess.check(adminAccess, r, ep.admin!, auth: ep.auth, permissions: ep.permissions);
         }
         if (ep.auth != null) {
-          if (!Auth.check()) throw const RpcError('Unauthenticated', 401);
+          if (!(console?.call(null) ?? Auth.check())) throw const RpcError('Unauthenticated', 401);
           if (ep.auth!.ability != null &&
               ep.auth!.ability!.isNotEmpty &&
-              !Auth.can(ep.auth!.ability!)) {
+              !(console ?? Auth.can)(ep.auth!.ability!)) {
             throw const RpcError('Forbidden', 403);
           }
         }
         for (final perm in ep.permissions) {
-          if (perm.enforce && !Permissions.allowed(perm.key)) {
+          if (perm.enforce && !(console ?? Permissions.allowed)(perm.key)) {
             throw RpcError('Missing permission "${perm.key}"', 403);
           }
         }

@@ -72,7 +72,7 @@ LynNode Index() {                               // the page is the component nam
 
 ## Admin and permissions
 
-- `/_lyn/admin` (`"admin": true`, or `app.admin(ability: 'admin.access')` in the bootstrap file, not both) collects functions marked `@Admin(group: 'Orders', label: 'All orders', view: 'table')`. Views: `table`, `stats`, `chart`, `log`, `detail`, `form`, `import`, `action`, `custom`. In 0.8.1 its pages don't work; the API under `/_lyn/admin/api/` does (header `X-Lyn-Admin: 1`). Production needs `ability`, `guard`, `authenticate` or `LYN_ADMIN_PASSWORD`.
+- `/_lyn/admin` (`"admin": true`, or `app.admin(ability: 'admin.access')` in the bootstrap file, which counts if there are both) collects functions marked `@Admin(group: 'Orders', label: 'All orders', view: 'table')`. Views: `table`, `stats`, `chart`, `log`, `detail`, `form`, `import`, `action`, `custom`. The console asks for an item's `ability`, `@Auth` and `@Permission` too. API: `/_lyn/admin/api/` (header `X-Lyn-Admin: 1`). Production needs `ability`, `guard`, `authenticate` or `LYN_ADMIN_PASSWORD`.
 - Permission Objects are the permission keys the app knows, from `<button permission="tasks.delete">`, `@Permission('tasks.delete')`, `isAllowed('tasks.delete')` (also `is_allowed`) and `Permissions.define(...)`. Roles and user groups: `Permissions.createRole('lead', 'Team lead', permissions: ['tasks.*'])`, `createUserGroup`, `assignRoleToGroup`, `addUserToGroup`, `assignRoleToUser`. `*` and `tasks.*` are wildcards, `a|b` means one of them.
 
 ## Guides

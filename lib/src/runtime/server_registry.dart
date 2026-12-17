@@ -236,11 +236,16 @@ class ServerRegistry {
     return retry.isEmpty ? response : response.withHeaders(retry);
   }
 
+  /// Runs a function for the admin console: like a call from the browser, with guards that ask for the console's user.
+  Future<Map<String, dynamic>> invokeForConsole(String fnName, dynamic args, LynRequest request, ConsoleUser console) =>
+      _invokeSingle(fnName, args, request, console: console);
+
   Future<Map<String, dynamic>> _invokeSingle(
     String fnName,
     dynamic rawArgs,
-    LynRequest request,
-  ) async {
+    LynRequest request, {
+    ConsoleUser? console,
+  }) async {
     Profiler.noteRoute('rpc', '/_lyn/rpc', fnName);
     final entry = _functions[fnName];
     if (entry == null) {
@@ -254,7 +259,7 @@ class ServerRegistry {
 
     // The console is the web app's: its rule is asked here, also for a function that runs on another node, which trusts the
     // signed call of this one
-    if (entry.admin != null && Mesh.selfName() == null) {
+    if (entry.admin != null && console == null && Mesh.selfName() == null) {
       try {
         AdminAccess.check(adminAccess, request, entry.admin!, auth: entry.auth, permissions: entry.permissions);
       } on RpcError catch (e) {
@@ -302,19 +307,19 @@ class ServerRegistry {
         (req) async {
           // @Auth
           if (entry.auth != null) {
-            if (!Auth.check()) {
+            if (!(console?.call(null) ?? Auth.check())) {
               throw const RpcError('Unauthenticated', 401);
             }
             if (entry.auth!.ability != null &&
                 entry.auth!.ability!.isNotEmpty &&
-                !Auth.can(entry.auth!.ability!)) {
+                !(console ?? Auth.can)(entry.auth!.ability!)) {
               throw const RpcError('Forbidden', 403);
             }
           }
 
           // @Permission
           for (final perm in entry.permissions) {
-            if (perm.enforce && !Permissions.allowed(perm.key)) {
+            if (perm.enforce && !(console ?? Permissions.allowed)(perm.key)) {
               throw RpcError('Missing permission "${perm.key}"', 403);
             }
           }
