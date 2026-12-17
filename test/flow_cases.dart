@@ -3,6 +3,8 @@ library;
 
 const _end = r'return VIEW<{label}>VIEW;';
 
+const _buttons = '<button id="inc" onClick={() { n = (n + 1) % 3; }}>inc</button><button id="tog" onClick={() { m = !m; }}>tog</button>';
+
 const flowCases = <String, String>{
   // Values
   'Assigned': "String label = 'zero'; if (n > 0) { label = 'some'; } $_end",
@@ -80,6 +82,16 @@ const flowCases = <String, String>{
   'FlagNotNull': "String? label; if (admin && m) label = secret; return VIEW<{label != null ? label : 'no'}>VIEW;",
   'StateIsTrue': "if (m == true && !admin) return VIEW<denied>VIEW; return VIEW<{m ? secret : 'no'}>VIEW;",
   'Role': "final role = admin ? (n > 0 ? 'boss' : 'idle') : 'guest'; return VIEW<{role == 'boss' ? secret : role}>VIEW;",
+
+  // Handlers run later, and may change the state first
+  'HandlerDenied': "var got = state('-'); return <section>${_buttons}<button id=\"go\" onClick={() { if (admin && n > 0) { got = secret; } else { got = 'no'; } }}>go</button></section>;",
+  'HandlerFlag': "var got = state('-'); return <section>${_buttons}<button id=\"go\" onClick={() { final ok = admin && m; if (!ok) return; got = secret; }}>go</button></section>;",
+  'HandlerFunction': "var got = state('-'); void save(String text, {bool loud = false}) { if (!admin) { got = other; return; } got = loud ? secret : text; } "
+      "return <section>${_buttons}<button id=\"go\" onClick={() => save('x', loud: m)}>go</button></section>;",
+  'HandlerAfterChange': "var got = state('-'); final label = n > 1 ? other : 'few'; if (n < 2) return <section>${_buttons}"
+      "<button id=\"go\" onClick={() { n = 2; got = label; n = 0; }}>go</button></section>; return VIEW<{got}>VIEW;",
+  'HandlerLater': "var got = state('-'); if (n > 0 && !admin) return <section>${_buttons}<button id=\"go\" onClick={() { if (m) { got = other; } else if (n > 5) { got = secret; } }}>go</button></section>; return VIEW<{n}>VIEW;",
+  'HandlerSwitch': "var got = state('-'); return <section>${_buttons}<button id=\"go\" onClick={() { switch (n) { case 0: got = 'a'; case 1: got = other; default: for (final r in rows) { if (r == 2) continue; got = '\$got\$r'; } } }}>go</button></section>;",
 
   // Conditions the server may not come to
   'LateCondition': "if (n > 1) return VIEW<many>VIEW; if (admin) { return VIEW<{secret} {n}>VIEW; } return VIEW<guest {n}>VIEW;",

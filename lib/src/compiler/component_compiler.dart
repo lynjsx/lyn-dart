@@ -630,19 +630,25 @@ class ComponentCompiler {
 
   /// The answers to the conditions in [e], asked in its order. [forced]: the component may not come to it.
   String _askExpr(Node e, Scope scope, bool forced) {
-    String all(Iterable<Node> nodes, Scope s, bool f) => nodes.map((n) => _askExpr(n, s, f)).join();
     if (e is Expr) {
       final b = Flow.bare(e);
       if (!identical(b, e)) return _askExpr(b, scope, forced);
       final d = _flow.decisionOf(b);
-      if (d != null) {
-        if (!d.used || _flow.valDecisions.containsKey(d)) return '';
+      if (d != null && _flow.valDecisions.containsKey(d)) return '';
+      if (d != null && d.used) {
         final ask = '${d.name} = ${b.text};';
-        if (!forced || _harmless(b)) return '$ask ';
+        // (a part of it can be asked by itself too)
+        final parts = _askParts(b, scope, forced);
+        if (!forced || _harmless(b)) return '$ask $parts';
         d.forced = true;
-        return 'try { $ask } catch (_) {} ';
+        return 'try { $ask } catch (_) {} $parts';
       }
     }
+    return _askParts(e, scope, forced);
+  }
+
+  String _askParts(Node e, Scope scope, bool forced) {
+    String all(Iterable<Node> nodes, Scope s, bool f) => nodes.map((n) => _askExpr(n, s, f)).join();
     bool open(Expr c) => !_flow.decidable(c, scope);
     switch (e) {
       case Bin(op: '&&' || '||'):

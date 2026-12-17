@@ -91,7 +91,7 @@ LynNode $name() {
     }
     final who = admin ? 'admin' : 'guest';
     for (final word in gives ? const [secret, public] : const <String>[]) {
-      final may = shown.values.any((t) => t.contains(word)) || titles.values.any((t) => t.contains(word));
+      final may = pages.values.any((p) => p.contains('"go"')) || shown.values.any((t) => t.contains(word)) || titles.values.any((t) => t.contains(word));
       if (may) continue;
       pages.forEach((at, page) {
         if (page.contains(word)) out.add('$name ($who): $word is in the page at $at and can never be shown');
@@ -99,8 +99,16 @@ LynNode $name() {
     }
     for (final at in from) {
       // Through every state: n twice round for each m
-      const script = '''
-const out = [];
+      // (a button #go is pressed at every step; reading something the page doesn't have is an error)
+      const script = r'''
+const out = [], missing = new Set();
+const code = [...document.querySelectorAll('script')].map((s) => s.textContent).join(' ');
+for (const [, key] of code.matchAll(/\bp\.(\w+)/g)) {
+  if (key in Object.prototype) continue;
+  Object.defineProperty(Object.prototype, key, {
+    get() { missing.add(key); }, set(v) { Object.defineProperty(this, key, { value: v, writable: true, enumerable: true, configurable: true }); }, configurable: true,
+  });
+}
 const look = () => out.push([document.querySelector('main').textContent, document.title]);
 look();
 for (let i = 0; i < 9; i++) {
@@ -109,17 +117,21 @@ for (let i = 0; i < 9; i++) {
   b.click();
   await flush();
   look();
+  const go = document.querySelector('#go');
+  if (go) { go.click(); await flush(); }
 }
-return { out };
+return { out, missing: [...missing] };
 ''';
       final r = await BrowserSession(runtimeDistDir: BrowserRuntime.resolveDistDir()!).runScript(html: pages[at]!, scriptBody: script);
       if (!r.ok) {
         out.add('$name ($who) from $at: ${r.consoleErrors.take(2)}');
         continue;
       }
+      if ((r.data['missing'] as List).isNotEmpty) out.add('$name ($who) from $at: the browser reads ${r.data['missing']}, which it didn\'t get');
       var (n, m) = at;
       final seen = r.data['out'] as List;
-      for (var i = 0; i < seen.length; i++) {
+      // (#go may change the state)
+      for (var i = 0; i < (pages[at]!.contains('"go"') ? 0 : seen.length); i++) {
         final [text, title] = seen[i] as List;
         if (text == 'no button') {
           out.add('$name ($who) from $at: no buttons after $i clicks');

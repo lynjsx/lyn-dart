@@ -27,6 +27,22 @@ void registerFlowTests() {
             problems.addAll(await app.problems(name, admin: admin));
           }
         }
+        // Handlers show nothing by themselves: what their code can come to is what they get
+        const given = {
+          'HandlerDenied': ('', 'S'),
+          'HandlerFlag': ('', 'S'),
+          'HandlerFunction': ('P', 'S'),
+          'HandlerAfterChange': ('P', 'P'),
+          'HandlerLater': ('PS', ''),
+          'HandlerSwitch': ('P', 'P'),
+        };
+        for (final MapEntry(key: name, value: (guest, admin)) in given.entries) {
+          for (final (who, words) in [(false, guest), (true, admin)]) {
+            final page = await app.html(name, n: 1, admin: who);
+            if (page.contains(secret) != words.contains('S')) problems.add('$name (admin: $who): $secret');
+            if (page.contains(public) != words.contains('P')) problems.add('$name (admin: $who): $public');
+          }
+        }
         if (problems.isNotEmpty) throw TestFailure('${problems.length} problems:\n${problems.take(25).join('\n')}');
       } finally {
         app.stop();
