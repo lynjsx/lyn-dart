@@ -37,7 +37,11 @@ class CompiledComponent {
   final String body;
   final String js;
   final CompMeta meta;
-  const CompiledComponent(this.before, this.body, {this.js = '', this.meta = const CompMeta(interactive: false)});
+
+  /// Components with markup in them that this one keeps alive: (the component, the line of that markup)
+  final List<(String, int)> aliveIn;
+  const CompiledComponent(this.before, this.body,
+      {this.js = '', this.meta = const CompMeta(interactive: false), this.aliveIn = const []});
 }
 
 /// A return the server chooses, or all those state chooses between: one island, with its own JavaScript.
@@ -93,6 +97,7 @@ class ComponentCompiler {
   final Map<JsxExpr, (String, int)> _slotOf = Map.identity();
 
   bool _titleBefore = false;
+  final List<(String, int)> _aliveIn = [];
 
   final Set<Val> _kept = Set.identity();
   final Map<Stmt, StringBuffer> _before = Map.identity();
@@ -210,6 +215,7 @@ class ComponentCompiler {
       before,
       body,
       js: code,
+      aliveIn: _aliveIn,
       meta: CompMeta(
         interactive: true,
         modules: _js.usedModules.toList()..sort(),
@@ -424,11 +430,17 @@ class ComponentCompiler {
     final value = r.stmt.value;
     if (value == null) return;
     final env = r.info.env;
+    String? component;
+    void alive(JsxNode n) {
+      if (component != null) _aliveIn.add((component!, n.line));
+    }
+
     void bind(JsxNode n, At at) {
       if (n is JsxExpr) {
         final e = _flow.code(n);
         final reads = _flow.reads(e, env);
         if (!reads.reactive && !reads.events && !reads.late) return;
+        alive(n);
         final slot = _slots++;
         if (reads.markup || reads.events || _isBlock(e, env)) {
           u.blocks['$slot'] = '(s, p) => (${_js.shown(e, at.copy())})';
@@ -446,7 +458,10 @@ class ComponentCompiler {
         inside = at.copy(reach: _flow.bdd.and(at.reach, _flow.truth(_flow.permission(permission), at.scope)));
       }
       if (!n.isComponent && !n.isFragment) {
-        int element() => _elementOf[n] ??= _elements++;
+        int element() {
+          if (!_elementOf.containsKey(n)) alive(n);
+          return _elementOf[n] ??= _elements++;
+        }
         for (final a in n.attrs) {
           if (!a.isExpr || a.name == 'permission') continue;
           final e = _flow.code(a);
@@ -458,9 +473,12 @@ class ComponentCompiler {
           }
         }
       }
+      final outer = component;
+      if (n.isComponent) component = n.tag;
       for (final c in n.children) {
         bind(c, inside);
       }
+      component = outer;
     }
 
     final at = _js.at(r.info.scope, r.info.reach);

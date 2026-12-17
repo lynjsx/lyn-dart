@@ -151,5 +151,10 @@ const flowErrors = <String, (String, String)>{
     "var label = 'a'; final button = <button onClick={() { print(label); }}>x</button>; label = 'b'; return <p>{button}{n}</p>;",
     'after the handler'
   ),
+  'names of arguments for the server': (
+    "return <p><button onClick={() { loadIt(id: 1); }}>{n}</button></p>;",
+    'give them by position'
+  ),
+  'the server in a local function of the markup': ("String w() => loadIt(); return VIEW<{w() + '\$n'}>VIEW;", "can't be called where the browser renders"),
   'a component that state chooses': ("if (n > 0) return <div><Other /></div>; return VIEW<x>VIEW;", '<Other> stands in markup'),
 };

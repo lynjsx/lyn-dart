@@ -18,6 +18,9 @@ class CompiledFile {
   final Analysis analysis;
   final List<int> lineMap;
 
+  /// Components with markup in them that the component around them keeps alive: (the component, the line)
+  final List<(String, int)> aliveIn;
+
   const CompiledFile({
     required this.file,
     required this.className,
@@ -27,6 +30,7 @@ class CompiledFile {
     required this.meta,
     required this.analysis,
     required this.lineMap,
+    this.aliveIn = const [],
   });
 
   int sourceLine(int generatedLine) =>
@@ -67,6 +71,7 @@ class FileCompiler {
       meta: meta,
       analysis: analysis,
       lineMap: lineMap,
+      aliveIn: [for (final c in emitted.components.values) ...c.aliveIn],
     );
   }
 

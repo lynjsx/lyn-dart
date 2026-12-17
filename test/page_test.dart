@@ -78,6 +78,23 @@ LynNode Counter() {
       });
     });
 
+    test("what stands inside a component belongs to the one around it, unless that can't work", () async {
+      const card = "LynNode Card({LynNode children = LynNode.empty}) { return <section>{children}</section>; }";
+      const page = "LynNode Index() { var n = state(0); return (<main><Card>\n<button id=\"inc\" onClick={() { n = n + 1; }}>{n} times</button></Card></main>); }";
+      await withApp({'Card.lynd': card, 'pages/index.lynd': page}, (app) async {
+        final ran = await BrowserSession(runtimeDistDir: BrowserRuntime.resolveDistDir()!).runScript(
+          html: await pageOf(app, '/'),
+          scriptBody: "document.querySelector('#inc').click(); await flush(); return { text: document.querySelector('#inc').textContent };",
+        );
+        expect(ran.consoleErrors, []);
+        expect(ran.data['text'], '1 times');
+      });
+      final open = card.replaceFirst('{ return <section>', '{ var open = state(true); return <section hidden={!open}>');
+      final refused = await expectThrowsAsync<TestFailure>(() => withApp({'Card.lynd': open, 'pages/index.lynd': page}, (_) async {}));
+      expectContains(refused.message, 'line: 2');
+      expectContains(refused.message, 'This markup stands inside <Card>');
+    });
+
     test("a layout's title is for pages without one", () async {
       await withApp(files, (app) async {
         expectContains(await pageOf(app, '/counter'), '<title>Counter</title>');
