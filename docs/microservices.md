@@ -24,7 +24,7 @@ With one process, `charge` runs there. To split, start the same app twice:
 export INTERNAL_SERVICE_KEY=$(openssl rand -hex 32)
 
 # the billing node
-LYN_SERVICE=billing lynd serve --port 9001
+lynd serve --port 9001 --service billing
 
 # the web app, in another terminal with the same INTERNAL_SERVICE_KEY
 LYN_SPLIT_SERVICES='{"billing":["http://127.0.0.1:9001"]}' lynd serve --port 8080
@@ -32,7 +32,7 @@ LYN_SPLIT_SERVICES='{"billing":["http://127.0.0.1:9001"]}' lynd serve --port 808
 
 The page now shows `billing`. The browser still talks to the web app only, which passes the call on.
 
-> **Use the variable `LYN_SERVICE`, not the option `lynd serve --service billing`.** The option doesn't protect the node yet.
+A [built app](building-and-deploying.md) takes the name from the variable `LYN_SERVICE=billing`, which `lynd serve` reads as well.
 
 | Variable | On | Meaning |
 | --- | --- | --- |
@@ -69,7 +69,7 @@ print(result);
   caller gets 503 `All replicas for service "billing" failed: …`. Errors such as 403 or 422 are passed back.
 - The node runs the whole app, so both need the same code and their own database connections. Its pages are still served: keep nodes off
   the public network.
-- `@RateLimit` on a node counts all visitors together, as they seem to come from the web app's address.
+- The visitor's address goes along too, so `@RateLimit` on a node counts per visitor.
 
 ## How calls are signed
 

@@ -39,8 +39,6 @@ the stream ends. There are no WebSockets. [Live updates](live.md) ask the server
 
 Follow [the list in Security](security.md#check-these-first) until these are fixed:
 
-- `lynd serve --service` (**bug**): [Microservices](microservices.md).
-- `where` with two arguments (**bug**): [Queries](database.md#queries).
 - More of a row than the markup reads may reach the page: [Components](components.md#static-and-interactive).
 
 Sessions are in memory only.

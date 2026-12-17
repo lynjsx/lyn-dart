@@ -8,7 +8,7 @@ argument.
 | Command | Does |
 | --- | --- |
 | `lynd new <name> [--minimal\|--api\|--saas]` | Makes an app. See [below](#new-apps) |
-| `lynd serve [--dir DIR] [--port 8080] [--host 127.0.0.1] [--admin]` | Runs the app and compiles it again when a `.lynd` file changes |
+| `lynd serve [--dir DIR] [--port 8080] [--host 127.0.0.1] [--admin] [--service NAME]` | Runs the app and compiles it again when a `.lynd` file changes |
 | `lynd check [dir]` | Finds mistakes in markup |
 | `lynd build [dir]` | Writes the app as Dart code, for [a binary](building-and-deploying.md) and [tests](testing.md). `lynd compile` is the same |
 | `lynd list [dir]` | Shows pages, endpoints, server functions and permissions |
@@ -25,7 +25,6 @@ These exist too, but aren't of use in 0.8.1:
 | --- | --- |
 | `queue:work`, `queue:status`, `queue:failed`, `queue:retry`, `schedule:list`, `schedule:run` | They don't load the app, so they see no jobs or tasks. [Run them in the app](queue-and-schedule.md) |
 | `make:model` | The code it writes doesn't compile. See [Models](database.md#models) |
-| `serve --service NAME` | Doesn't protect the node yet. Set `LYN_SERVICE` instead: see [Microservices](microservices.md) |
 
 There is no `migrate` command: migrations run from the bootstrap file.
 

@@ -6,10 +6,8 @@ What Lyn Dart does by itself, what you must do, and where this version has gaps.
 
 1. Put `@Auth` on every server function, endpoint and page that isn't for everyone. Functions that handlers call are open by default.
 2. A page's parameters come from the URL, all of them. Never decide access by one.
-3. Write `where(column, '=', value)`, with all three arguments: see [Database](database.md#queries).
-4. Pick the fields a page needs before its markup uses them: see [Components](components.md#static-and-interactive).
-5. Set `APP_ENV=production` and an `APP_KEY` of at least 32 bytes wherever others can reach the app, test sites included.
-6. To run a service node set `LYN_SERVICE`. The option `--service` isn't safe yet: see [Microservices](microservices.md).
+3. Pick the fields a page needs before its markup uses them: see [Components](components.md#static-and-interactive).
+4. Set `APP_ENV=production` and an `APP_KEY` of at least 32 bytes wherever others can reach the app, test sites included.
 
 ## Output
 

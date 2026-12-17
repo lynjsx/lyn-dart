@@ -67,6 +67,9 @@ class LynProject {
   final Set<String> discoveredPermissions = {};
 
   String versionHash = '';
+
+  /// The service this process is a node of (`lynd serve --service billing`): its worker then accepts signed calls only.
+  String? serviceName;
   String? lastBundlePath;
   Isolate? _workerIsolate;
   SendPort? _workerPort;
@@ -589,6 +592,7 @@ Future<void> main(List<String> args, SendPort replyTo) async {
     admin: cfgMap['admin'] as bool?,
     studio: cfgMap['studio'] as bool?,
   );
+  if (cfgMap['service'] is String) Mesh.setSelfName(cfgMap['service'] as String);
   final app = buildLynApp(cfg);
   final inbox = ReceivePort();
   replyTo.send(inbox.sendPort);
@@ -731,6 +735,7 @@ Future<void> main(List<String> args, SendPort replyTo) async {
       'dev': config.dev,
       'admin': config.admin,
       'studio': config.studio,
+      if (serviceName != null) 'service': serviceName,
       if (BrowserRuntime.resolveDistDir() != null) 'distDir': BrowserRuntime.resolveDistDir(),
     });
 

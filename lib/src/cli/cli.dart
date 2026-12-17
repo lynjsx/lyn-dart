@@ -307,14 +307,13 @@ LynNode HomePage() {
     final svc = _opt(args, '--service');
 
     if (svc != null && svc.isNotEmpty) {
-      Mesh.setSelfName(svc);
       if (ServiceAuth.hmacSecret() == null && ServiceAuth.configuredPublicKeys().isEmpty) {
         err.writeln('WARNING: --service $svc started without INTERNAL_SERVICE_KEY or LYN_SERVICE_PUBLIC_KEYS; all RPC calls will be refused (finding #10).');
       }
     }
 
     final cfg = LynConfig.load(dir, dev: !Env.isProduction(), admin: enableAdmin ? true : null, studio: !Env.isProduction());
-    final project = LynProject(cfg);
+    final project = LynProject(cfg)..serviceName = svc != null && svc.isNotEmpty ? svc : null;
     final report = project.compileAll(writeToCache: true);
     if (!report.ok) {
       for (final d in report.diagnostics) {
