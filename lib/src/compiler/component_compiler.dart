@@ -210,7 +210,6 @@ class ComponentCompiler {
             'return v; }; ${code.trimRight()} }\n';
       }
     }
-    if (comp.usesPagePath) _js.usedModules.add('nav');
     return CompiledComponent(
       before,
       body,
@@ -280,7 +279,7 @@ class ComponentCompiler {
     }
     final pages = _pageJs();
     if (pages.isNotEmpty) parts.add('page: [ ${pages.join(', ')} ]');
-    if (_js.usedPath || comp.usesPagePath) parts.add('nav: true');
+    if (_js.usedPath) parts.add('nav: true');
     return parts.join(', ');
   }
 
