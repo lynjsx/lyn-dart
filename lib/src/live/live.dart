@@ -125,6 +125,9 @@ class Live {
   static final StreamController<LiveEvent> _streamController =
       StreamController<LiveEvent>.broadcast();
 
+  /// Asked for each channel that a page polls, for events that another process caused.
+  static void Function(String channel)? beforePoll;
+
   static final Object _trackZoneKey = Object();
   static bool _dbHooksWired = false;
 
@@ -305,6 +308,7 @@ class Live {
       return LynResponse.sse(ctrl.stream);
     }
 
+    channels.forEach(beforePoll ?? (_) {});
     final events = since(channels, sinceCursor);
     final etag = 'W/"live-$_cursor"';
     final ifNoneMatch = request.header('if-none-match');

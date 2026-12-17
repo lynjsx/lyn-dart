@@ -389,6 +389,99 @@ void registerServerFixesTests() {
     });
   });
 
+  group('Jobs and schedules', () {
+    final file = '${Directory.systemTemp.path}/lyn_jobs_$pid.sqlite';
+    // As another process: nothing in memory, the same database
+    void restart(void Function() handlers) {
+      Db.disconnectAll();
+      LynQueue.reset();
+      Live.reset();
+      Db.connect(file);
+      handlers();
+    }
+
+    Future<void> clean() async {
+      LynQueue.reset();
+      Db.disconnectAll();
+      Live.reset();
+      for (final f in Directory.systemTemp.listSync()) {
+        if (f.path.contains('lyn_jobs_$pid')) f.deleteSync();
+      }
+    }
+
+    test('jobs that waited when the process stopped run in the next one, and their uniqueKey is free afterwards', () async {
+      try {
+        restart(() {});
+        final id = LynQueue.dispatch('export', {'year': 2026}, uniqueKey: 'export', ownerId: '7');
+        LynQueue.dispatch('export', {'year': 1}, priority: 5);
+        LynQueue.dispatch('unknown', {});
+
+        final years = <dynamic>[];
+        restart(() => LynQueue.register('export', (job) {
+              years.add(job.payload['year']);
+              return {'rows': 3};
+            }));
+        expect(LynQueue.dispatch('export', {'year': 5}, uniqueKey: 'export'), id, 'still waiting');
+        expect(await LynQueue.work(), 2);
+        expect(years, [1, 2026]);
+        final done = LynQueue.jobProgress(id)!;
+        expect([done['status'], done['progress'], done['result'], done['ownerId']], ['completed', 100, {'rows': 3}, '7']);
+        expectTrue(LynQueue.dispatch('export', {'year': 6}, uniqueKey: 'export') != id);
+        expect(LynQueue.stats()['pending'], 2, 'a job without a handler here waits for a process that has one');
+
+        // One that was running when its process stopped
+        expect(await LynQueue.work(), 1);
+        final stuck = LynQueue.dispatch('export', {'year': 9});
+        Db.table('_lyn_jobs').where('job_id', stuck).update({'status': 'running', 'attempts': 1, 'claimed_at': DateTime.now().millisecondsSinceEpoch});
+        expect(await LynQueue.work(), 0, 'it may still run');
+        Db.table('_lyn_jobs').where('job_id', stuck).update({'claimed_at': DateTime.now().millisecondsSinceEpoch - 121000});
+        expect(await LynQueue.work(), 1);
+        expect(LynQueue.jobProgress(stuck)!['status'], 'completed');
+      } finally {
+        await clean();
+      }
+    });
+
+    test('a page hears that a job started, failed, or was worked on by another process', () async {
+      try {
+        restart(() {
+          LynQueue.register('bad', (job) => throw const RpcError('The file has no rows'));
+          Live.allow('job:*');
+        });
+        final t = AppTester(LynApp());
+        Future<List<dynamic>> heard(String id) async => [
+              for (final e in (await t.get('/_lyn/live?channels=job:$id')).jsonMap()['events'] as List)
+                [((e as Map)['payload'] as Map)['status'], (e['payload'] as Map)['message']],
+            ];
+        final id = LynQueue.dispatch('bad', const {}, maxAttempts: 1);
+        expect(LynQueue.jobProgress(id)!['status'], 'pending');
+        await LynQueue.work();
+        expect(await heard(id), [['running', 'Queued'], ['failed', 'The file has no rows']]);
+
+        final other = LynQueue.dispatch('elsewhere', const {});
+        expect(LynQueue.jobProgress(other)!['status'], 'pending');
+        expect(await heard(other), const []);
+        Db.table('_lyn_jobs').where('job_id', other).update({'status': 'running', 'progress': 40, 'message': 'Reading'});
+        expect(await heard(other), [['running', 'Reading']]);
+        expect((await heard(other)).length, 1, 'told once');
+      } finally {
+        await clean();
+      }
+    });
+
+    test('a scheduled task that throws does not keep the others from running', () async {
+      LynSchedule.reset();
+      var ran = 0;
+      LynSchedule.call('bad', '* * * * *', () => throw StateError('no'), withoutOverlapping: true);
+      LynSchedule.call('good', '* * * * *', () => ran++);
+      expect(await LynSchedule.runDue(), ['good']);
+      expect(await LynSchedule.runDue(), ['good']);
+      expect(ran, 2);
+      expect(LynSchedule.lastErrors.keys.toList(), ['bad']);
+      LynSchedule.reset();
+    });
+  });
+
   group('Admin console', () {
     test('every option of @Admin, @AdminField and @Permission reaches it, and the bootstrap file has the last word', () async {
       const files = {
