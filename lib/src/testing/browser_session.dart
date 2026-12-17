@@ -33,12 +33,20 @@ class BrowserSession {
     required String html,
     required String scriptBody,
     String url = 'http://127.0.0.1:8080/',
+  }) async =>
+      (await runPages(htmls: [html], scriptBody: scriptBody, url: url)).single;
+
+  /// The same for several documents, each in a window of its own.
+  Future<List<BrowserEvalResult>> runPages({
+    required List<String> htmls,
+    required String scriptBody,
+    String url = 'http://127.0.0.1:8080/',
   }) async {
     final tmpDir = Directory.systemTemp.createTempSync('lyn_dart_browser_');
     try {
       final scriptFile = File('${tmpDir.path}/run.mjs');
-      final htmlFile = File('${tmpDir.path}/page.html');
-      htmlFile.writeAsStringSync(html, flush: true);
+      final htmlFile = File('${tmpDir.path}/pages.json');
+      htmlFile.writeAsStringSync(jsonEncode(htmls), flush: true);
 
       final runner = '''
 import { readFileSync } from 'node:fs';
@@ -46,8 +54,7 @@ import { join } from 'node:path';
 import vm from 'node:vm';
 
 const distDir = ${jsonEncode(runtimeDistDir)};
-const html = readFileSync(${jsonEncode(htmlFile.path)}, 'utf8');
-const errors = [];
+const htmls = JSON.parse(readFileSync(${jsonEncode(htmlFile.path)}, 'utf8'));
 
 // Minimal faithful DOM shim supporting lyn.js, blocks.js, context.js, server.js, call.js, live.js
 class FakeNode {
@@ -256,6 +263,8 @@ function parseSimpleHtml(str) {
   return { root, head, body };
 }
 
+async function run(html) {
+const errors = [];
 const parsed = parseSimpleHtml(html);
 const winListeners = Object.create(null);
 const document = {
@@ -342,30 +351,42 @@ for (const s of document.querySelectorAll('script')) {
 const flush = () => new Promise((r) => setTimeout(r, 15));
 const runTest = vm.runInContext('(async (flush) => {\\n' + ${jsonEncode(scriptBody)} + '\\n})', ctx);
 const result = await runTest(flush);
-console.log(JSON.stringify({ ok: true, data: result ?? {}, errors }));
+return { ok: true, data: result ?? {}, errors };
+}
+
+const results = [];
+const failed = (err) => ({ ok: false, data: {}, errors: [String(err && err.stack || err)] });
+for (let i = 0; i < htmls.length; i += 40) {
+  results.push(...await Promise.all(htmls.slice(i, i + 40).map((html) => run(html).catch(failed))));
+}
+process.stdout.write(JSON.stringify(results), () => process.exit(0));
 ''';
       scriptFile.writeAsStringSync(runner, flush: true);
       final proc = await Process.run('node', [scriptFile.path]);
       final outStr = proc.stdout.toString().trim();
       final errStr = proc.stderr.toString().trim();
       if (proc.exitCode != 0 || outStr.isEmpty) {
+        return List.filled(
+          htmls.length,
+          BrowserEvalResult(
+            ok: false,
+            data: const {},
+            consoleErrors: [if (errStr.isNotEmpty) errStr else 'Node exited with ${proc.exitCode}'],
+            stdoutText: outStr,
+            stderrText: errStr,
+          ),
+        );
+      }
+      return (jsonDecode(outStr) as List).map((parsed) {
+        final errs = (parsed['errors'] as List?)?.map((e) => e.toString()).toList() ?? const <String>[];
         return BrowserEvalResult(
-          ok: false,
-          data: const {},
-          consoleErrors: [if (errStr.isNotEmpty) errStr else 'Node exited with ${proc.exitCode}'],
+          ok: parsed['ok'] == true && errs.isEmpty,
+          data: parsed['data'] is Map ? Map<String, dynamic>.from(parsed['data'] as Map) : const {},
+          consoleErrors: errs,
           stdoutText: outStr,
           stderrText: errStr,
         );
-      }
-      final parsed = jsonDecode(outStr.split('\n').last) as Map<String, dynamic>;
-      final errs = (parsed['errors'] as List?)?.map((e) => e.toString()).toList() ?? const [];
-      return BrowserEvalResult(
-        ok: parsed['ok'] == true && errs.isEmpty,
-        data: parsed['data'] is Map ? Map<String, dynamic>.from(parsed['data'] as Map) : const {},
-        consoleErrors: errs,
-        stdoutText: outStr,
-        stderrText: errStr,
-      );
+      }).toList();
     } finally {
       try {
         tmpDir.deleteSync(recursive: true);

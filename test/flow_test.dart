@@ -21,12 +21,7 @@ void registerFlowTests() {
     test('${flowCases.length} bodies show in every state what the server shows, and give nothing else away', () async {
       final app = await FlowApp.start(flowCases);
       try {
-        final problems = <String>[];
-        for (final name in flowCases.keys) {
-          for (final admin in const [false, true]) {
-            problems.addAll(await app.problems(name, admin: admin));
-          }
-        }
+        final problems = await app.problems(flowCases.keys);
         // Handlers show nothing by themselves: what their code can come to is what they get
         const given = {
           'HandlerDenied': ('', 'S'),
