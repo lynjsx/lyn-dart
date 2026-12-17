@@ -1,33 +1,196 @@
-# Application Admin Console & Granular RBAC
+# Admin Console
 
-Mount the built-in Admin Console at `/_lyn/admin`:
+The admin console is a place for an app's own admin functions at `/_lyn/admin`: lists, forms, CSV imports and actions, taken from functions
+you mark with `@Admin`, and the management of roles and **Permission Objects**.
+
+> **In 0.8.1 the console's pages don't work**, the sign-in page included. They stop at "Loading admin console..." with
+> `__BASE_JSON__ is not defined` in the browser's console. Everything described here works through [its API](#the-api), which you can call
+> from a script or from admin pages of your own.
+
+Turn it on with `"admin": true` in `lyn.json` (`lynd new` does), with `lynd serve --admin`, or in the bootstrap file:
 
 ```dart
-app.admin(
-  title: 'Acme Operations',
-  ability: 'admin.access',
-  allowLoopbackDev: !Env.isProduction(),
+// bootstrap.dart
+import 'package:lyn_dart/lyn_dart.dart';
+
+void bootstrap(LynApp app) {
+  Db.connect('sqlite:${app.config.root}/data.sqlite');
+  Schema.create('orders', (t) {
+    t.id();
+    t.string('item');
+    t.integer('total');
+  });
+  app.admin(title: 'Shop admin', ability: 'admin.access');
+}
+```
+
+**Use one of the two ways.** With `"admin": true` the settings in the bootstrap file are replaced by the defaults, the `ability` too.
+
+## Admin functions
+
+```dart
+// ui/api/admin.lynd
+/// All orders, newest first.
+@Auth('admin.access')
+@Admin(group: 'Orders', label: 'All orders', view: 'table', order: 1)
+List<Dict> adminOrders() => Db.table('orders').orderBy('id', 'DESC').get();
+
+@Auth('admin.access')
+@Admin(group: 'Orders', label: 'Totals', view: 'stats', order: 2)
+Dict adminTotals() => {'orders': Db.table('orders').count(), 'sum': Db.table('orders').sum('total')};
+
+@Auth('admin.access')
+@Admin(group: 'Orders', label: 'Add an order', view: 'form', submitLabel: 'Save', order: 3)
+Dict adminAddOrder(String item, int total) {
+  final clean = validate({'item': item, 'total': total}, {'item': 'required|max:80', 'total': 'integer|min:0'});
+  return {'id': Db.table('orders').insertGetId(clean)};
+}
+
+@Auth('admin.access')
+@Admin(group: 'Orders', label: 'Import orders', view: 'import', order: 4)
+Dict adminImportOrders(List<dynamic> rows) {
+  for (final row in rows) {
+    Db.table('orders').insert({'item': row['item'], 'total': toInt(row['total'])});
+  }
+  return {'imported': rows.length};
+}
+
+@Auth('admin.access')
+@Admin(group: 'Orders', label: 'Delete all', view: 'action', ability: 'orders.purge', confirm: true, order: 5)
+Dict adminPurge() => {'deleted': Db.table('orders').delete()};
+```
+
+`@Admin` can also stand on an endpoint, under its `@Route`.
+
+### Guard every admin function
+
+In 0.8.1, `@Admin` and its `ability:` aren't enough to protect a function. **Put `@Auth('…')` on each one as well**, on endpoints too, as in
+the example. Calls made through the console skip `@Auth`, because the console has checked its user already.
+
+### Options
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `group` | `'General'` | Group in the console |
+| `label` | the function's name | Title |
+| `view` | `'auto'` | How the result is meant to be shown, see below |
+| `description` | the function's `///` comment | |
+| `order` | `100` | Lower first |
+| `ability` | none | Ability the console asks for, in addition to `@Auth` |
+| `confirm` | `false` | Ask before running |
+| `submitLabel` | `'Run'` | Text of the button |
+
+The annotation also takes `icon`, `columns`, `sampleHeaders`, `exportCsv`, `confirmMessage`, `hidden` and `doc`, and there is `@AdminField` for
+the inputs of a form. In 0.8.1 these are read and dropped: `hidden: true` doesn't hide. [Registered items](#items-from-dart-code) have them all,
+except `hidden`.
+
+### Views
+
+| `view` | Return |
+| --- | --- |
+| `table`, `log` | A list of maps |
+| `stats`, `detail` | A map |
+| `chart` | A list of `{'label': 'Open', 'value': 12}` |
+| `form` | Any map. The parameters are the inputs |
+| `import` | Any map. A parameter `List<dynamic> rows` gets the rows of a CSV file, as maps by column name, all values as text |
+| `action` | Any map |
+| `custom` | Anything |
+
+`view` is only passed on to the page that shows the result.
+
+### Items from Dart code
+
+```dart
+AdminRegistry.group('Orders', label: 'Orders', icon: 'box', order: 1);
+AdminRegistry.register(
+  'orders.search',
+  (args, request) => Db.table('orders').where('item', 'LIKE', '%${args['q'] ?? ''}%').get(),
+  group: 'Orders',
+  label: 'Search orders',
+  view: 'table',
+  columns: ['id', 'item'],
+  params: const [ParamDef(type: 'String', name: 'q', defaultExpr: "''")],
+  fields: const {'q': {'label': 'Item', 'placeholder': 'Tea'}},
 );
 ```
 
-## Production Fail-Closed Guarantee
-In production (`APP_ENV=production`), `/_lyn/admin` refuses all traffic unless at least one authentication mechanism is configured (`guard`, `ability`, `authenticate`, or `LYN_ADMIN_PASSWORD*`). Dev quick-login (`POST /_lyn/admin/api/dev-login`) is completely disabled in production.
+Put this in the bootstrap file. Items registered this way are reached through the console only, so they need no `@Auth`.
 
-## `@Admin` Auto-Discovery & 9 Typed Renderers
-Annotate any server function or endpoint with `@Admin(...)`:
+## Who gets in
 
-```dart
-@Admin(label: 'Loan Ledger', group: 'Operations', view: 'table')
-List<Map<String, dynamic>> listLoans() => Db.table('loans').get();
+The first of these that is set decides:
 
-@Admin(label: 'Import CSV', group: 'Operations', view: 'import')
-Map<String, dynamic> importRows(List<dynamic> rows) => {'imported': rows.length};
+| Setting of `app.admin(...)` | Who gets in |
+| --- | --- |
+| `guard: (request) => bool` | Whoever your function accepts |
+| `ability: 'admin.access'` | Users signed in to your app who have that [ability](auth-and-middleware.md#abilities) |
+| `authenticate: (name, password, request) async => {...}` | Whoever signs in with a name and password that your function accepts. It returns a user map, or `null` |
+| `LYN_ADMIN_PASSWORD` in the environment | Whoever signs in with it |
+| none of these | In production the app doesn't start. While developing, with `"admin": true` or `allowLoopbackDev: true`: you, without signing in. Otherwise nobody |
+
+Other settings: `title`, `prefix: '/back-office'`, `builtInLogin: false` (403 instead of a redirect to the sign-in page), and `allowedHosts`,
+or `LYN_ADMIN_HOSTS`, for the host names it answers to.
+
+The development rules are for your own computer only. **Run every copy of the app that others can reach, a test site too, with
+`APP_ENV=production`**, even when a password is set.
+
+### Signing in
+
+With a password from the environment, the name is `LYN_ADMIN_USER`, or `admin`. Better than the password itself is its hash in
+`LYN_ADMIN_PASSWORD_HASH`, made with `Auth.hashPassword`. Someone who signed in this way may use every item. More than 10 attempts a minute
+from one address get 429.
+
+## The API
+
+Every call needs the header `X-Lyn-Admin: 1` and must come from the same site.
+
+```bash
+A=http://127.0.0.1:8080/_lyn/admin/api
+curl -c jar -H 'X-Lyn-Admin: 1' -H 'Content-Type: application/json' \
+  -d '{"username":"admin","password":"…"}' $A/login
+# {"ok":true,"user":{"id":"admin","username":"admin","role":"admin","isSuperAdmin":true}}
+
+curl -b jar -H 'X-Lyn-Admin: 1' -H 'Content-Type: application/json' \
+  -d '{"id":"rpc:adminAddOrder","args":{"item":"Mug","total":9}}' $A/invoke
+# {"ok":true,"data":{"id":2}}
+
+curl -b jar -H 'X-Lyn-Admin: 1' -H 'Content-Type: application/json' \
+  -d '{"id":"rpc:adminImportOrders","csv":"item,total\nCup,3\nPot,12"}' $A/invoke
+# {"ok":true,"data":{"imported":2}}
 ```
 
-Supported views: `table`, `stats`, `chart`, `log`, `detail`, `form`, `import`, `action`, `custom`.
+| Call | Does |
+| --- | --- |
+| `POST login`, `POST logout` | |
+| `GET schema` | Groups and items with their parameters |
+| `POST invoke` | Runs an item: `{"id": …, "args": {…}}`, with `"csv"` for an import. Ids are `rpc:<function>`, `ep:<endpoint function>`, or the id you registered |
+| `POST export` | The same, answered as a CSV file when the result is a list of maps |
+| `GET rbac` | Permission Objects, roles and groups |
+| `POST rbac/permissions` | `{"key": "orders.view", "label": "See orders"}` |
+| `POST rbac/roles` | `{"name": "Clerk", "permissions": ["orders.*"]}`; `{"op": "permissions", "id": 1, "permissions": [...]}`; `{"op": "delete", "id": 1}` |
+| `POST rbac/groups` | `{"name": "Sales"}`; `"op"` can be `assign_role` and `remove_role` (`groupId`, `roleId`), `add_member` and `remove_member` (`groupId`, `userId`), `assign_user_role` (`userId`, `roleId`), or `delete` (`id`) |
+| `POST rbac/inspect` | `{"user": 7}`: the roles and permissions of a user |
 
-## Granular RBAC Permission Objects
-- Auto-discovered from `<button permission="tasks.delete">`, `@Permission('tasks.delete')`, `isAllowed('...')`, and `Permissions.define(...)`.
-- Backed by 7 SQL tables (`lyn_permission_objects`, `lyn_roles`, `lyn_role_permissions`, `lyn_user_groups`, `lyn_user_group_members`, `lyn_group_roles`, `lyn_user_roles`) with automatic in-memory fallback.
-- Supports wildcards (`*`, `tasks.*`) and OR checks (`tasks.edit|tasks.admin`).
-- Includes an **Effective Access Inspector** inside `/_lyn/admin` showing why any user has or lacks any permission.
+Errors look like `{"ok":false,"error":"Forbidden"}`, with 401 for nobody signed in, 403 for not allowed and 422 for failed validation.
+
+In CSV, a value in quotes may contain commas, and `""` is a quote. A line break inside a value isn't supported.
+
+## Roles and Permission Objects
+
+A Permission Object is a permission key the app knows, with a label and a category. They come from:
+
+| Source | Example |
+| --- | --- |
+| Markup | `<button permission="orders.delete">` |
+| Annotations | `@Permission('orders.view', label: 'See orders', group: 'Orders')` |
+| Checks in `.lynd` files | `isAllowed('orders.edit')` |
+| Dart code | `Permissions.define('orders.refund', label: 'Refund', category: 'Orders')` |
+
+In 0.8.1 labels and groups given in `@Permission` don't reach the console: it shows a label made from the key. Those from
+`Permissions.define` do.
+
+Roles hold permissions, groups hold roles and users, and a user has the sum. Manage them with the calls above or
+[from code](auth-and-middleware.md#permissions). With a database they are stored in tables; without one they are gone after a restart. Anyone
+who can use the console can change them, and so give themselves any permission.
+
+What the keys allow is up to your code: `isAllowed('orders.delete')`.

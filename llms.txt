@@ -1,41 +1,103 @@
-# lyn-dart (.lynd) — LLM & Agent Reference
+# Lyn Dart (.lynd · v0.8.1)
 
-> Full-stack reactive web framework for Dart 3.5+ with zero external Dart runtime dependencies. File extension: `.lynd`. CLI: `lynd`.
+> Version: v0.8.1 (preview) · Repository: https://github.com/lynjsx/lyn-dart
+> Full-stack web framework for Dart 3.5+, without package dependencies. A `.lynd` file is Dart with markup. A top-level function that starts with a capital and returns `LynNode` is a component; others are plain Dart on the server. The server renders HTML; event handlers, derived values and changing markup are translated to JavaScript. A handler that calls a top-level function calls it on the server (`POST /_lyn/rpc`), without `await`.
 
-## 1. File Conventions (`lyn.json` + `ui/`)
-- `ui/pages/Index.lynd` -> `/`
-- `ui/pages/About.lynd` -> `/about`
-- `ui/pages/Layout.lynd` -> Persistent SPA layout wrapping sibling/child pages
-- `ui/pages/NotFound.lynd` -> Custom 404 page
-- `ui/pages/Products/Show.lynd` with `@Route('/products/{slug}')` -> `/products/{slug}`
-- Any `.lynd` file under `ui/` shares top-level data, classes, and public functions across the project automatically via generated `lyn_shared.dart`.
+## Commands
 
-## 2. Reactive Hooks Inside Components (`LynNode MyComp(...)`)
-- `var count = state(0);` or `var items = state<List<dynamic>>([]);`
-- `var cart = context('cart', []);` (with `Context.serverOnly`, `Context.allow`, `Context.guard`, `Context.strict`)
-- `var tasks = live('kanban:board', listTasks());` or 1-arg auto-tracked `var rows = live(listTasks());`
-- `final req = call('uploadFile');` or Dart 3 record destructuring: `final (data, status, error, loading, run, progress) = call('save');`
-- Derived locals: `final total = items.length;` (automatically recomputed in JS)
-- Page API: `Page.title(...)`, `Page.stylesheet('/app.css')`, `Page.head(...)`, `Page.status(404)`, `Page.redirect('/login')`, `Page.path`, `Page.query('q')`, `Page.param('id')`
-- Navigation: `navigate('/next', shallow: true, replace: false)`
-- RBAC in JSX: `<button permission="tasks.delete" onClick={...}>Delete</button>` (gating enforced in SSR + JS, `permission` attribute never leaked to HTML).
+```bash
+export PATH="/path/to/lyn-dart/bin:$PATH"      # not on pub.dev: clone the repository
+lynd new my-app && cd my-app                   # then set "navigation": "ssr" in lyn.json
+lynd serve --port 8080                         # serves the current folder; another one with --dir (a bare folder name is ignored)
+lynd check                                     # markup errors only
+dart analyze .lyn-cache/gen/b1                 # Dart errors, in the code that `lynd check` or `lynd build` wrote
+lynd list                                      # pages, endpoints, server functions
+lynd build                                     # writes .lyn-cache/gen/b1/lyn_bundle.dart (buildLynApp) for tests and a binary
+```
 
-## 3. Annotations
-- `@Route('/api/items', methods: ['GET', 'POST'])`
-- `@Auth()` or `@Auth('admin.view')`
-- `@RateLimit(max: 30, perSeconds: 60, by: 'email')`
-- `@Permission('tasks.delete', label: 'Delete Tasks', group: 'Kanban')`
-- `@Middleware([MyMiddleware])`
-- `@Service('billing')`
-- `@Admin(label: 'Orders', group: 'Store', view: 'table|stats|chart|log|detail|form|import|action|custom', ability: 'orders.view')`
+`lyn.json`: `{"title": "Shop", "navigation": "ssr", "bootstrap": "bootstrap.dart", "admin": false}`. `bootstrap.dart` has `void bootstrap(LynApp app)` (not async): connections, `Live.allow`, jobs, `app.use(...)`.
 
-## 4. Security Invariants (H-01..H-35)
-- `Env.isProduction()` checks `LYN_ENV` then `APP_ENV` for `production`/`prod`.
-- `SecurityHeaders` (incl. `Cross-Origin-Opener-Policy: same-origin`) is enabled by default on `LynApp`.
-- `/_lyn/studio` and `/_lyn/hmr` run BEFORE global middleware (outside CORS) and refuse non-loopback, DNS-rebinding Hosts, and cross-site requests on both GET and POST.
-- `/_lyn/admin` is fail-closed in production unless a guard/authenticator/password is configured.
-- Compile-time errors reject `onclick={...}` (use `onClick={...}`), `srcdoc={...}`, and `html={...}` with children.
-- `Model.guarded` defaults to `['*']` (fail-closed mass assignment).
-- `Live` channels are deny-by-default (`Live.allow(...)` or `Live.channel(...)`).
-- `ServiceAuth` uses HMAC-SHA256 or pure-Dart Ed25519 with default-ON `jti` replay cache and NEVER falls back to `APP_KEY`.
-- `Validator.validate(data, rules)` uses numeric comparisons with `integer`/`numeric` rules and throws `ArgumentError` on unknown rules.
+## A page
+
+`ui/pages/index.lynd` is `/`, `ui/pages/blog/[slug].lynd` is `/blog/:slug`; or put `@Route('/x/{id}')` on a component.
+
+```dart
+// ui/pages/index.lynd
+String save(String title) {                     // server function, because a handler calls it: anyone can call it, so check input and user
+  final clean = validate({'title': title}, {'title': 'required|max:80'});
+  return clean['title'];
+}
+
+LynNode Index() {                               // the page is the component named like the file, or else the first in the file
+  Page.title('Home');
+  var title = state('');                        // top of the component only
+  List<dynamic> items = state([]);              // write the type on the left for lists that will hold other things
+  var error = state('');
+  final count = items.length;                   // derived: one expression
+
+  return (
+    <main>
+      <input value={title} onInput={(e) { title = e.target.value; }} />
+      <button onClick={() {
+        try { items = [...items, save(title)]; title = ''; error = ''; }
+        catch (err) { error = get(fieldErrors(err), 'title', err.message); }   // err.message, err.status, err.data
+      }}>Save</button>
+      <p>Items: <b>{count}</b></p>              {/* no plain text after a changing value in the same element */}
+      <ul>{items.map((i) => <li key={i}>{i}</li>).toList()}</ul>
+      <p class="error">{error}</p>
+    </main>
+  );
+}
+```
+
+## Rules
+
+- **State**: `state(x)`, `context('key', x)`, `live(fn())` or `live('channel', x)`, `final (data, status, error, loading, run, progress) = call('/url', method: 'POST', lazy: true)`. Values are JSON. Props are fixed at render: use `context()` for a child that must follow its parent. Choose changing markup with `? :`.
+- **Keep out of markup that changes** (conditions or lists that read state): components, calls to top-level functions, top-level variables (copy them into a local first). Handlers in the children of a component (`<Card><button onClick=…>`) are dropped.
+- **Browser Dart is a subset, and unsupported code isn't reported; it breaks the page's script.** Use `.map/.where/.toList/.join/.contains/.length/.isEmpty`, `[...xs]`, `if/else` with braces, `for`, `while`, `try/catch`. Not: `[for …]`, `switch`, `.first`, `.any`, `.fold`, `.firstWhere`, `..`, `is`, `const` locals, local functions in handlers, a line break before a dot, named arguments to server functions, lambda parameters named `s` or `p`. Helpers instead: `find`, `any`, `fold`, `slice`, `sort(xs, f)`, `sortBy`, `keys`, `values`, `size`, `get(map, key, fallback)`, `withKey`, `without`, `concat`, `toInt`, `str`, `round`, `clamp`, `formatNumber`.
+- **Server functions** can't be called from a function inside a component; call them in the handler itself.
+- **Endpoints**: `@Route('/api/x/{id}', methods: ['POST'])` with `String` parameters, `UploadedFile? file`, or `LynRequest req` (`jsonMap()`, `query`, `routeParams`, `formFields`, `files`, `clientIp`). Return a map or list, or `LynResponse.json/text/bytes/redirect`. Throw `RpcError('message', 404)`.
+- **Errors**: `validate()` throws 422; `fieldErrors(err)` reads it in the browser.
+- **Database**: `Db.connect('sqlite:/abs/path')`, `Db.table('x').where('id', '=', id).first()` (always write the operator), `insertGetId`, `update`, `paginate`, `Schema.create`, `Migrator([...]).run()` in the bootstrap file, `Db.transaction(() { … })` (never async).
+- **Jobs and schedules** run inside the app: a `Timer.periodic` in the bootstrap file calls `LynQueue.work()` and `LynSchedule.runDue()`. They are in memory.
+
+## Security
+
+- Guards in 0.8.1: `@Auth('ability')` works on server functions, endpoints and pages, not on components inside a page. `@RateLimit(max: 5, perSeconds: 60, by: 'email')` works on server functions only. `@Permission('key')` works on pages and components only. `@Middleware` does nothing. Elsewhere check in code: `if (!isAllowed('key')) throw RpcError('Forbidden', 403);`, `RateLimiter.enforce(key, max: 10, perSeconds: 60)`.
+- Every `@Admin` function needs its own `@Auth('…')`.
+- Page parameters come from the URL: never decide access by one.
+- State and the props of interactive components are in the page's source. Take the fields you need from a row first (`final name = user['name'];`).
+- `APP_ENV=production` and an `APP_KEY` of 32 bytes or more wherever others can reach the app.
+
+## Admin and permissions
+
+- `/_lyn/admin` (`"admin": true`, or `app.admin(ability: 'admin.access')` in the bootstrap file, not both) collects functions marked `@Admin(group: 'Orders', label: 'All orders', view: 'table')`. Views: `table`, `stats`, `chart`, `log`, `detail`, `form`, `import`, `action`, `custom`. In 0.8.1 its pages don't work; the API under `/_lyn/admin/api/` does (header `X-Lyn-Admin: 1`). Production needs `ability`, `guard`, `authenticate` or `LYN_ADMIN_PASSWORD`.
+- Permission Objects are the permission keys the app knows, from `<button permission="tasks.delete">`, `@Permission('tasks.delete')`, `isAllowed('tasks.delete')` (also `is_allowed`) and `Permissions.define(...)`. Roles and user groups: `Permissions.createRole('lead', 'Team lead', permissions: ['tasks.*'])`, `createUserGroup`, `assignRoleToGroup`, `addUserToGroup`, `assignRoleToUser`. `*` and `tasks.*` are wildcards, `a|b` means one of them.
+
+## Guides
+
+- [Getting Started](https://raw.githubusercontent.com/lynjsx/lyn-dart/main/docs/getting-started.md): install, first page, layout, `lyn.json`, `.env`
+- [Snippets](https://raw.githubusercontent.com/lynjsx/lyn-dart/main/docs/snippets.md): forms, search, dialog, tabs, theme, paging
+- [Command Line](https://raw.githubusercontent.com/lynjsx/lyn-dart/main/docs/cli.md): every `lynd` command, CI
+- [Components](https://raw.githubusercontent.com/lynjsx/lyn-dart/main/docs/components.md): markup, props, `state()`, events, server functions, `call()`
+- [Pages, Layouts and Navigation](https://raw.githubusercontent.com/lynjsx/lyn-dart/main/docs/pages.md): URLs, parameters, `Page.*`, layouts, `navigate()`
+- [Shared Context](https://raw.githubusercontent.com/lynjsx/lyn-dart/main/docs/context.md): `context()`, `Context.define`, `zIndex`
+- [Dart in the Browser](https://raw.githubusercontent.com/lynjsx/lyn-dart/main/docs/browser-stdlib.md): supported syntax, methods and helpers, replacements
+- [UI Components](https://raw.githubusercontent.com/lynjsx/lyn-dart/main/docs/ui-components.md): `Pagination`, `CrudPanel`, `DataTable`, `VirtualList`
+- [JSON Endpoints and Validation](https://raw.githubusercontent.com/lynjsx/lyn-dart/main/docs/endpoints.md): `@Route`, `LynRequest`, `LynResponse`, `validate()`, CORS
+- [Database](https://raw.githubusercontent.com/lynjsx/lyn-dart/main/docs/database.md): SQLite, query builder, `Schema`, `Migrator`, `Model`
+- [Cache](https://raw.githubusercontent.com/lynjsx/lyn-dart/main/docs/cache.md): `LynCache`, stores, `Outbound.send`
+- [Uploads and Storage](https://raw.githubusercontent.com/lynjsx/lyn-dart/main/docs/uploads-and-storage.md): `UploadedFile`, `LocalDisk`, `S3Disk`, signed links
+- [Mail](https://raw.githubusercontent.com/lynjsx/lyn-dart/main/docs/mail.md): `Mailer`, transports, `Mailer.fake()`
+- [Auth, Permissions and Middleware](https://raw.githubusercontent.com/lynjsx/lyn-dart/main/docs/auth-and-middleware.md): sign-in, which guard works where, roles, sessions, tokens, OAuth
+- [Admin Console](https://raw.githubusercontent.com/lynjsx/lyn-dart/main/docs/admin.md): `/_lyn/admin`, `@Admin`, its API, Permission Objects
+- [Security](https://raw.githubusercontent.com/lynjsx/lyn-dart/main/docs/security.md): what to check first, headers, proxies
+- [Live Updates](https://raw.githubusercontent.com/lynjsx/lyn-dart/main/docs/live.md): `live()`, `Live.allow`, `liveNotify`
+- [Jobs and Schedules](https://raw.githubusercontent.com/lynjsx/lyn-dart/main/docs/queue-and-schedule.md): `LynQueue`, `dispatch`, `LynSchedule`, `LynEvents`
+- [Microservices](https://raw.githubusercontent.com/lynjsx/lyn-dart/main/docs/microservices.md): `@Service`, `LYN_SERVICE`, signed calls
+- [Hot Reloading](https://raw.githubusercontent.com/lynjsx/lyn-dart/main/docs/hot-reloading.md): what is picked up, errors
+- [Lyn Studio](https://raw.githubusercontent.com/lynjsx/lyn-dart/main/docs/studio.md): `/_lyn/studio` and its API
+- [Editors](https://raw.githubusercontent.com/lynjsx/lyn-dart/main/docs/editors.md): `lynd lsp`, VS Code, Neovim, Helix
+- [Testing](https://raw.githubusercontent.com/lynjsx/lyn-dart/main/docs/testing.md): `AppTester`
+- [Building and Deploying](https://raw.githubusercontent.com/lynjsx/lyn-dart/main/docs/building-and-deploying.md): binary, files to copy, production mode
+- [Limits](https://raw.githubusercontent.com/lynjsx/lyn-dart/main/docs/limits.md): what does not work in 0.8.1

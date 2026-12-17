@@ -1,73 +1,138 @@
 # Lyn Dart (`.lynd`)
 
-**Write your entire web app in Dart.** Zero JavaScript frameworks, zero npm build step for app developers, zero external Dart runtime dependencies.
+Write a web app in Dart: pages, the parts that react in the browser, and server functions, together in `.lynd` files. The server renders
+HTML. Event handlers are translated to JavaScript, and a handler that calls a server function makes the HTTP request for you. Lyn Dart needs
+Dart 3.5 or newer and has no package dependencies.
 
-`lyn-dart` brings the full architecture, security hardening baseline (`H-01`..`H-35`), reactivity model, RPC layer, Realtime `live()` engine, Granular RBAC Permission Objects, Application Admin Console (`/_lyn/admin`), Lyn Studio (`/_lyn/studio`), Microservices Mesh (`--split`), and zero-dependency full-stack batteries of `phpeir` (Lyn) to **Dart 3.5+** with the **`.lynd`** file extension.
+**Version 0.8.1 is a preview.** Some parts don't work yet, and some guards aren't checked everywhere. Read [Limits](docs/limits.md) and
+[Security](docs/security.md#check-these-first) before you put an app online.
 
-## Key Features
+Lyn Dart belongs to the [LynJSX](https://lynjsx.com) family, with the same ideas for other languages.
 
-- **`.lynd` Single-File Full-Stack Components**: Write Dart functions returning HTML/JSX directly. Static components ship **0 bytes of JavaScript**.
-- **Fine-Grained Reactivity**: `state()`, `context()` (with `serverOnly`/`allow`/`guard`/`strict` policies), `live()` (1-arg auto-tracked DB reads or 2-arg channel subscriptions), `call()` (handle or Dart 3 record destructuring with upload progress), derived locals, and automatic minimal state projection (`sendOnly`).
-- **Automatic RPC (`/_lyn/rpc`)**: Call server Dart functions directly from browser event handlers with strict JSON/CSRF checks, 1 MB body cap, JSON depth cap (64), 100-call batching, strict parameter coercion, `@Auth`, `@RateLimit`, `@Permission`, and `@Middleware`.
-- **Zero External Dart Dependencies**: Pure Dart SDK (`dart:io`, `dart:ffi`, `dart:isolate`, `dart:typed_data`) including:
-  - **Real SQLite3 via `dart:ffi`** (`Db`, `Query`, `Schema`, `Migrator`, ActiveRecord `Model` with fail-closed `guarded = ['*']` & batched `withRelations`)
-  - **Pure-Dart Cryptography**: SHA-1/256/512, HMAC-SHA256, PBKDF2-HMAC-SHA256 (600,000 iterations), CSPRNG, constant-time compare, and **RFC 8032 Ed25519**
-  - **Auth & OAuth 2.0 PKCE**: Session auth with rotation/invalidation, stateless `typ`/`aud`-bound tokens with persistent `FileTokenRevocations`, PKCE S256 for GitHub/Google/Discord/Microsoft with verified-only emails
-  - **Granular RBAC & Permission Objects**: 7-table SQL engine + in-memory fallback, wildcards (`*`, `prefix.*`), OR syntax (`a|b`), `<button permission="tasks.delete">` SSR/JS gating without leaking DOM attributes, Effective Access Inspector
-  - **Application Admin Console (`/_lyn/admin`)**: Fail-closed in production, auto-discovers `@Admin` functions/endpoints & `AdminRegistry` into 9 typed renderers (`table`, `stats`, `chart`, `log`, `detail`, `form`, `import`, `action`, `custom`), CSV import/export, and full RBAC manager
-  - **Lyn Studio (`/_lyn/studio`)**: Loopback-only dev dashboard (Routes, DB Explorer, Migrations, Queue, Profiler, Impersonation, Mesh, UI Kit, Diagnostics) with DNS-rebinding & cross-site protection
-  - **Full-Stack Batteries**: `Cache` (Memory/File/TCP RESP2 Redis), `Storage` (`LocalDisk` with symlink containment + signed URLs, pure-Dart AWS SigV4 `S3Disk`), `Mailer` (mandatory-STARTTLS SMTP with CR/LF dot-stuffing, Resend/Postmark/Mailgun HTTP API, 0600 `LogMailTransport`, `Mailer.fake()`), `Live` (deny-by-default channels, ETag 304, SSE `?stream=1`, Redis/Mercure), `LynQueue` (priority, delay, `uniqueKey`, backoff, dead-letter, live progress), `LynSchedule` (5-field cron + overlap lock), `Mesh` & `ServiceAuth` (HMAC/Ed25519 + default-ON replay cache + fresh token per retry), `UiKit`, LSP 3.17 (`lynd lsp`), `AppTester` & `BrowserSession`
-- **Security Hardening Baseline (`H-01`..`H-35`)**: Default `SecurityHeaders` (including COOP), versionless `/_lyn/health`, open-redirect & CRLF guards, dotfile hiding (except `.well-known`), prototype-pollution-safe runtime helpers, compile-time rejection of `onclick={...}` and `srcdoc={...}`, magic-byte upload MIME sniffing, and `Outbound` redirect blocking.
+## An example
 
-## Quick Start
+```dart
+// bootstrap.dart
+import 'package:lyn_dart/lyn_dart.dart';
 
-```bash
-# Scaffold a new .lynd app
-./bin/lynd new my-app
-cd my-app
-
-# Run live hot-reloading dev server + Studio + Admin
-../bin/lynd serve
+void bootstrap(LynApp app) {
+  Db.connect('sqlite:${app.config.root}/notes.sqlite');
+  Schema.create('notes', (t) {
+    t.id();
+    t.string('body', 140);
+  });
+  Live.allow('table:notes');
+}
 ```
 
-## CLI Commands (`lynd`)
+```dart
+// ui/pages/index.lynd
+List<Dict> listNotes() => Db.table('notes').orderBy('id', 'DESC').limit(50).get();
 
-```bash
-lynd new <name> [--minimal|--api|--saas]   # Scaffold a .lynd project
-lynd serve [--port 8080] [--split]         # Live Isolate hot-reload server (or microservice mesh)
-lynd check [dir]                           # Compile & validate all .lynd files
-lynd list [dir]                            # Print discovered pages, endpoints & RPCs
-lynd build [dir] [--out build/]            # Emit standalone AOT-compilable Dart bundle
-lynd migrate[:status|:rollback]            # Run or inspect database migrations
-lynd queue:work|failed|retry               # Process or manage durable background jobs
-lynd schedule:list|run                     # Inspect or execute due cron tasks
-lynd ui:list|add|crud|export|install       # Built-in UI Kit scaffolding & bundles
-lynd service:keygen [service]              # Generate Ed25519 service mesh keypair
-lynd split:plan [dir]                      # Inspect @Service microservice topology
-lynd lsp                                   # Start LSP 3.17 language server on stdio
+void addNote(String body) {
+  Db.table('notes').insert(validate({'body': body}, {'body': 'required|min:2|max:140'}));
+}
+
+LynNode Index() {
+  Page.title('Notes');
+  List<dynamic> notes = live(listNotes());
+  var draft = state('');
+  var error = state('');
+
+  return (
+    <main>
+      <h1>Notes</h1>
+      <form onSubmit={(e) {
+        e.preventDefault();
+        try {
+          addNote(draft);
+          notes = listNotes();
+          draft = '';
+          error = '';
+        } catch (err) {
+          error = get(fieldErrors(err), 'body', err.message);
+        }
+      }}>
+        <input value={draft} onInput={(e) { draft = e.target.value; }} />
+        <button>Add</button>
+      </form>
+      <p class="error">{error}</p>
+      <ul>{notes.map((n) => <li key={n['id']}>{n['body']}</li>).toList()}</ul>
+    </main>
+  );
+}
 ```
 
-## Showcase Examples (1:1 `phpeir` Parity)
+```json
+{ "title": "Notes", "navigation": "ssr", "bootstrap": "bootstrap.dart" }
+```
 
-- [`examples/site`](examples/site) — **Tea shop** (persistent SPA `Layout` with Light/Dark theme & shared `context('cart')`, 0-byte-JS `/about` page, query-string sort/filter on `/products`, `/products/tea` redirect, dynamic `/products/{sku}`, custom `NotFound`, `@Admin`)
-- [`examples/kanban`](examples/kanban) — **SprintFlow** (full SQLite Agile Kanban workspace: 3 projects, 6 demo personas, 5 sprints, 26 tasks, drag-and-drop reordering, WIP limits, checklists, comments, file attachments, Mailer digest, Cron schedule, Queue auto-balance & CSV export, Granular RBAC `<button permission="...">`, `/_lyn/admin` console views)
-- [`examples/roster`](examples/roster) — **ShiftGrid** (full hospital shift scheduler: 5 departments, 12 staff, 46 shifts incl. open shifts, live conflict/clopening/overtime detection, 1-click open-shift claiming, Swap & Time-Off approvals, Queue Auto-Fill & Payroll CSV export, built-in US/PH/GB + Nager.Date holiday badges, Coverage heatmap)
-- [`examples/coop`](examples/coop) — **BayaniCoop** (full multi-purpose cooperative portal across 15 pages: Auth/Signup/Pending + 6 demo personas, Dashboard, Balance View + CSV export + Cooperative Balance Sheet, Savings & CBU + Dividends, Configurable Loans & Co-Makers + Live Amortization Calculator, Appliance Loans, Coop Mart Online Store, Live Raffle Draws, 5-section Approvals Queue, Employees & Config, Board of Directors Quorum Voting, Revolving Petty Cash, and `/api/v1/*` JSON API)
+- `listNotes` and `addNote` run on the server. The handler calls `addNote` as if it were local.
+- `live(...)` asks again when the table changes, so a note added in one window shows up in the others.
+- The page works as HTML before any script runs.
 
-## Testing
+## Quickstart
 
 ```bash
-dart analyze lib/ bin/ test/
-dart run test/run_all.dart
+git clone https://github.com/lynjsx/lyn-dart
+cd lyn-dart && dart pub get
+export PATH="$PWD/bin:$PATH"
+
+cd .. && lynd new hello && cd hello
+lynd serve                # http://127.0.0.1:8080
 ```
+
+Then set `"navigation"` to `"ssr"` in `lyn.json`, as [Getting Started](docs/getting-started.md) explains. To look at one of the
+[example apps](examples), start it with `--dir`, from the repository's folder:
+
+```bash
+lynd serve --dir examples/kanban --port 8764
+```
+
+| Example | |
+| --- | --- |
+| [`examples/site`](examples/site) | A small tea shop: pages, a layout, a cart |
+| [`examples/kanban`](examples/kanban) | A project board with SQLite, drag and drop, uploads, jobs |
+| [`examples/roster`](examples/roster) | Shift planning for a hospital |
+| [`examples/coop`](examples/coop) | A portal for a cooperative: members, loans, a shop |
+
+## What is in it
+
+| Part | | Guide |
+| --- | --- | --- |
+| Components | `state()`, derived values, `context()`, `call()`, drag and drop. Pages without interactive parts can do without scripts | [Components](docs/components.md) |
+| Pages | Files as URLs, parameters, nested layouts, titles, 404 | [Pages](docs/pages.md) |
+| Server functions | Called from handlers, with checked arguments, `@Auth` and `@RateLimit` | [Components](docs/components.md#server-functions) |
+| Endpoints | `@Route`, uploads, `validate()`, CORS | [Endpoints](docs/endpoints.md) |
+| Database | SQLite without a package: queries, tables, migrations, models | [Database](docs/database.md) |
+| Auth | Passwords, sessions, tokens, OAuth, roles and permissions in markup: `<button permission="tasks.delete">`, `isAllowed('…')` | [Auth](docs/auth-and-middleware.md) |
+| Live updates | `live()` with channels that are closed until you open them | [Live Updates](docs/live.md) |
+| Background work | Jobs with progress, a cron-like schedule | [Jobs](docs/queue-and-schedule.md) |
+| Storage, mail, cache | Local disk and S3, SMTP and HTTP services, memory, files and Redis | [Storage](docs/uploads-and-storage.md), [Mail](docs/mail.md), [Cache](docs/cache.md) |
+| Admin console | `/_lyn/admin`: functions marked `@Admin`, CSV import and export, roles and Permission Objects. Its pages don't work in 0.8.1; its API does | [Admin Console](docs/admin.md) |
+| Tools | `AppTester`, a language server, Studio, one binary for production | [Testing](docs/testing.md), [Editors](docs/editors.md), [Studio](docs/studio.md), [Deploying](docs/building-and-deploying.md) |
 
 ## Documentation
 
-- [Documentation Index](docs/README.md)
-- [Getting Started](docs/getting-started.md)
-- [Components & Reactivity](docs/components.md)
-- [Security Architecture (H-01..H-35)](docs/security.md)
-- [Application Admin Console & Granular RBAC](docs/admin.md)
-- [Microservices Mesh & ServiceAuth](docs/microservices.md)
-- [Security Policy](SECURITY.md)
-- [LLM Reference](llms.txt)
+- Start: [Getting Started](docs/getting-started.md), [Snippets](docs/snippets.md), [Command Line](docs/cli.md)
+- Pages and components: [Components](docs/components.md), [Pages, Layouts and Navigation](docs/pages.md), [Shared Context](docs/context.md),
+  [Dart in the Browser](docs/browser-stdlib.md), [UI Components](docs/ui-components.md)
+- Server: [JSON Endpoints and Validation](docs/endpoints.md), [Database](docs/database.md), [Cache](docs/cache.md),
+  [Uploads and Storage](docs/uploads-and-storage.md), [Mail](docs/mail.md),
+  [Auth, Permissions and Middleware](docs/auth-and-middleware.md), [Admin Console](docs/admin.md), [Security](docs/security.md)
+- Live and background: [Live Updates](docs/live.md), [Jobs and Schedules](docs/queue-and-schedule.md),
+  [Microservices](docs/microservices.md)
+- Working with it: [Hot Reloading](docs/hot-reloading.md), [Lyn Studio](docs/studio.md), [Editors](docs/editors.md),
+  [Testing](docs/testing.md), [Building and Deploying](docs/building-and-deploying.md), [Limits](docs/limits.md)
+
+For AI assistants there is [llms.txt](llms.txt).
+
+## Working on Lyn Dart
+
+```bash
+dart analyze lib/ bin/ test/
+dart run test/run_all.dart      # needs Node.js; also compiles the code in the guides
+npm ci && npm run build         # only after changing runtime/
+```
+
+Report security problems as described in [SECURITY.md](SECURITY.md). Lyn Dart is under the license in [LICENSE](LICENSE).

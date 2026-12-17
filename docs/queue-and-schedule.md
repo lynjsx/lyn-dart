@@ -1,0 +1,171 @@
+# Jobs and Schedules
+
+## Background jobs
+
+A job runs after the answer has been sent, so the visitor doesn't wait. Register the jobs and run the queue in the bootstrap file:
+
+```dart
+// bootstrap.dart
+import 'dart:async';
+import 'package:lyn_dart/lyn_dart.dart';
+
+void bootstrap(LynApp app) {
+  LynQueue.register('export', (job) async {
+    final year = job.payload['year'];
+    job.progress(10, 'Reading $year');
+    await Future.delayed(const Duration(seconds: 1));
+    job.progress(80, 'Writing');
+    await Future.delayed(const Duration(seconds: 1));
+    return {'rows': 120};
+  });
+  Live.allow('job:*', (request) => true); // see "Who may watch"
+
+  var working = false;
+  Timer.periodic(const Duration(seconds: 1), (_) async {
+    if (working) return;
+    working = true;
+    try {
+      await LynQueue.work();
+    } finally {
+      working = false;
+    }
+  });
+}
+```
+
+```dart
+// ui/pages/exports.lynd
+String startExport(int year) => dispatch('export', {'year': year}, uniqueKey: 'export:$year');
+
+LynNode Exports() {
+  return (<button onClick={() { navigate('/exports/' + startExport(2026)); }}>Export 2026</button>);
+}
+
+@Route('/exports/{id}')
+LynNode ExportStatus(String id) {
+  var job = live('job:$id', jobProgress(id) ?? <String, dynamic>{});
+  return (
+    <main>
+      <progress max="100" value={toInt(get(job, 'progress'))}></progress>
+      <p>{get(job, 'status')}</p>
+      <p>{get(job, 'message')}</p>
+      <p>{get(job, 'status') == 'completed' ? 'Rows: ' + str(get(get(job, 'result'), 'rows')) : ''}</p>
+    </main>
+  );
+}
+```
+
+**The queue must run in the app's own process**, as the timer above does. `lynd queue:work`, `queue:status`, `queue:failed` and
+`queue:retry` start a process that knows neither your jobs nor your handlers, so `queue:work` always prints `Processed 0 job(s).`
+
+**Jobs don't survive a restart.** They are run from memory. With a database, rows are written to `_lyn_jobs` too, but are never read back
+to be run. A job with a `uniqueKey` that was waiting when the process stopped even blocks that key: the next `dispatch` finds the old row
+and returns its id without running anything. Clear waiting rows when the app starts:
+
+```dart
+if (Db.hasConnection && Schema.hasTable('_lyn_jobs')) {
+  Db.table('_lyn_jobs').whereIn('status', ['pending', 'running']).delete();
+}
+```
+
+### Dispatching
+
+`dispatch(name, payload)` in `.lynd` files, `LynQueue.dispatch(name, payload)` elsewhere. It returns the job's id.
+
+| Option | Meaning |
+| --- | --- |
+| `queue: 'mail'` | A named queue. `LynQueue.work(queue: 'mail')` runs only that one |
+| `priority: 10` | Higher first |
+| `delaySeconds: 60` | Not before then |
+| `uniqueKey: 'export:2026'` | While such a job waits or runs, returns its id instead of adding another |
+| `maxAttempts: 5`, `ownerId: '7'` | Only with `LynQueue.dispatch`. The default is 3 attempts |
+
+The payload is a map of JSON values. `LynQueue.work(maxJobs: 50)` runs the jobs that are due, one after another, and returns how many. Dart
+code shares one thread: a job that computes for seconds without `await` holds up every request.
+
+### Failures
+
+A job that throws is tried again after 2 seconds, then 4. After the last attempt its status is `failed`. `LynQueue.failed()` lists those,
+`LynQueue.retry(id)` runs one again, and `LynQueue.forget(id)` drops it. A job without a handler waits forever and isn't reported.
+
+A failure sends no live event, so a page that watches the job keeps its last state until it is reloaded. Catch errors in the handler and
+report them with `job.progress(100, 'Failed: …')` if people wait for the result.
+
+### Progress
+
+`job.progress(percent, message)` stores the progress and sends it to the channel `job:<id>`. `jobProgress(id)` is a map with `status`
+(`pending`, `running`, `completed`, `failed`), `progress`, `message`, `result` (what the handler returned) and `ownerId`, or `null` for an
+unknown job. The status stays `pending` until the first `job.progress`.
+
+In `live('job:$id', jobProgress(id) ?? <String, dynamic>{})` keep the last part: without it the page tries to call `jobProgress` on the
+server and fails.
+
+### Who may watch
+
+The example lets anyone who knows an id watch. Ids are random, but results may be private. Give the job an owner and check it:
+
+```dart
+LynQueue.registerJobGuard((jobId, ownerId) => ownerId != null && ownerId == '${Auth.user()?['id']}');
+final id = LynQueue.dispatch('export', {'year': 2026}, ownerId: '${Auth.user()?['id']}');
+print(id);
+```
+
+In the page, `LynQueue.isOwner(id, userId)` answers the same question.
+
+## Schedules
+
+```dart
+// lib/schedule.dart
+import 'dart:async';
+import 'package:lyn_dart/lyn_dart.dart';
+
+void startSchedule() {
+  LynSchedule.call('prune-events', '0 * * * *', () => Live.prune(3600));
+  LynSchedule.call('daily-report', '30 8 * * 1-5', () async {
+    await Mailer.send(MailMessage()..from('a@example.com')..to('b@example.com')..subject('Report')..text('…'));
+  }, withoutOverlapping: true);
+  LynSchedule.job('export', '@daily', payload: {'year': 2026});
+
+  Timer.periodic(const Duration(minutes: 1), (_) async {
+    try {
+      await LynSchedule.runDue();
+    } catch (error) {
+      print('schedule: $error');
+    }
+  });
+}
+```
+
+Call `startSchedule()` from the bootstrap file. Like the queue, this must run in the app: `lynd schedule:run` and `lynd schedule:list`
+don't load your app, so they find no tasks.
+
+| Expression | When |
+| --- | --- |
+| `*/15 * * * *` | Every 15 minutes |
+| `30 8 * * 1-5` | 8:30 on weekdays |
+| `0 0 1 * *` or `@monthly` | Midnight on the first of the month |
+| `@hourly`, `@daily`, `@weekly`, `@yearly` | |
+
+The fields are minute, hour, day of the month, month and weekday (0 and 7 are Sunday), with lists (`1,15`), ranges (`1-5`) and steps
+(`*/10`). Names like `mon` aren't known. When both the day of the month and the weekday are given, both must match, unlike in cron. Times
+are the server's local time.
+
+`runDue` runs each task whose minute it is, one after another. Call it once a minute. If a task throws, the ones after it in that minute
+don't run, so catch errors inside tasks. `withoutOverlapping: true` skips a task that is still running; with several processes also call
+`LynSchedule.setLockDirectory(path)`.
+
+`LynSchedule.call(name, expression, function)` runs a function, `job(name, expression)` dispatches a job, and
+`command('pg_dump', ['shop'], expression)` starts a program.
+
+With several processes of the app, each one runs the schedule. Start it in one only, for example when an environment variable is set.
+
+## Events inside the app
+
+`LynEvents` lets one part of the app react to another:
+
+```dart
+LynEvents.on('order.paid', (order) => print('Send a receipt for ${order['id']}'));
+await LynEvents.emit('order.paid', {'id': 7});
+```
+
+Listeners run in order, in the same request; an exception in one stops the rest. `once` listens for one event, `off` removes a listener.
