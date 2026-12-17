@@ -18,6 +18,7 @@ const flowCases = <String, String>{
   'SwitchStatement': "var label = ''; switch (n) { case 0: label = 'zero'; break; case 1 || 5: label = m ? 'one m' : 'one'; default: label = other; } $_end",
   'SwitchExpression': "final label = switch (n) { 0 => 'zero', > 0 && < 2 when m => 'one m', 1 => 'one', _ => other }; $_end",
   'SwitchMarkup': "return VIEW<{switch (n) { 0 => <b>zero</b>, 1 => <i>one</i>, _ => null }}>VIEW;",
+  'TextAfterValue': "return VIEW<{n} items, {m ? 'on' : 'off'} now, {rows.length} rows>VIEW;",
   'StaticLoop': "var sum = 0; for (final r in rows) { sum += r as int; } final label = n > 0 ? sum : 0; $_end",
   'Handler': "var label = 'a'; if (n > 0) { label = 'b'; } var got = state('-'); "
       "return <section><button id=\"inc\" onClick={() { n = (n + 1) % 3; got = label; }}>inc</button>"

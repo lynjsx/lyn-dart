@@ -16,6 +16,8 @@
 - `var tasks = live('kanban:board', listTasks());` or 1-arg auto-tracked `var rows = live(listTasks());`
 - `final req = call('uploadFile');` or Dart 3 record destructuring: `final (data, status, error, loading, run, progress) = call('save');`
 - Derived locals: `final total = items.length;` (automatically recomputed in JS)
+- `if`/`else`, `switch`, early returns, `?:` in the body follow state in the browser. A condition without state (`if (!isAdmin) return ...`, `isAdmin && open`) is decided by the server, and what only the other side reads is not in the page.
+- Compile errors (with a fix in the message): locals that state changes in a loop or with `.add()`, returns in a loop that state decides, server functions in markup that re-renders, components inside markup that re-renders.
 - Page API: `Page.title(...)`, `Page.stylesheet('/app.css')`, `Page.head(...)`, `Page.status(404)`, `Page.redirect('/login')`, `Page.path`, `Page.query('q')`, `Page.param('id')`
 - Navigation: `navigate('/next', shallow: true, replace: false)`
 - RBAC in JSX: `<button permission="tasks.delete" onClick={...}>Delete</button>` (gating enforced in SSR + JS, `permission` attribute never leaked to HTML).

@@ -1,6 +1,7 @@
 /// Conditions in a component's body: what the browser shows in every state, what a page gives away, and what is refused.
 library;
 
+import 'dart:io';
 import 'package:lyn_dart/lyn_dart.dart';
 import 'flow_cases.dart';
 import 'flow_harness.dart';
@@ -52,6 +53,20 @@ void registerFlowTests() {
         expect(e.line, 6);
       });
     }
+
+    test('Page.redirect() in an if follows the state, and gives its target only to who can get there', () {
+      final js = _compile("if (n > 1 && admin) Page.redirect('/to/\$secret'); return VIEW<{n}>VIEW;").jsComponents['Box']!;
+      expectContains(js, 'kind: "redirect", fn: (s, p) => { if (((s.n > 1) && p.admin)) { return ("/to/" + String(p.secret)); } return null; return null; }');
+    });
+
+    test('the components in docs/components.md compile', () {
+      final docs = File('docs/components.md').readAsStringSync();
+      final code = RegExp(r'```dart\n(.*?)```', dotAll: true).allMatches(docs).map((m) => m[1]!).where((c) => c.contains('LynNode'));
+      expectTrue(code.length >= 3);
+      for (final c in code) {
+        FileCompiler.compileSource(c, file: 'docs.lynd', extraServerFns: const {'loadMessages', 'loadSalaries'});
+      }
+    });
 
     test('an if on props alone, without state, adds no JavaScript', () {
       final cf = FileCompiler.compileSource('''
