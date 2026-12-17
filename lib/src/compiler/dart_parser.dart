@@ -301,7 +301,8 @@ class DartParser {
   Stmt? _declaration(int from) {
     final at = _i;
     final modifiers = <String>{};
-    while (const {'final', 'var', 'const', 'late'}.contains(_text) && _peek().type != _T.end) {
+    // (`late` is a name too)
+    while (const {'final', 'var', 'const'}.contains(_text) || _is('late') && _peek().type == _T.ident) {
       modifiers.add(_text);
       _i++;
     }

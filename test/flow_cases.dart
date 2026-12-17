@@ -1,0 +1,127 @@
+/// Bodies for [FlowApp]: every way to write a condition. VIEW<x>VIEW is markup with x and the buttons.
+library;
+
+const _end = r'return VIEW<{label}>VIEW;';
+
+const flowCases = <String, String>{
+  // Values
+  'Assigned': "String label = 'zero'; if (n > 0) { label = 'some'; } $_end",
+  'IfElse': "String label; if (n > 1) { label = 'two'; } else if (n == 1) label = 'one'; else { label = 'zero \$m'; } $_end",
+  'Nested': "var label = 'a'; if (m) { if (n > 0) { label = 'b'; } else { label += '!'; } label = label + '?'; } $_end",
+  'Steps': "var label = '<'; if (n > 0) label += other; if (m) { label += 'm'; } label = '\$label>'; $_end",
+  'Counted': "var k = 0; if (n > 0) k++; if (m) { k += 10; } k--; final label = k * 2; $_end",
+  'Markup': "var label = <b>none</b>; if (n > 0) { label = <i>{n} of {rows.length}</i>; } $_end",
+  'StaticMarkup': "final button = <button id=\"x\" onClick={() { n = 2; }}>set</button>; final label = <b>{other}{button}</b>; $_end",
+  'Ternaries': "final label = m ? (n > 0 ? 'x\$n' : other) : n == 0 ? null : 'z'; $_end",
+  'SwitchStatement': "var label = ''; switch (n) { case 0: label = 'zero'; break; case 1 || 5: label = m ? 'one m' : 'one'; default: label = other; } $_end",
+  'SwitchExpression': "final label = switch (n) { 0 => 'zero', > 0 && < 2 when m => 'one m', 1 => 'one', _ => other }; $_end",
+  'SwitchMarkup': "return VIEW<{switch (n) { 0 => <b>zero</b>, 1 => <i>one</i>, _ => null }}>VIEW;",
+  'StaticLoop': "var sum = 0; for (final r in rows) { sum += r as int; } final label = n > 0 ? sum : 0; $_end",
+  'Handler': "var label = 'a'; if (n > 0) { label = 'b'; } var got = state('-'); "
+      "return <section><button id=\"inc\" onClick={() { n = (n + 1) % 3; got = label; }}>inc</button>"
+      "<button id=\"tog\" onClick={() { m = !m; }}>tog</button><p>{label}</p></section>;",
+  'Function': "String word(int k) { if (k == 0) return 'none'; return k > 1 ? 'many' : 'one'; } final label = word(n) + word(m ? 2 : 0); $_end",
+
+  // Returns
+  'EarlyReturn': "if (n > 1) return VIEW<many>VIEW; return VIEW<{n}>VIEW;",
+  'BothReturn': "if (m) { return VIEW<on {n}>VIEW; } else { return VIEW<off <b>{n}</b>>VIEW; }",
+  'NestedReturns': "if (m) { if (n == 0) return VIEW<a>VIEW; if (n == 1) { return VIEW<b>VIEW; } } final late = n * 10; return VIEW<c {late}>VIEW;",
+  'ReturnTernary': "return n > 0 ? VIEW<some>VIEW : VIEW<none>VIEW;",
+  'ReturnSwitch': "switch (n) { case 0: return VIEW<zero>VIEW; case 1: return VIEW<one>VIEW; default: return VIEW<more {m}>VIEW; }",
+  'ReturnSwitchExpression': "return switch (n) { 0 => VIEW<zero>VIEW, _ => VIEW<{other}>VIEW };",
+  'ReturnLocal': "final body = VIEW<{n} {m}>VIEW; return body;",
+  'StaticReturns': "if (admin) return VIEW<admin {n}>VIEW; if (rows.isEmpty) return VIEW<empty>VIEW; return VIEW<guest {m}>VIEW;",
+  'StaticTernary': "return admin ? VIEW<admin {n}>VIEW : VIEW<guest {m}>VIEW;",
+  'ReturnInLoop': "for (final r in rows) { if (r == 2) return VIEW<found {r} {n}>VIEW; } return VIEW<none>VIEW;",
+  'Fragment': "if (n == 1) return (<><button id=\"inc\" onClick={() { n = 2; }}>x</button><button id=\"tog\" onClick={() { m = !m; }}>y</button>one</>); return VIEW<{n}>VIEW;",
+
+  // The page
+  'Title': "Page.title('none'); if (n > 0) { Page.title('n is \$n'); } return VIEW<x>VIEW;",
+  'TitleAfterReturn': "Page.title('first'); if (n > 1) return VIEW<many>VIEW; Page.title('then \$n'); return VIEW<few>VIEW;",
+  'TitleGuarded': "if (!admin) return VIEW<denied {n}>VIEW; Page.title('for \$secret \$n'); return VIEW<{secret}>VIEW;",
+  'TitleComputed': "Page.title(rows.map((r) => 'r\$r').join()); if (n > 0) Page.title('n'); return VIEW<x>VIEW;",
+
+  // What only some may see
+  'Inline': "return VIEW<{admin && n > 0 ? secret : 'no'}>VIEW;",
+  'InlineOther': "return VIEW<{n > 0 && admin ? secret : 'no'}>VIEW;",
+  'InlineOr': "return VIEW<{!admin || n == 0 ? 'no' : secret}>VIEW;",
+  'InlineMarkup': "return VIEW<{n > 0 ? (admin ? <b>{secret}</b> : <i>{other}</i>) : null}>VIEW;",
+  'InlineAnd': "return VIEW<{[if (admin && n > 0) secret, if (m) 'm'].join(',')}>VIEW;",
+  'Compared': "final code = admin ? secret : 'x'; return VIEW<{n > 0 && admin && code == secret ? 'same' : 'no'}>VIEW;",
+  'Denied': "if (!admin) return VIEW<denied>VIEW; if (n > 0) return VIEW<{secret}>VIEW; return VIEW<open>VIEW;",
+  'DeniedLater': "if (n > 0 && !admin) return VIEW<denied>VIEW; if (n > 0) return VIEW<{secret}>VIEW; return VIEW<closed>VIEW;",
+  'DeniedElse': "if (n > 0 && !admin) { return VIEW<denied>VIEW; } else if (n > 0) { return VIEW<{secret}>VIEW; } return VIEW<closed>VIEW;",
+  'AskedTwice': "var label = 'no'; if (n > 0 && !admin) { label = 'denied'; } else if (n > 0) { label = secret; } $_end",
+  'AskedTwiceOtherwise': "var label = 'no'; if (n > 0) { if (!admin) { return VIEW<denied>VIEW; } } if (0 < n) { label = secret; } $_end",
+  'Opposite': "if (n == 0 || admin) { } else { return VIEW<denied>VIEW; } return VIEW<{n != 0 ? secret : 'zero'}>VIEW;",
+  'MixedReturn': "if (admin && n > 0) return VIEW<{secret}>VIEW; return VIEW<{other}>VIEW;",
+  'StaticValue': "var label = 'no'; if (admin) { label = secret; } return VIEW<{n > 0 ? label : '-'}>VIEW;",
+
+  // A condition in a local
+  'Flag': "final show = admin && n > 0; if (show) return VIEW<{secret}>VIEW; return VIEW<no>VIEW;",
+  'FlagNot': "final hide = !admin || n == 0; if (!hide) return VIEW<{secret}>VIEW; return VIEW<no>VIEW;",
+  'FlagNotBoth': "if (!(!admin || n == 0)) return VIEW<{secret}>VIEW; return VIEW<no>VIEW;",
+  'FlagOfFlag': "final a = admin; final b = a && m; final show = b && n > 0; return VIEW<{show ? secret : 'no'}>VIEW;",
+  'FlagAssigned': "var show = false; if (admin) { show = n > 0; } var label = 'no'; if (show) { label = secret; } $_end",
+  'FlagElse': "bool show; if (admin) { show = n > 0; } else { show = false; } var label = 'no'; if (show) { label = secret; } $_end",
+  'FlagReset': "var show = n > 0; if (!admin) { show = false; } var label = 'no'; if (show) { label = secret; } $_end",
+  'FlagSteps': "var show = n > 0; show = show && admin; var label = 'no'; if (show) { label = secret; } $_end",
+  'FlagAndAssign': "var show = n > 0; show &= admin; var label = 'no'; if (show) { label = secret; } $_end",
+  'FlagHide': "var hide = false; if (!admin) { hide = true; } else if (n == 0) { hide = true; } var label = 'no'; if (!hide) { label = secret; } $_end",
+  'FlagEarly': "var show = n > 0; if (!admin) { show = false; } if (!show) { return VIEW<{n}>VIEW; } final label = secret; $_end",
+  'FlagTernary': "final show = admin ? n > 0 : false; final label = show ? secret : 'no'; $_end",
+  'FlagSwitch': "final show = switch (admin) { true => n > 0, _ => false }; final label = show ? secret : 'no'; $_end",
+  'FlagIsTrue': "final show = admin && n > 0; return VIEW<{show == true ? secret : 'no'}>VIEW;",
+  'FlagIsTrueSwapped': "final show = admin && n > 0; return VIEW<{true == show ? secret : 'no'}>VIEW;",
+  'FlagIsNotFalse': "final show = admin && n > 0; return VIEW<{show != false ? secret : 'no'}>VIEW;",
+  'FlagIsFalse': "final show = admin && n > 0; if (show == false) return VIEW<no>VIEW; return VIEW<{secret}>VIEW;",
+  'FlagNull': "bool? show; if (admin) { show = n > 0; } return VIEW<{show == null ? 'none' : show ? secret : 'no'}>VIEW;",
+  'FlagOrElse': "bool? show; if (admin) { show = n > 0; } return VIEW<{show ?? false ? secret : 'no'}>VIEW;",
+  'FlagNotNull': "String? label; if (admin && m) label = secret; return VIEW<{label != null ? label : 'no'}>VIEW;",
+  'StateIsTrue': "if (m == true && !admin) return VIEW<denied>VIEW; return VIEW<{m ? secret : 'no'}>VIEW;",
+  'Role': "final role = admin ? (n > 0 ? 'boss' : 'idle') : 'guest'; return VIEW<{role == 'boss' ? secret : role}>VIEW;",
+
+  // Conditions the server may not come to
+  'LateCondition': "if (n > 1) return VIEW<many>VIEW; if (admin) { return VIEW<{secret} {n}>VIEW; } return VIEW<guest {n}>VIEW;",
+  'LateCall': "final user = admin ? {'role': 'boss'} : null; if (n == 0) return VIEW<zero>VIEW; "
+      "if (user != null && user['role'] == 'boss') return VIEW<{secret}>VIEW; return VIEW<guest>VIEW;",
+  'GuardedByNull': "final user = admin ? {'name': secret} : null; return VIEW<{user != null && user['name']!.isNotEmpty && n > 0 ? user['name'] : 'no'}>VIEW;",
+  'Asked': "if (n > 0 && allow(admin)) return VIEW<{secret}>VIEW; return VIEW<b>VIEW;",
+  'AskedLate': "if (n == 1) return VIEW<one>VIEW; if (allow(admin) && m) return VIEW<{secret}>VIEW; return VIEW<{allow(!admin) && m ? other : 'b'}>VIEW;",
+  'ListInside': "return VIEW<{rows.map((r) => admin && r == n ? <b>{secret}{r}</b> : <i>{r}</i>)}>VIEW;",
+  'FieldsOnly': "final user = {'name': other, 'key': secret}; return VIEW<{m ? user['name'] : 'x'}{admin && m ? user['key'] : 'y'}>VIEW;",
+};
+
+/// What can't be followed: (the body, a part of the message)
+const flowErrors = <String, (String, String)>{
+  'changed in a loop': (
+    "var label = ''; for (final r in rows) { if (r == n) label = 'x'; } return VIEW<{label}>VIEW;",
+    'is changed in a loop'
+  ),
+  'a list that state adds to': ("final list = []; if (n > 0) { list.add(1); } return VIEW<{list.length}>VIEW;", 'is changed here'),
+  'return in a loop': ("for (final r in rows) { if (r == n) return VIEW<x>VIEW; } return VIEW<y>VIEW;", 'stands in a loop'),
+  'return in a try': ("if (n > 0) { try { return VIEW<x>VIEW; } catch (e) { } } return VIEW<y>VIEW;", 'stands in a "try"'),
+  'title in a loop': ("for (final r in rows) { Page.title('\$n'); } return VIEW<y>VIEW;", 'Page.title()'),
+  'computed after a return': (
+    "if (n > 0) return VIEW<x>VIEW; final data = loadIt(); return VIEW<{data}>VIEW;",
+    'loadIt() runs on the server'
+  ),
+  'a condition set after a return': (
+    "var ok = false; if (rows.isEmpty) { ok = admin; if (n > 0) return VIEW<x>VIEW; } else { return VIEW<z>VIEW; } "
+        "if (ok) return VIEW<a>VIEW; return VIEW<b>VIEW;",
+    'reads "ok"'
+  ),
+  'the server in markup': ("return VIEW<{loadIt() + n.toString()}>VIEW;", 'loadIt() runs on the server'),
+  'state after a return': ("if (n > 0) return VIEW<x>VIEW; var k = state(0); return VIEW<{k}>VIEW;", 'Move it above that return'),
+  'state in an if': ("if (admin) { var k = state(0); } return VIEW<x>VIEW;", 'top of a component'),
+  'state set by state': ("if (n > 0) { m = true; } return VIEW<x>VIEW;", '"m" is state'),
+  'a computed value set in a handler': (
+    "var label = 'a'; if (n > 0) label = 'b'; return <p><button onClick={() { label = 'c'; }}>{label}</button></p>;",
+    'is computed from state'
+  ),
+  'changed after its handler': (
+    "var label = 'a'; final button = <button onClick={() { print(label); }}>x</button>; label = 'b'; return <p>{button}{n}</p>;",
+    'after the handler'
+  ),
+  'a component that state chooses': ("if (n > 0) return <div><Other /></div>; return VIEW<x>VIEW;", '<Other> stands in markup'),
+};

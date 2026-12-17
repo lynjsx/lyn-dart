@@ -51,6 +51,9 @@ const errors = [];
 
 // Minimal faithful DOM shim supporting lyn.js, blocks.js, context.js, server.js, call.js, live.js
 class FakeNode {
+  static ELEMENT_NODE = 1;
+  static TEXT_NODE = 3;
+  static COMMENT_NODE = 8;
   constructor(nodeType, tagName, text) {
     this.nodeType = nodeType;
     this.tagName = tagName ? tagName.toUpperCase() : null;
@@ -81,7 +84,7 @@ class FakeNode {
   set className(v) { this.setAttribute('class', v); }
   get textContent() {
     if (this.nodeType === 3 || this.nodeType === 8) return this.nodeValue || '';
-    return this.childNodes.map(c => c.textContent).join('');
+    return this.childNodes.filter(c => c.nodeType !== 8).map(c => c.textContent).join('');
   }
   set textContent(v) {
     this.childNodes = [];
@@ -216,7 +219,7 @@ function parseSimpleHtml(str) {
     if (m[1] !== undefined) {
       parent.appendChild(new FakeNode(8, null, m[1]));
     } else if (m[4] !== undefined) {
-      parent.appendChild(new FakeNode(3, null, m[4]));
+      parent.appendChild(new FakeNode(3, null, m[4].replace(/&quot;/g,'"').replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&#0?39;/g,"'").replace(/&amp;/g,'&')));
     } else {
       const full = m[0];
       const tag = m[2].toLowerCase();
@@ -337,7 +340,7 @@ for (const s of document.querySelectorAll('script')) {
 }
 
 const flush = () => new Promise((r) => setTimeout(r, 15));
-const runTest = vm.runInContext('(async (flush) => {\n' + ${jsonEncode(scriptBody)} + '\n})', ctx);
+const runTest = vm.runInContext('(async (flush) => {\\n' + ${jsonEncode(scriptBody)} + '\\n})', ctx);
 const result = await runTest(flush);
 console.log(JSON.stringify({ ok: true, data: result ?? {}, errors }));
 ''';

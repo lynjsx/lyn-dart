@@ -391,6 +391,7 @@ class LynApp {
           () async {
             Page.status(defaultStatus);
             final ctx = ComponentContext(
+              defaultTitle: config.title,
               componentJsMap: _componentJs,
               componentLookup: (name, props) {
                 final fn = _components[name];
@@ -413,7 +414,6 @@ class LynApp {
 
             final doc = ctx.renderDocument(
               bodyHtml: bodyNode.html,
-              defaultTitle: config.title,
               navigation: config.navigation,
               layouts: route.layouts,
               csrfToken: Session.csrfToken(),

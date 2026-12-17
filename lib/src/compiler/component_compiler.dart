@@ -68,6 +68,8 @@ class ComponentCompiler {
   final Map<Object, int> _elementOf = Map.identity();
   final Map<JsxExpr, (String, int)> _slotOf = Map.identity();
 
+  bool _titleBefore = false;
+
   final Set<Val> _kept = Set.identity();
   final Map<Stmt, StringBuffer> _before = Map.identity();
   final Map<Stmt, StringBuffer> _after = Map.identity();
@@ -154,6 +156,7 @@ class ComponentCompiler {
       'final __lynState = <String, dynamic>{};',
       'final __lynLive = <String, dynamic>{};',
       'final __lynCapture = <String, dynamic>{};',
+      if (_titleBefore) "__lynCapture['__title'] = ComponentContext.title;",
       for (final d in declared) '$d;',
       for (final d in _flow.decisions)
         if (d.used && (_flow.valDecisions[d]?.everywhere ?? false)) '${d.name} = (${d.expr.text} as dynamic) == true;',
@@ -362,7 +365,9 @@ class ComponentCompiler {
           final p = titles.where((p) => identical(p.info.stmt, s)).firstOrNull;
           return p == null ? '' : 't = ${value(p)};';
         });
-        add('title', '(s, p) => { let t = null; $js return t; }');
+        // (the title from before this component: what the page has when none of these applies)
+        _titleBefore = true;
+        add('title', '(s, p) => { let t = p.__title; $js return t; }');
       }
     }
     for (final p in _flow.pages) {
@@ -871,7 +876,7 @@ class ComponentCompiler {
       final slot = _slotOf[node];
       if (slot == null) return ssr;
       final (kind, n) = slot;
-      return "Html.fragment([LynNode('<!--pe:$kind:$n-->'), $ssr${kind == 'b' ? ", LynNode('<!--/pe:b:$n-->')" : ''}])";
+      return "Html.fragment([LynNode('<!--pe:$kind:$n-->'), $ssr, LynNode('<!--/pe:$kind:$n-->')])";
     }
     final el = node as JsxElement;
     if (root && (el.isFragment || el.isComponent)) {

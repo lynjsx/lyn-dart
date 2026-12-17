@@ -103,6 +103,9 @@ class Val {
   /// Parameters and variables of the file: their name is in scope everywhere.
   bool everywhere = false;
 
+  /// Its value, when the code says it: true, false, null or a number.
+  Lit? constant;
+
   /// `__v3 = name;` after this statement
   Stmt? after;
 
@@ -803,6 +806,8 @@ class Flow {
       ..boolean = boolean(e, Scope(c.env))
       ..mutated = _mutated.contains(name);
     if (whole) {
+      final lit = bare(e);
+      if (lit is Lit && lit.value is! String) v.constant = lit;
       v.after = s;
     } else {
       v.around = e;
@@ -1245,7 +1250,8 @@ class Flow {
       case Bin(:final op, :final left, :final right):
         if (_comparisons.contains(op) || op == '&&' || op == '||') return true;
         if (op == '??') return boolean(right, s);
-        return const {'&', '|', '^'}.contains(op) && boolean(left, s) && boolean(right, s);
+        // (both are, or the code doesn't compile)
+        return const {'&', '|', '^'}.contains(op) && (boolean(left, s) || boolean(right, s));
       case Ternary(:final then, :final orElse):
         return boolean(then, s) && boolean(orElse, s);
       case SwitchExpr(:final asTernary):
@@ -1295,7 +1301,11 @@ class Flow {
   int _equals(Expr e, Object? c, Scope s) {
     e = bare(e);
     if (e is Lit) return e.value == c ? Bdd.yes : Bdd.no;
-    if (e is Ident && !s.bound.containsKey(e.name) && s.env[e.name]?.val.kind == VK.unset) return c == null ? Bdd.yes : Bdd.no;
+    if (e is Ident && !s.bound.containsKey(e.name)) {
+      final v = s.env[e.name]?.val;
+      if (v != null && v.kind == VK.unset) return c == null ? Bdd.yes : Bdd.no;
+      if (v?.constant != null && !v!.mutated) return v.constant!.value == c ? Bdd.yes : Bdd.no;
+    }
     if (decidable(e, s)) {
       if (c == true) return bdd.variable(decision(e, s).variable);
       if (boolean(e, s)) return c == false ? bdd.not(bdd.variable(decision(e, s).variable)) : Bdd.no;
@@ -1346,6 +1356,8 @@ class Flow {
         out = bdd.choose(v.test!.truth, _valEquals(v.then!, c), _valEquals(v.orElse!, c));
       case VK.unset:
         out = c == null ? Bdd.yes : Bdd.no;
+      case VK.server when v.constant != null && !v.mutated:
+        out = v.constant!.value == c ? Bdd.yes : Bdd.no;
       case VK.server when !v.mutated:
         final d = _valDecision(v);
         if (c == true) {

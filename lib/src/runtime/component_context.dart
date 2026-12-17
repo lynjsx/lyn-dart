@@ -41,7 +41,11 @@ class ComponentContext {
   final LinkedHashSet<String> usedComponents = LinkedHashSet<String>();
   int _islandSeq = 0;
 
+  /// The title of a page that sets none.
+  final String defaultTitle;
+
   ComponentContext({
+    this.defaultTitle = 'Lyn Dart App',
     this.componentLookup,
     this.componentJsMap = const {},
   });
@@ -51,6 +55,9 @@ class ComponentContext {
 
   static R runScoped<R>(ComponentContext ctx, R Function() fn) =>
       runZoned(fn, zoneValues: {_zoneKey: ctx});
+
+  /// The title as it is now, for a component that sets another only while its state says so.
+  static String get title => Page.current.titleValue.isNotEmpty ? Page.current.titleValue : current?.defaultTitle ?? '';
 
   String nextIslandId() => 'i${++_islandSeq}';
 
@@ -134,7 +141,6 @@ class ComponentContext {
   /// RBAC permissions meta, and tree-shaken runtime script tags (0 bytes on static pages).
   String renderDocument({
     required String bodyHtml,
-    String defaultTitle = 'Lyn Dart App',
     String navigation = 'spa',
     List<String> layouts = const [],
     String version = '',

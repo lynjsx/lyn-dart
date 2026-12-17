@@ -1,0 +1,139 @@
+/// Runs components whose body has conditions in every state, on the server and in the browser runtime, and compares.
+///
+/// Each body sees `n` (state, 0 to 2), `m` (state, true or false), `admin` (decided by the server) and two values only
+/// some may see. The server renders it once for every state it can start in: that is what the browser has to show when
+/// its state gets there, and what says which data a visitor can come to see at all.
+library;
+
+import 'dart:io';
+import 'package:lyn_dart/lyn_dart.dart';
+import 'harness.dart';
+
+const secret = 'S3CRET';
+const public = 'PUBL1C';
+
+/// Markup with the buttons that change the state around [inner].
+String view(String inner, {String tag = 'section'}) =>
+    '<$tag><button id="inc" onClick={() { n = (n + 1) % 3; }}>inc</button>'
+    '<button id="tog" onClick={() { m = !m; }}>tog</button><p>$inner</p></$tag>';
+
+class FlowApp {
+  final Directory dir;
+  final LynProject project;
+  FlowApp._(this.dir, this.project);
+
+  /// [bodies]: what stands between the state and the end of each component. `VIEW(x)` is [view] of x.
+  static Future<FlowApp> start(Map<String, String> bodies) async {
+    final dir = Directory.systemTemp.createTempSync('lyn_flow_');
+    File('${dir.path}/lyn.json').writeAsStringSync('{"ui": "ui", "pages": "ui/pages", "cache": ".lyn-cache"}');
+    Directory('${dir.path}/ui/pages').createSync(recursive: true);
+    File('${dir.path}/ui/Allow.lynd').writeAsStringSync('bool allow(bool who) { return who; }\n');
+    bodies.forEach((name, body) {
+      final low = name.toLowerCase();
+      final code = body.replaceAllMapped(RegExp(r'VIEW<(.*?)>VIEW'), (m) => view(m[1]!));
+      File('${dir.path}/ui/pages/$low.lynd').writeAsStringSync('''
+LynNode Box$name({int start = 0, bool on = false, bool admin = false, String secret = '', String other = '', List<dynamic> rows = const []}) {
+  var n = state(start);
+  var m = state<bool>(on);
+$code
+}
+
+LynNode $name() {
+  final admin = Page.query('admin') == '1';
+  return (<main><Box$name start={int.parse(Page.query('n', '0'))} on={Page.query('m') == '1'} admin={admin}
+    secret={['S3C', 'RET'].join()} other={['PUB', 'L1C'].join()} rows={[1, 2, 3]} /></main>);
+}
+''');
+    });
+    final project = LynProject(LynConfig.load(dir.path, dev: false));
+    final report = project.compileAll();
+    if (!report.ok) throw TestFailure('does not compile: ${report.diagnostics}');
+    await project.startWorker();
+    return FlowApp._(dir, project);
+  }
+
+  void stop() {
+    project.dispose();
+    dir.deleteSync(recursive: true);
+  }
+
+  Future<String> html(String name, {int n = 0, bool m = false, bool admin = false}) async {
+    final res = await project.handleInWorker(
+        LynRequest(method: 'GET', rawUri: '/${name.toLowerCase()}?n=$n&m=${m ? 1 : 0}&admin=${admin ? 1 : 0}'));
+    if (res.status != 200) throw TestFailure('$name: ${res.status} ${res.body.length > 900 ? res.body.substring(0, 900) : res.body}');
+    return res.body;
+  }
+
+  static String _text(String html) => _plain(html
+      .substring(html.indexOf('<main>') + 6, html.indexOf('</main>'))
+      .replaceAll(RegExp(r'<!--.*?-->|<[^>]*>', dotAll: true), ''));
+  static String _title(String html) => _plain(RegExp(r'<title>(.*?)</title>').firstMatch(html)![1]!);
+  static String _plain(String text) => text
+      .replaceAll('&lt;', '<')
+      .replaceAll('&gt;', '>')
+      .replaceAll('&#039;', "'")
+      .replaceAll('&quot;', '"')
+      .replaceAll('&amp;', '&');
+
+  /// What a page shows in [name] for one kind of visitor, in every state, and what its source gives away. Returns what
+  /// is wrong. [gives]: also look for data that can't be shown in the source.
+  Future<List<String>> problems(String name, {required bool admin, bool gives = true, List<(int, bool)> from = const [(0, false), (1, true)]}) async {
+    final out = <String>[];
+    final shown = <(int, bool), String>{};
+    final titles = <(int, bool), String>{};
+    final pages = <(int, bool), String>{};
+    for (final n in const [0, 1, 2]) {
+      for (final m in const [false, true]) {
+        final page = pages[(n, m)] = await html(name, n: n, m: m, admin: admin);
+        shown[(n, m)] = _text(page);
+        titles[(n, m)] = _title(page);
+      }
+    }
+    final who = admin ? 'admin' : 'guest';
+    for (final word in gives ? const [secret, public] : const <String>[]) {
+      final may = shown.values.any((t) => t.contains(word)) || titles.values.any((t) => t.contains(word));
+      if (may) continue;
+      pages.forEach((at, page) {
+        if (page.contains(word)) out.add('$name ($who): $word is in the page at $at and can never be shown');
+      });
+    }
+    for (final at in from) {
+      // Through every state: n twice round for each m
+      const script = '''
+const out = [];
+const look = () => out.push([document.querySelector('main').textContent, document.title]);
+look();
+for (let i = 0; i < 9; i++) {
+  const b = document.querySelector(i % 4 === 3 ? '#tog' : '#inc');
+  if (!b) { out.push(['no button', '']); break; }
+  b.click();
+  await flush();
+  look();
+}
+return { out };
+''';
+      final r = await BrowserSession(runtimeDistDir: BrowserRuntime.resolveDistDir()!).runScript(html: pages[at]!, scriptBody: script);
+      if (!r.ok) {
+        out.add('$name ($who) from $at: ${r.consoleErrors.take(2)}');
+        continue;
+      }
+      var (n, m) = at;
+      final seen = r.data['out'] as List;
+      for (var i = 0; i < seen.length; i++) {
+        final [text, title] = seen[i] as List;
+        if (text == 'no button') {
+          out.add('$name ($who) from $at: no buttons after $i clicks');
+          break;
+        }
+        if (text != shown[(n, m)]) out.add('$name ($who) from $at at ($n, $m): shows "$text", the server "${shown[(n, m)]}"');
+        if (title != titles[(n, m)]) out.add('$name ($who) from $at at ($n, $m): title "$title", the server "${titles[(n, m)]}"');
+        if (i % 4 == 3) {
+          m = !m;
+        } else {
+          n = (n + 1) % 3;
+        }
+      }
+    }
+    return out;
+  }
+}

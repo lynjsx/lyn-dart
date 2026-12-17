@@ -128,7 +128,7 @@ class DartToJs {
   String keyOf(Val v) => _keys[v] ??= () {
         var name = v.name;
         for (var i = 2; !_keyNames.add(name); i++) {
-          name = '${v.name}\$$i';
+          name = '${v.name}__$i';
         }
         return name;
       }();
@@ -199,6 +199,10 @@ class DartToJs {
         return '(${cond(e.left, a)} ${e.op * 2} ${cond(e.right, a)})';
       case Bin(op: '^'):
         return '(${cond(e.left, a)} !== ${cond(e.right, a)})';
+      case Ternary() || SwitchExpr():
+        final t = Flow.choice(e);
+        if (t is Ternary) return _ternary(t.cond, a, (b) => cond(t.then, b), (b) => cond(t.orElse, b));
+        return _expr(e, a);
       default:
         return _expr(e, a);
     }
@@ -407,6 +411,7 @@ class DartToJs {
       case VK.unset:
         return 'null';
       case VK.server:
+        if (v.constant != null && !v.mutated) return _lit(v.constant!.value);
         _needValue(v, null, a);
         return 'p.${keyOf(v)}';
       case VK.fn:
