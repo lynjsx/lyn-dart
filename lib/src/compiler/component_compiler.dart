@@ -54,6 +54,30 @@ class _Unit {
   _Unit(this.name, this.returns, this.chosen);
 }
 
+/// What of a value is read: which parts of itself, and of its fields.
+class _Shape {
+  final Map<Part, int> parts = {};
+  final Map<String, _Shape> fields = {};
+
+  /// When anything of it is.
+  int any(Bdd bdd) => [...parts.values, ...fields.values.map((f) => f.any(bdd))].fold(Bdd.no, bdd.or);
+
+  /// What ComponentContext.project() is told, where it already holds that [known].
+  String code(Bdd bdd, int known, String Function(int) guard) {
+    int f(int x) => bdd.given(x, known);
+    final whole = f(parts[Part.whole] ?? Bdd.no);
+    if (whole == Bdd.yes) return 'true';
+    final items = [
+      if (parts[Part.size] case final s? when f(s) != Bdd.no) (f(s), 'ComponentContext.size: true'),
+      for (final MapEntry(key: name, value: shape) in fields.entries)
+        if (f(shape.any(bdd)) case final reached when reached != Bdd.no)
+          (reached, '${name == Read.each ? 'ComponentContext.each' : LynJson.dartQuote(name)}: ${shape.code(bdd, bdd.and(known, reached), guard)}'),
+    ];
+    final out = '<String, Object>{${items.map((i) => i.$1 == Bdd.yes ? i.$2 : 'if (${guard(i.$1)}) ${i.$2}').join(', ')}}';
+    return whole == Bdd.no ? out : '(${guard(whole)} ? true : $out)';
+  }
+}
+
 class ComponentCompiler {
   final Analysis _analysis;
   final CompDef comp;
@@ -407,10 +431,10 @@ class ComponentCompiler {
         if (!reads.reactive && !reads.events && !reads.late) return;
         final slot = _slots++;
         if (reads.markup || reads.events || _isBlock(e, env)) {
-          u.blocks['$slot'] = '(s, p) => (${_js.expr(e, at.copy())})';
+          u.blocks['$slot'] = '(s, p) => (${_js.shown(e, at.copy())})';
           _slotOf[n] = ('b', slot);
         } else {
-          u.texts['$slot'] = '(s, p) => (${_js.expr(e, at.copy())})';
+          u.texts['$slot'] = '(s, p) => (${_js.shown(e, at.copy())})';
           _slotOf[n] = ('t', slot);
         }
         return;
@@ -430,7 +454,7 @@ class ComponentCompiler {
             final js = _js.handler(e, inside.copy(), mount: a.eventName == 'mount');
             u.events.add('{ el: ${element()}, event: ${LynJson.quote(a.eventName)}, fn: $js }');
           } else if (_flow.reads(e, env).reactive) {
-            u.attrs.add('{ el: ${element()}, attr: ${LynJson.quote(a.name)}, fn: (s, p) => (${_js.expr(e, inside.copy())}) }');
+            u.attrs.add('{ el: ${element()}, attr: ${LynJson.quote(a.name)}, fn: (s, p) => (${_js.shown(e, inside.copy())}) }');
           }
         }
       }
@@ -483,28 +507,30 @@ class ComponentCompiler {
       d.used = true;
       add(f, '{ if (${d.name} != null) __lynCapture[${LynJson.quote(d.name)}] = ${d.name}; }');
     });
-    final byVal = <Val, Map<String?, int>>{};
-    u.needs.values.forEach((k, f) {
+    final shapes = <Val, _Shape>{};
+    u.needs.values.forEach((read, f) {
       f = when(f);
-      if (f != Bdd.no) (byVal[k.$1] ??= {})[k.$2] = f;
+      final root = read.root;
+      if (f == Bdd.no || root is! Val) return;
+      var at = shapes[root] ??= _Shape();
+      for (final name in read.path) {
+        at = at.fields[name] ??= _Shape();
+      }
+      at.parts[read.part] = bdd.or(at.parts[read.part] ?? Bdd.no, f);
     });
-    byVal.forEach((v, fields) {
+    shapes.forEach((v, shape) {
       final value = _valueAt(v, r.info.env);
       final key = LynJson.quote(_js.keyOf(v));
-      final whole = fields[null] ?? Bdd.no;
-      final parts = {
-        for (final MapEntry(key: name, value: f) in fields.entries)
-          if (name != null && bdd.and(f, bdd.not(whole)) != Bdd.no) name: f,
-      };
-      if (whole != Bdd.no) add(whole, '__lynCapture[$key] = $value;');
-      if (parts.isEmpty) return;
-      final every = parts.values.every((f) => f == parts.values.first);
-      final some = parts.values.fold(Bdd.no, bdd.or);
-      final names = parts.entries
-          .map((p) => every || p.value == Bdd.yes ? LynJson.quote(p.key) : 'if (${guard(p.value)}) ${LynJson.quote(p.key)}')
-          .join(', ');
-      final constant = !names.contains('if (') ? 'const ' : '';
-      add(bdd.and(some, bdd.not(whole)), '__lynCapture[$key] = ComponentContext.projectKeys($value, $constant[$names]);');
+      final any = shape.any(bdd);
+      if (shape.parts[Part.whole] == any) {
+        add(any, '__lynCapture[$key] = $value;');
+        return;
+      }
+      final simple = shape.parts.isEmpty && shape.fields.entries.every((f) => f.key != Read.each && f.value.fields.isEmpty && f.value.parts[Part.whole] == any);
+      final code = simple
+          ? 'projectKeys($value, const [${shape.fields.keys.map(LynJson.quote).join(', ')}])'
+          : 'project($value, ${shape.code(bdd, any, guard)})';
+      add(any, '__lynCapture[$key] = ComponentContext.$code;');
     });
 
     // (values that are asked as a condition, and that only this place has)

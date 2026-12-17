@@ -219,7 +219,10 @@ class LambdaParam {
   final String name;
   final Expr? defaultValue;
   final bool named;
-  const LambdaParam(this.name, this.defaultValue, this.named);
+
+  /// '' when it isn't said
+  final String type;
+  const LambdaParam(this.name, this.defaultValue, this.named, [this.type = '']);
 }
 
 class Lambda extends Expr {

@@ -128,23 +128,52 @@ class ComponentContext {
   /// that wasn't asked, or failed, gives only what both have.
   static bool when(bool? decided, bool yes, bool no) => decided == null ? yes && no : (decided ? yes : no);
 
-  /// Minimal state projection (finding #14): projects a server map or list of maps
-  /// down to only the specific keys that browser handlers/bindings actually read.
+  /// Minimal state projection (finding #14): a server map, or a list of maps, with only the [keys] that browser code
+  /// reads.
   static dynamic projectKeys(dynamic value, List<String> keys) {
     if (keys.isEmpty || value == null) return null;
-    if (value is Map) {
-      final out = <String, dynamic>{};
-      for (final k in keys) {
-        if (value.containsKey(k)) {
-          out[k] = value[k];
-        }
-      }
-      return out;
+    if (value is Iterable) return value.map((item) => item is Map ? projectKeys(item, keys) : item).toList();
+    final map = _asMap(value);
+    if (map == null) return value;
+    return <String, dynamic>{
+      for (final k in keys)
+        if (map.containsKey(k)) k: map[k],
+    };
+  }
+
+  /// In the shape [project] gets: every item of a list, or every value of a map.
+  static const each = '\u0000each';
+
+  /// In the shape [project] gets: how many items it has is read.
+  static const size = '\u0000size';
+
+  /// The part of [value] that browser code reads: [shape] is true for all of it, or says what of which field. What isn't
+  /// read is left out, or null where the number of items counts.
+  static dynamic project(dynamic value, Object? shape) {
+    if (value == null || shape == true) return value;
+    shape = shape as Map<String, Object>? ?? const <String, Object>{};
+    final item = shape[each];
+    final sized = shape.containsKey(size) || item != null;
+    if (value is Iterable) return [for (final x in value) item == null ? null : project(x, item)];
+    if (value is String || value is num || value is bool) return sized || shape.isNotEmpty ? value : true;
+    final map = _asMap(value);
+    if (map == null) return value;
+    return <String, dynamic>{
+      if (sized)
+        for (final k in map.keys) '$k': item == null ? null : project(map[k], item),
+      for (final MapEntry(key: name, value: part) in shape.entries)
+        if (name != each && name != size && map.containsKey(name)) name: project(map[name], part),
+    };
+  }
+
+  static Map? _asMap(dynamic value) {
+    if (value is Map) return value;
+    try {
+      final json = (value as dynamic).toJson();
+      return json is Map ? json : null;
+    } catch (_) {
+      return null;
     }
-    if (value is List) {
-      return value.map((item) => item is Map ? projectKeys(item, keys) : item).toList();
-    }
-    return value;
   }
 
   String renderComponentJs() {

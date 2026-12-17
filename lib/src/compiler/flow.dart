@@ -81,6 +81,9 @@ class Val {
   /// true, false and nothing else.
   bool boolean = false;
 
+  /// Its type, as far as it is known: int, double, String, List, Map, ...
+  String? type;
+
   /// A handler changes it: the browser has its own.
   bool mutated = false;
 
@@ -155,12 +158,19 @@ class Scope {
   /// Set where state may keep the server from coming: conditions are decided when the server is at this point.
   final int? before;
 
-  const Scope(this.env, {this.bound = const {}, this.handler = false, this.moment = 0, this.before});
+  /// The types of [bound] names, as far as they are known.
+  final Map<String, String?> types;
 
-  Scope binding(Map<String, int?> names) =>
-      Scope(env, bound: {...bound, ...names}, handler: handler, moment: moment, before: before);
-  Scope at(int moment) => Scope(env, bound: bound, handler: handler, moment: moment, before: before);
-  Scope inHandler(int moment) => Scope(env, bound: bound, handler: true, moment: moment, before: before);
+  const Scope(this.env, {this.bound = const {}, this.types = const {}, this.handler = false, this.moment = 0, this.before});
+
+  Scope binding(Map<String, int?> names, [Map<String, String?> types = const {}]) => Scope(env,
+      bound: {...bound, ...names},
+      types: {...this.types, for (final name in names.keys) name: types[name]},
+      handler: handler,
+      moment: moment,
+      before: before);
+  Scope at(int moment) => Scope(env, bound: bound, types: types, handler: handler, moment: moment, before: before);
+  Scope inHandler(int moment) => Scope(env, bound: bound, types: types, handler: true, moment: moment, before: before);
 }
 
 /// What the walk found out about a statement.
@@ -272,6 +282,7 @@ class Flow {
           _val(VK.server, p.name, 0)
             ..everywhere = true
             ..boolean = p.type == 'bool'
+            ..type = typeName(p.type)
             ..mutated = _mutated.contains(p.name));
     }
     final ctx = _Ctx(env, false, null, null, Bdd.yes, false, '');
@@ -696,6 +707,7 @@ class Flow {
       if (h.function == 'state') {
         v.boolean = type.split(' ').last == 'bool' || h.args.isNotEmpty && boolean(h.args.first.value, Scope(c.env));
       }
+      v.type = h.function == 'call' ? null : typeName(type) ?? _hookType(h, c);
       if (call) {
         v.index = callVals.length;
         callVals.add(v);
@@ -709,8 +721,92 @@ class Flow {
     }
     if (bare(init) is! Lambda) _otherChanges([init], s, c);
     final v = _value(name, init, c, s.line, s, whole: true);
+    if (v.name == name) v.type = typeName(type) ?? v.type;
     if (type.split(' ').last == 'bool' && v.kind == VK.server && v.name == name) v.boolean = true;
     _set(c, name, v, declare: true);
+  }
+
+  String? _hookType(Call h, _Ctx c) {
+    // state<double>(...)
+    final generic = RegExp(r'^\w+\s*<(.*)>\s*\(', dotAll: true).firstMatch(h.text.substring(0, h.text.indexOf('(') + 1));
+    if (generic != null) return typeName(generic[1]!);
+    final init = h.args.where((a) => a.name == null).lastOrNull?.value;
+    return init == null ? null : typeOf(init, Scope(c.env));
+  }
+
+  /// `List` for `final List<String>?`; null when nothing is said.
+  static String? typeName(String declared) {
+    final words = declared.replaceAll(RegExp(r'<.*>', dotAll: true), '').split(RegExp(r'\s+'));
+    final name = words.last.replaceAll('?', '');
+    if (const {'', 'final', 'var', 'late', 'const', 'dynamic', 'num', 'Object', 'required'}.contains(name)) return null;
+    return name == 'Dict' ? 'Map' : name;
+  }
+
+  static const _typesOfCalls = {
+    'toDouble': 'double', 'sum': 'double', 'toInt': 'int', 'intDiv': 'int', 'ceilDiv': 'int', 'floor': 'int',
+    'ceil': 'int', 'size': 'int', 'len': 'int', 'count': 'int', 'indexOf': 'int', 'str': 'String', 'upper': 'String', 'lower': 'String',
+    'trim': 'String', 'join': 'String', 'fmt': 'String', 'formatNumber': 'String', 'replace': 'String', 'substring': 'String',
+    'padLeft': 'String', 'padRight': 'String', 'urlencode': 'String', 'split': 'List', 'map': 'List', 'filter': 'List', 'where': 'List',
+    'sort': 'List', 'sortBy': 'List', 'keys': 'List', 'values': 'List', 'range': 'List', 'slice': 'List', 'unique': 'List',
+    'flatten': 'List', 'chunk': 'List', 'concat': 'List', 'without': 'List', 'dict': 'Map', 'withKey': 'Map', 'round': 'double',
+  };
+  static const _typesOfMethods = {
+    'toString': 'String', 'toStringAsFixed': 'String', 'toUpperCase': 'String', 'toLowerCase': 'String', 'trim': 'String',
+    'substring': 'String', 'replaceAll': 'String', 'replaceFirst': 'String', 'padLeft': 'String', 'padRight': 'String', 'join': 'String',
+    'toDouble': 'double', 'roundToDouble': 'double', 'floorToDouble': 'double', 'toInt': 'int', 'round': 'int', 'floor': 'int',
+    'ceil': 'int', 'truncate': 'int', 'compareTo': 'int', 'indexOf': 'int', 'indexWhere': 'int', 'codeUnitAt': 'int', 'toList': 'List',
+    'where': 'List', 'split': 'List', 'take': 'List', 'skip': 'List', 'sublist': 'List', 'expand': 'List', 'toSet': 'List',
+  };
+
+  /// The type of [e], as far as the code says it.
+  String? typeOf(Expr e, Scope s) {
+    switch (e) {
+      case Lit(:final value):
+        return value is int ? 'int' : value is double ? 'double' : value is String ? 'String' : value is bool ? 'bool' : null;
+      case Str():
+        return 'String';
+      case ListLit():
+        return 'List';
+      case MapLit():
+        return 'Map';
+      case Wrapped(:final type, :final value):
+        return type == null ? typeOf(value, s) : typeName(type);
+      case Unary(op: '-', :final value):
+        return typeOf(value, s);
+      case Ternary(:final then, :final orElse):
+        final t = typeOf(then, s);
+        return t == typeOf(orElse, s) ? t : null;
+      case Assign(:final value):
+        return typeOf(value, s);
+      case Bin(:final op, :final left, :final right):
+        if (op == '/') return 'double';
+        if (op == '~/') return 'int';
+        final l = typeOf(left, s), r = typeOf(right, s);
+        if (op == '??') return l == r ? l : null;
+        if (op == '*' && l == 'String' || op == '+' && l == 'String') return 'String';
+        if (const {'+', '-', '*', '%'}.contains(op)) {
+          if (l == 'double' || r == 'double') return 'double';
+          if (l == 'int' && r == 'int') return 'int';
+        }
+        return boolean(e, s) ? 'bool' : null;
+      case Ident(:final name):
+        return s.bound.containsKey(name) ? s.types[name] : s.env[name]?.val.type;
+      case Prop(:final name):
+        return name == 'length' ? 'int' : name == 'keys' || name == 'values' || name == 'reversed' ? 'List' : null;
+      case Call():
+        final f = e.function;
+        if (f != null) return s.env[f] == null && !s.bound.containsKey(f) ? _typesOfCalls[f] : null;
+        final c = e.callee;
+        if (c is! Prop) return null;
+        if (e.dotted == 'int.parse' || e.dotted == 'int.tryParse') return 'int';
+        if (e.dotted == 'double.parse' || e.dotted == 'double.tryParse') return 'double';
+        final t = typeOf(c.target, s);
+        if (c.name == 'abs') return t;
+        if (c.name == 'map') return t == 'List' ? 'List' : null;
+        return _typesOfMethods[c.name];
+      default:
+        return null;
+    }
   }
 
   bool _record(RecordDecl s, Info inf, _Ctx c) {
@@ -790,6 +886,7 @@ class Flow {
         ..scope = Scope(c.env, before: late ? c.before ?? _startSeq[s] : null)
         ..reactive = r.reactive
         ..late = late || r.late
+        ..type = typeOf(e, Scope(c.env))
         ..markup = r.markup
         ..events = r.events
         ..boolean = boolean(e, Scope(c.env));
@@ -800,9 +897,11 @@ class Flow {
         ..expr = e
         ..env = c.env
         ..scope = Scope(c.env)
+        ..type = typeOf(e, Scope(c.env))
         ..boolean = boolean(e, Scope(c.env));
     }
     final v = _val(VK.server, name, line)
+      ..type = typeOf(e, Scope(c.env))
       ..boolean = boolean(e, Scope(c.env))
       ..mutated = _mutated.contains(name);
     if (whole) {
@@ -821,6 +920,7 @@ class Flow {
   Val _joined(Val v) {
     final a = v.then!, b = v.orElse!;
     return v
+      ..type = a.type == b.type ? a.type : null
       ..reactive = v.test!.state || a.reactive || b.reactive
       ..markup = a.markup || b.markup
       ..events = a.events || b.events
@@ -1000,6 +1100,7 @@ class Flow {
       if (!test.state && !c.late && !inf.choosesReturn && !a.derived && !b.derived) {
         v = _val(VK.server, name, s.line)
           ..after = s
+          ..type = a.type == b.type ? a.type : null
           ..boolean = a.boolean && b.boolean
           ..mutated = a.mutated || b.mutated;
       } else if (a.kind == VK.fn || b.kind == VK.fn || a.kind == VK.run || b.kind == VK.run) {

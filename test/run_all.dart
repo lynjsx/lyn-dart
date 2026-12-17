@@ -4,6 +4,7 @@ import 'admin_rbac_test.dart';
 import 'batteries_e2e_test.dart';
 import 'cli_test.dart';
 import 'compiler_test.dart';
+import 'dart_in_browser_test.dart';
 import 'flow_test.dart';
 import 'hardening_test.dart';
 import 'page_test.dart';
@@ -14,6 +15,7 @@ Future<void> main() async {
   registerCliTests();
   registerFlowTests();
   registerPageTests();
+  registerDartInBrowserTests();
   registerHardeningTests();
   registerAdminRbacTests();
   registerBatteriesAndE2eTests();

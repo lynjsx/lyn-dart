@@ -11,21 +11,65 @@ import 'dart_ast.dart';
 import 'flow.dart';
 import 'jsx_ast.dart';
 
+/// How much of a value is read.
+enum Part {
+  /// All of it
+  whole,
+
+  /// How many items it has
+  size,
+
+  /// Whether it is null
+  nothing,
+}
+
+/// What is read: a local, or a place inside it. [path] has the names of fields, and [each] for the items of a list.
+class Read {
+  static const each = '\u0000';
+
+  /// A [Val], or the parameter of a function ([_Param])
+  final Object root;
+  final List<String> path;
+  final Part part;
+  const Read(this.root, this.path, this.part);
+  @override
+  bool operator ==(Object other) =>
+      other is Read && identical(other.root, root) && other.part == part && other.path.join('\u0001') == path.join('\u0001');
+  @override
+  int get hashCode => Object.hash(identityHashCode(root), part, path.join('\u0001'));
+}
+
+/// Where a value comes from, when code comes to it with [reach]: it is sent as far as it is read.
+class From {
+  final Object root;
+  final List<String> path;
+  final int reach;
+  const From(this.root, this.path, this.reach);
+  From field(String name) => From(root, [...path, name], reach);
+}
+
+/// A parameter of one of the component's functions: what is read of it is read of what it is called with.
+class _Param {
+  final int index;
+  _Param(this.index);
+}
+
 /// What browser code reads from the server, each with the formula of when it does.
 class Needs {
-  /// A local, or one field of it (null: all of it).
-  final Map<(Val, String?), int> values = {};
+  final Map<Read, int> values = {};
   final Map<Decision, int> decisions = {};
 
   /// Locals read by code that runs later, with what they held when it was written.
   final List<(String, Bind, int)> later = [];
 
-  void value(Bdd bdd, Val v, String? field, int when) => values[(v, field)] = bdd.or(values[(v, field)] ?? Bdd.no, when);
+  void value(Bdd bdd, Read read, int when) => values[read] = bdd.or(values[read] ?? Bdd.no, when);
   void decision(Bdd bdd, Decision d, int when) => decisions[d] = bdd.or(decisions[d] ?? Bdd.no, when);
 
   /// Adds what [other] needs, if the code that needs it runs at [moment] and only when [when].
   void add(Bdd bdd, Needs other, int when, int moment) {
-    other.values.forEach((k, f) => value(bdd, k.$1, k.$2, bdd.and(when, bdd.at(moment, f))));
+    other.values.forEach((read, f) {
+      if (read.root is! _Param) value(bdd, read, bdd.and(when, bdd.at(moment, f)));
+    });
     other.decisions.forEach((d, f) => decision(bdd, d, bdd.and(when, bdd.at(moment, f))));
     later.addAll(other.later);
   }
@@ -52,13 +96,38 @@ class At {
 
   /// Functions of a handler that wait for the server.
   final Set<String> _async;
+
+  /// Where the values of names come from that the code binds itself.
+  Map<String, List<From>> _from = const {};
+
+  /// The functions a handler declares itself.
+  Map<String, Lambda> _own = const {};
   At._(this.scope, this.reach, this._fn, this._async);
-  At copy({int? reach}) => At._(scope, reach ?? this.reach, _fn, _async);
+  At copy({int? reach}) => At._(scope, reach ?? this.reach, _fn, _async)
+    .._from = _from
+    .._own = _own;
+
+  void bind(Map<String, int?> names, [Map<String, List<From>> from = const {}, Map<String, String?> types = const {}]) {
+    scope = scope.binding(names, types);
+    _own = {..._own}..removeWhere((name, _) => names.containsKey(name));
+    _from = {..._from}
+      ..removeWhere((name, _) => names.containsKey(name))
+      ..addAll(from);
+  }
+}
+
+/// JavaScript, and where its value comes from, if it is one the server sent.
+class _Out {
+  final String js;
+  final List<From> from;
+  const _Out(this.js, [this.from = const []]);
 }
 
 class _Piece {
   final String name;
   String js = '';
+  List<From> from = const [];
+  bool written = false;
   final Needs needs = Needs();
   bool hoisted = false;
   _Piece(this.name);
@@ -145,8 +214,17 @@ class DartToJs {
 
   Never _error(String message, Node e) => throw flow.error(message, e.line);
 
-  void _needValue(Val v, String? field, At a) {
-    if (a.reach != Bdd.no) needs.value(_bdd, v, field, a.reach);
+  void _read(List<From> from, Part part, At a) {
+    for (final f in from) {
+      final when = _bdd.and(f.reach, a.reach);
+      if (when != Bdd.no) needs.value(_bdd, Read(f.root, f.path, part), when);
+    }
+  }
+
+  /// [out], all of which is used.
+  String _all(_Out out, At a) {
+    _read(out.from, Part.whole, a);
+    return out.js;
   }
 
   /// [write], for code that is only reached when [when].
@@ -241,7 +319,50 @@ class DartToJs {
   String expr(Expr e, At a) {
     if (e is Unary && e.op == '!' || e is Bin && (e.op == '&&' || e.op == '||')) return cond(e, a);
     if (e is Bin && const {'&', '|', '^'}.contains(e.op) && flow.boolean(e, a.scope)) return cond(e, a);
-    return _expr(e, a);
+    return _all(out(e, a), a);
+  }
+
+  /// [e], whose value the page shows or makes text of. A double always has its fraction, as in Dart: 5.0
+  String shown(Expr e, At a) {
+    final js = expr(e, a);
+    return flow.typeOf(e, a.scope) == 'double' ? _dart('x_double', [js]) : js;
+  }
+
+  /// [e], of which the caller says what it reads.
+  _Out out(Expr e, At a) {
+    switch (e) {
+      case Wrapped(:final value):
+        return out(value, a);
+      case Ident():
+        return _ident(e, a);
+      case Prop():
+        return _prop(e, a);
+      case Index(:final target, :final key):
+        final t = out(target, a);
+        final k = Flow.bare(key);
+        final name = k is Lit && k.value is String ? k.value as String : Read.each;
+        return _Out('__pe.php.at(${t.js}, ${expr(key, a)}, true)', [for (final f in t.from) f.field(name)]);
+      case Call():
+        return _call(e, a);
+      case Ternary(:final cond, :final then, :final orElse):
+        final from = <From>[];
+        _Out side(Expr x, At b) {
+          final o = flow.boolean(x, b.scope) ? _Out(expr(x, b)) : out(x, b);
+          from.addAll(o.from);
+          return o;
+        }
+        final js = _ternary(cond, a, (b) => side(then, b).js, (b) => side(orElse, b).js);
+        return _Out(js, from);
+      case SwitchExpr():
+        final t = e.asTernary;
+        if (t == null) _error('This switch takes its value apart, which the browser can\'t do: compare with constants, or use ?:', e);
+        return out(t, a);
+      case Bin(op: '??', :final left, :final right):
+        final l = out(left, a), r = out(right, a);
+        return _Out('(${l.js} ?? ${r.js})', [...l.from, ...r.from]);
+      default:
+        return _Out(_expr(e, a));
+    }
   }
 
   String _expr(Expr e, At a) {
@@ -251,33 +372,12 @@ class DartToJs {
       case Str(:final parts):
         return '(${[
           if (parts.first is! String) '""',
-          for (final p in parts) p is String ? LynJson.quote(p) : _dart('str', [expr(p as Expr, a)]),
+          for (final p in parts) p is String ? LynJson.quote(p) : _text(p as Expr, a),
         ].join(' + ')})';
-      case Ident():
-        return _ident(e, a);
-      case Wrapped(:final value):
-        return expr(value, a);
-      case Prop():
-        return _prop(e, a);
-      case Index(:final target, :final key):
-        final k = Flow.bare(key);
-        if (k is Lit && k.value is String) {
-          final field = _field(target, k.value as String, a);
-          if (field != null) return '__pe.php.at($field, ${_lit(k.value)}, true)';
-        }
-        return '__pe.php.at(${expr(target, a)}, ${expr(key, a)}, true)';
-      case Call():
-        return _call(e, a);
       case Unary(:final op, :final value):
         return '($op${expr(value, a)})';
       case Bin():
         return _bin(e, a);
-      case Ternary(:final cond, :final then, :final orElse):
-        return _ternary(cond, a, (b) => expr(then, b), (b) => expr(orElse, b));
-      case SwitchExpr():
-        final t = e.asTernary;
-        if (t == null) _error('This switch takes its value apart, which the browser can\'t do: compare with constants, or use ?:', e);
-        return expr(t, a);
       case IsTest():
         return _isTest(e, a);
       case Assign():
@@ -288,7 +388,7 @@ class DartToJs {
         return e.prefix ? '(${e.op}$t)' : '($t${e.op})';
       case Await():
         final v = expr(e.value, a);
-        if (v.startsWith('(await ')) return v;
+        if (v.startsWith('(await ') && v.endsWith(')')) return v;
         _wait(e, a);
         return '(await $v)';
       case Throw():
@@ -296,15 +396,16 @@ class DartToJs {
       case Lambda():
         return lambda(e, a);
       case ListLit():
-        return '[${e.items.map((i) => _item(i, a)).join(', ')}]';
+        final list = '[${e.items.map((i) => _item(i, a)).join(', ')}]';
+        return e.isSet ? 'Array.from(new Set($list))' : list;
       case MapLit():
         return e.items.isEmpty ? '({})' : '({ ${e.items.map((i) => _entry(i, a)).join(', ')} })';
       case KeyValue() || IfItem() || ForItem() || Spread():
         return _item(e, a);
       case RecordLit():
-        _error('A record can\'t be used in the browser: use a list or a map', e);
+        return '[${e.items.map((i) => expr(i, a)).join(', ')}]';
       case Cascade():
-        final b = a.copy()..scope = a.scope.binding(const {});
+        final b = a.copy();
         final target = expr(e.target, a);
         _cascades.add(_fresh('c'));
         final sections = e.sections.map((x) => '${expr(x, b)};').join(' ');
@@ -314,7 +415,17 @@ class DartToJs {
       case Jsx():
         usedModules.add('blocks');
         return vnode(flow.jsx[e.id], a);
+      case Wrapped() || Ident() || Prop() || Index() || Call() || Ternary() || SwitchExpr():
+        return _all(out(e, a), a);
     }
+  }
+
+  /// [e] as part of a string.
+  String _text(Expr e, At a) {
+    final type = flow.typeOf(e, a.scope);
+    final js = expr(e, a);
+    if (type == 'String' || type == 'int') return 'String($js)';
+    return type == 'double' ? 'String(${_dart('x_double', [js])})' : _dart('x_text', [js]);
   }
 
   final List<String> _cascades = [];
@@ -326,8 +437,10 @@ class DartToJs {
       case IfItem():
         return '...${_ternary(e.cond, a, (b) => '[${_item(e.then, b)}]', (b) => e.orElse == null ? '[]' : '[${_item(e.orElse!, b)}]')}';
       case ForItem():
-        final b = a.copy()..scope = a.scope.binding({e.name: null});
-        return '...Array.from(${expr(e.iterable, a)} || []).flatMap((${_local(e.name)}) => [${_item(e.item, b)}])';
+        final list = out(e.iterable, a);
+        _read(list.from, Part.size, a);
+        final b = a.copy()..bind({e.name: null}, {e.name: [for (final f in list.from) f.field(Read.each)]});
+        return '...Array.from(${list.js} || []).flatMap((${_local(e.name)}) => [${_item(e.item, b)}])';
       default:
         return expr(e, a);
     }
@@ -342,7 +455,7 @@ class DartToJs {
       case IfItem():
         return '...${_ternary(e.cond, a, (b) => '({ ${_entry(e.then, b)} })', (b) => e.orElse == null ? '({})' : '({ ${_entry(e.orElse!, b)} })')}';
       case ForItem():
-        final b = a.copy()..scope = a.scope.binding({e.name: null});
+        final b = a.copy()..bind({e.name: null});
         return '...Object.assign({}, ...Array.from(${expr(e.iterable, a)} || []).map((${_local(e.name)}) => ({ ${_entry(e.item, b)} })))';
       default:
         _error('Expected a key and a value', e);
@@ -351,15 +464,23 @@ class DartToJs {
 
   String _bin(Bin e, At a) {
     final op = e.op;
-    if (op == '??') {
-      final l = expr(e.left, a);
-      return '($l ?? ${expr(e.right, a)})';
+    if (op == '==' || op == '!=') {
+      // (whether a value is there says nothing else of it)
+      for (final (x, other) in [(e.left, e.right), (e.right, e.left)]) {
+        final o = Flow.bare(other);
+        if (o is! Lit || o.value != null) continue;
+        final v = out(x, a);
+        _read(v.from, Part.nothing, a);
+        return '(${v.js} $op null)';
+      }
     }
+    if (op == '*' && flow.typeOf(e.left, a.scope) == 'String') return '${expr(e.left, a)}.repeat(${expr(e.right, a)})';
     final l = expr(e.left, a), r = expr(e.right, a);
     switch (op) {
       case '==' || '!=':
-        final nothing = Flow.bare(e.left) is Lit && l == 'null' || Flow.bare(e.right) is Lit && r == 'null';
-        return nothing ? '($l $op $r)' : '($l $op= $r)';
+        return '($l $op= $r)';
+      case '%':
+        return _dart('x_mod', [l, r]);
       case '~/':
         return _dart('intDiv', [l, r]);
       default:
@@ -384,50 +505,51 @@ class DartToJs {
 
   // --- names ---------------------------------------------------------------------------------------------------------
 
-  String _ident(Ident e, At a) {
+  _Out _ident(Ident e, At a) {
     final name = e.name;
-    if (a.scope.bound.containsKey(name)) return _local(name);
+    if (a.scope.bound.containsKey(name)) return _Out(_local(name), a._from[name] ?? const []);
     final bind = a.scope.env[name];
     if (bind == null) {
-      if (flow.serverFns.contains(name)) return '((...a) => ${_rpc(e, '...a', a)})';
-      return name;
+      if (flow.serverFns.contains(name)) return _Out('((...a) => ${_rpc(e, '...a', a)})');
+      return _Out(name == 'math' ? 'Math' : name);
     }
     if (a.scope.handler) needs.later.add((name, bind, e.line));
     return _val(bind.val, e, a);
   }
 
   /// The value of a local of the component.
-  String value(Val v, Node e, At a) => _val(v, e, a);
+  String value(Val v, Node e, At a) => _all(_val(v, e, a), a);
 
-  String _val(Val v, Node e, At a) {
+  _Out _val(Val v, Node e, At a) {
     switch (v.kind) {
       case VK.state:
-        return 's.${v.name}';
+        return _Out('s.${v.name}');
       case VK.call:
         _error('"${v.name}" is the handle of call(): read ${v.name}.data, .status, .error, .loading or .progress', e);
       case VK.run:
         usedModules.add('call');
-        return '((...a) => s.__call(${v.index}, ...a))';
+        return _Out('((...a) => s.__call(${v.index}, ...a))');
       case VK.unset:
-        return 'null';
+        return const _Out('null');
       case VK.server:
-        if (v.constant != null && !v.mutated) return _lit(v.constant!.value);
-        _needValue(v, null, a);
-        return 'p.${keyOf(v)}';
+        if (v.constant != null && !v.mutated) return _Out(_lit(v.constant!.value));
+        final from = [From(v, const [], a.reach)];
+        if (v.mutated) _read(from, Part.whole, a);
+        return _Out('p.${keyOf(v)}', v.mutated ? const [] : from);
       case VK.fn:
-        return '((...a) => ${_callFn(v, '...a', e, a)})';
+        return _Out('((...a) => ${_callFn(v, '...a', null, e, a)})');
       case VK.lost:
-        if (a.reach == Bdd.no) return 'null';
+        if (a.reach == Bdd.no) return const _Out('null');
         throw flow.error(
             '"${v.name}" ${v.why}${v.why.contains('record') ? '' : ', so the browser can\'t compute it again when the state changes. Give it its value with one expression, or with "=" in if/else'}',
             v.line);
       case VK.leaf:
       case VK.cond:
-        return _derivedJs(v, a);
+        return _derivedOut(v, a);
     }
   }
 
-  String _derivedJs(Val v, At a) {
+  _Out _derivedOut(Val v, At a) {
     var d = _derived[v];
     if (d == null) {
       final outer = needs;
@@ -436,13 +558,18 @@ class DartToJs {
       try {
         final b = at(v.kind == VK.leaf ? v.scope : v.test!.scope, Bdd.yes);
         if (v.kind == VK.leaf) {
-          d.js = '(${expr(v.expr!, b)})';
+          final o = v.boolean ? _Out(cond(v.expr!, b)) : out(v.expr!, b);
+          d
+            ..js = '(${o.js})'
+            ..from = o.from;
         } else {
           final t = v.test!.truth;
           final test = cond(v.test!.expr, b);
-          final then = _val(v.then!, v.test!.expr, b.copy(reach: _bdd.and(t, v.thenEnds)));
-          final orElse = _val(v.orElse!, v.test!.expr, b.copy(reach: _bdd.and(_bdd.not(t), v.elseEnds)));
-          d.js = '($test ? $then : $orElse)';
+          final _Out then = _val(v.then!, v.test!.expr, b.copy(reach: _bdd.and(t, v.thenEnds)));
+          final _Out orElse = _val(v.orElse!, v.test!.expr, b.copy(reach: _bdd.and(_bdd.not(t), v.elseEnds)));
+          d
+            ..js = '($test ? ${then.js} : ${orElse.js})'
+            ..from = [...then.from, ...orElse.from];
         }
       } finally {
         needs = outer;
@@ -454,52 +581,86 @@ class DartToJs {
       _derived[v] = d;
     }
     needs.add(_bdd, d.needs, a.reach, a.scope.moment);
-    return d.hoisted ? '${d.name}(s, p)' : d.js;
+    return _Out(d.hoisted ? '${d.name}(s, p)' : d.js,
+        [for (final f in d.from) From(f.root, f.path, _bdd.and(a.reach, _bdd.at(a.scope.moment, f.reach)))]);
   }
 
-  /// [target] as what a field is read from, when only that field of it is sent.
-  String? _field(Expr target, String name, At a) {
-    final t = Flow.bare(target);
-    if (t is! Ident || a.scope.bound.containsKey(t.name)) return null;
-    final bind = a.scope.env[t.name];
-    if (bind == null || bind.val.kind != VK.server || bind.val.mutated) return null;
-    if (a.scope.handler) needs.later.add((t.name, bind, t.line));
-    _needValue(bind.val, name, a);
-    return 'p.${keyOf(bind.val)}';
-  }
-
-  String _prop(Prop e, At a) {
+  _Out _prop(Prop e, At a) {
     final t = Flow.bare(e.target);
     if (t is Ident && !a.scope.bound.containsKey(t.name)) {
       if (t.name == 'Page' && e.name == 'path') {
         usedModules.add('nav');
         usedPath = true;
-        return '(window.location.pathname)';
+        return const _Out('(window.location.pathname)');
       }
-      if (t.name == 'LynNode' && e.name == 'empty') return 'null';
+      if (t.name == 'LynNode' && e.name == 'empty') return const _Out('null');
       final v = a.scope.env[t.name]?.val;
+      if (v == null && t.name == 'math') {
+        return _Out(const {'pi': 'Math.PI', 'e': 'Math.E', 'sqrt2': 'Math.SQRT2', 'ln2': 'Math.LN2', 'ln10': 'Math.LN10'}[e.name] ?? 'Math.${e.name}');
+      }
       if (v != null && v.kind == VK.call) {
-        if (_callSlots.contains(e.name)) return 's.${v.name}_${e.name}';
+        if (_callSlots.contains(e.name)) return _Out('s.${v.name}_${e.name}');
         if (e.name == 'run') {
           usedModules.add('call');
-          return '((...a) => s.__call(${v.index}, ...a))';
+          return _Out('((...a) => s.__call(${v.index}, ...a))');
         }
       }
     }
-    final recv = expr(e.target, a);
-    switch (e.name) {
-      case 'isEmpty' || 'isNotEmpty':
-        return _dart(e.name, [recv]);
-      case 'first':
-        return '__pe.php.at($recv, 0, true)';
-      case 'last':
-        return '((v) => v[v.length - 1])($recv || [])';
-      case 'message' when t is Ident && a.scope.bound.containsKey(t.name):
-        return '($recv?.message ?? String($recv))';
+    final recv = out(e.target, a);
+    final js = recv.js;
+    final type = flow.typeOf(e.target, a.scope);
+    final dot = e.nullAware ? '?.' : '.';
+    final items = [for (final f in recv.from) f.field(Read.each)];
+    _Out sized(String js) {
+      _read(recv.from, Part.size, a);
+      return _Out(js);
     }
-    final browser = t is Ident && (Flow.browserGlobals.contains(t.name) || t.name == 'e' || t.name == 'el');
-    if (_unsafeKeys.contains(e.name) && !browser) return '__pe.php.at($recv, ${LynJson.quote(e.name)}, true)';
-    return '$recv${e.nullAware ? '?.' : '.'}${e.name}';
+
+    switch (e.name) {
+      case 'length':
+        if (type == 'List' || type == 'String' || _ofBrowser(t, a) || e.nullAware) return sized('$js${dot}length');
+        return sized(_dart('size', [js]));
+      case 'isEmpty' || 'isNotEmpty':
+        return sized(_dart(e.name, [js]));
+      case 'first' || 'single':
+        return _Out(_dart('x_first', [js]), items);
+      case 'last':
+        return _Out(_dart('x_first', [js, 'true']), items);
+      case 'reversed':
+        return _Out('$js.slice().reverse()', recv.from);
+      case 'message' when t is Ident && a.scope.bound.containsKey(t.name):
+        return _Out('($js?.message ?? String($js))');
+    }
+    final all = _all(recv, a);
+    switch (e.name) {
+      case 'keys':
+        return _Out('Object.keys($all)');
+      case 'values':
+        return _Out('Object.values($all)');
+      case 'entries':
+        return _Out(_dart('x_entries', [all]));
+      case 'isEven':
+        return _Out('($all % 2 === 0)');
+      case 'isOdd':
+        return _Out('($all % 2 !== 0)');
+      case 'isNegative':
+        return _Out('($all < 0)');
+      case 'isNaN' || 'isFinite':
+        return _Out('Number.${e.name}($all)');
+      case 'sign':
+        return _Out('Math.sign($all)');
+      case 'hashCode' || 'runtimeType' || 'codeUnits' || 'runes' || 'iterator':
+        _error('.${e.name} can\'t be used in the browser', e);
+    }
+    if (RegExp(r'^\$\d+$').hasMatch(e.name)) return _Out('$all[${int.parse(e.name.substring(1)) - 1}]');
+    if (_unsafeKeys.contains(e.name) && !_ofBrowser(t, a)) return _Out('__pe.php.at($all, ${LynJson.quote(e.name)}, true)');
+    return _Out('$all$dot${e.name}');
+  }
+
+  /// Whether [e] is something of the browser's: window.x, e.target.files
+  bool _ofBrowser(Expr e, At a) {
+    final root = Flow.rootOf(e)?.name;
+    return root != null && a.scope.env[root] == null && (Flow.browserGlobals.contains(root) || root == 'e' || root == 'el');
   }
 
   // --- assignments ---------------------------------------------------------------------------------------------------
@@ -533,7 +694,7 @@ class DartToJs {
     }
     final value = expr(e.value, a);
     final t = _target(target, a);
-    final js = const {'=', '+=', '-=', '*=', '/=', '%='}.contains(e.op) ? '($t ${e.op} $value)' : '($t = ${_combined(t, e, value, a)})';
+    final js = const {'=', '+=', '-=', '*=', '/='}.contains(e.op) ? '($t ${e.op} $value)' : '($t = ${_combined(t, e, value, a)})';
     _changed(a);
     return js;
   }
@@ -541,6 +702,7 @@ class DartToJs {
   String _combined(String old, Assign e, String value, At a) {
     final op = e.op.substring(0, e.op.length - 1);
     if (op == '~/') return _dart('intDiv', [old, value]);
+    if (op == '%') return _dart('x_mod', [old, value]);
     if ((op == '&' || op == '|') && flow.boolean(e.value, a.scope)) return '($old ${op * 2} $value)';
     return '($old $op $value)';
   }
@@ -548,7 +710,8 @@ class DartToJs {
   String _thrown(Expr e, At a) {
     final b = Flow.bare(e);
     if (b is Call && b.function != null && RegExp(r'(Exception|Error)$').hasMatch(b.function!) && a.scope.env[b.function] == null) {
-      return 'new Error(${b.args.isEmpty ? '' : expr(b.args.first.value, a)})';
+      final name = const {'StateError': 'Bad state', 'ArgumentError': 'Invalid argument(s)'}[b.function] ?? b.function!;
+      return 'Object.assign(new Error(${b.args.isEmpty ? '' : expr(b.args.first.value, a)}), { name: "$name" })';
     }
     return expr(e, a);
   }
@@ -598,24 +761,45 @@ class DartToJs {
     return _isAsync[v] = (fn.expr != null ? <Node>[fn.expr!] : fn.body!).any((k) => waits(k, bound));
   }
 
-  String _callFn(Val v, String args, Node e, At a) {
+  /// [args] as JavaScript; [given] what they are, when it is known which parameter each is for.
+  String _callFn(Val v, String args, List<_Out?>? given, Node e, At a) {
     if (a.reach == Bdd.no) return 'null';
     var d = _fns[v];
+    final fn = v.expr as Lambda;
     if (d == null) {
       d = _fns[v] = _Piece(_fresh(v.name));
-      final fn = v.expr as Lambda;
       final outer = needs;
       needs = d.needs;
       final b = At._(Scope(v.env, before: v.scope.before).inHandler(flow.newMoment()), Bdd.yes, _Fn(false, _assignedIn(fn)), {});
       try {
-        final (params, body) = _function(fn, b);
+        final (params, body) = _function(fn, b, from: {
+          for (final (i, x) in fn.params.indexed)
+            if (!b._fn.assigned.contains(x.name)) x.name: [From(_Param(i), const [], Bdd.yes)],
+        });
         d.js = '${b._fn.awaits ? 'async ' : ''}(${['s', 'p', ...params].join(', ')}) => $body';
       } finally {
         needs = outer;
       }
+      d.written = true;
       _definitions.add('const ${d.name} = ${d.js}; ');
     }
-    if (d.js.isNotEmpty) needs.add(_bdd, d.needs, _bdd.server(a.reach), 0);
+    final when = _bdd.server(a.reach);
+    if (d.written) needs.add(_bdd, d.needs, when, 0);
+    for (final (i, x) in (given ?? const <_Out?>[]).indexed) {
+      if (x == null || x.from.isEmpty) continue;
+      if (!d.written || _assignedIn(fn).contains(fn.params[i].name)) {
+        _read(x.from, Part.whole, a);
+        continue;
+      }
+      d.needs.values.forEach((read, f) {
+        final root = read.root;
+        if (root is! _Param || root.index != i) return;
+        for (final from in x.from) {
+          final at = _bdd.and(_bdd.and(from.reach, a.reach), f);
+          if (at != Bdd.no) needs.value(_bdd, Read(from.root, [...from.path, ...read.path], read.part), at);
+        }
+      });
+    }
     final call = '${d.name}(${['s', 'p', if (args.isNotEmpty) args].join(', ')})';
     _changed(a);
     if (!isAsync(v)) return call;
@@ -625,58 +809,91 @@ class DartToJs {
   }
 
   /// The arguments for a function of the component, in the order of its parameters.
-  String _argsFor(Lambda fn, Call e, At a) {
-    final named = fn.params.where((x) => x.named).map((x) => x.name).toList();
-    if (named.isEmpty) return e.args.map((x) => expr(x.value, a)).join(', ');
-    final out = <String>[];
+  List<_Out?> _argsFor(Lambda fn, Call e, At a) {
     final given = {for (final x in e.args) if (x.name != null) x.name!: x.value};
     final plain = e.args.where((x) => x.name == null).toList();
     var i = 0;
-    for (final x in fn.params) {
-      final v = x.named ? given[x.name] : i < plain.length ? plain[i++].value : null;
-      out.add(v == null ? 'undefined' : expr(v, a));
-    }
-    return out.join(', ');
+    return [
+      for (final x in fn.params)
+        if (x.named ? given[x.name] : i < plain.length ? plain[i++].value : null case final v?)
+          flow.boolean(v, a.scope) ? _Out(expr(v, a)) : out(v, a)
+        else
+          null,
+    ];
   }
 
-  /// Functions that call what they are given before they return.
-  static const _now = {
-    'map', 'where', 'any', 'every', 'firstWhere', 'lastWhere', 'forEach', 'fold', 'reduce', 'sort', 'expand', 'filter',
-    'find', 'indexWhere', 'removeWhere', 'retainWhere', 'takeWhile', 'skipWhile', 'flatMap', 'some',
+  /// Functions that call what they are given before they return, and which of its parameters is an item.
+  static const _items = {
+    'map': [0], 'where': [0], 'any': [0], 'every': [0], 'firstWhere': [0], 'lastWhere': [0], 'singleWhere': [0], 'forEach': [0],
+    'fold': [1], 'reduce': [0, 1], 'sort': [0, 1], 'expand': [0], 'indexWhere': [0], 'lastIndexWhere': [0], 'removeWhere': [0],
+    'retainWhere': [0], 'takeWhile': [0], 'skipWhile': [0], 'filter': [0], 'find': [0], 'all': [0], 'count': [0], 'sum': [0],
+    'putIfAbsent': <int>[], 'update': <int>[], 'flatMap': [0], 'some': [0], 'findIndex': [0],
   };
 
-  String _args(List<Arg> args, At a, {bool now = false}) => args.map((x) {
-        final v = Flow.bare(x.value);
-        return v is Lambda ? lambda(v, a, now: now) : expr(x.value, a);
-      }).join(', ');
+  /// The arguments of a function that isn't the component's: a function among them gets items of [from].
+  /// Named arguments of [named], a function of the browser, are its options: fetch(url, method: 'POST').
+  List<String> _args(List<Arg> args, At a, {List<int>? items, List<From> from = const [], String? named}) {
+    if (named != null && args.any((x) => x.name != null)) {
+      return [
+        ..._args([for (final x in args) if (x.name == null) x], a),
+        '{ ${args.where((x) => x.name != null).map((x) => '${x.name}: ${expr(x.value, a)}').join(', ')} }',
+      ];
+    }
+    final each = [for (final f in from) f.field(Read.each)];
+    return args.map((x) {
+      final v = Flow.bare(x.value);
+      if (v is! Lambda) {
+        if (items != null && items.isNotEmpty && v is Ident && a.scope.env[v.name]?.val.kind == VK.fn && !a.scope.bound.containsKey(v.name)) {
+          final fn = a.scope.env[v.name]!.val;
+          final params = [for (var i = 0; i < (fn.expr as Lambda).params.length; i++) 'a$i'];
+          final call = _callFn(fn, params.join(', '), [for (final (i, p) in params.indexed) _Out(p, items.contains(i) ? each : const [])], x.value, a);
+          return '(${params.join(', ')}) => $call';
+        }
+        if (items != null && items.isNotEmpty) _read(from, Part.whole, a);
+        return expr(x.value, a);
+      }
+      // (of a map, a function gets the key and the value)
+      final item = items == null ? const <int>[] : items.length == 1 && items.first == 0 && v.params.length == 2 ? const [1] : items;
+      return lambda(v, a, now: items != null, from: {
+        for (final i in item)
+          if (i < v.params.length) v.params[i].name: each,
+      });
+    }).toList();
+  }
 
-  String _call(Call e, At a) {
+  _Out _call(Call e, At a) {
     final callee = Flow.bare(e.callee);
     if (callee is Ident) {
       final f = callee.name;
       if (a.scope.bound.containsKey(f)) {
-        final js = '${_local(f)}(${_args(e.args, a)})';
+        final own = a._own[f];
+        final args = own == null ? _args(e.args, a, named: f) : [for (final x in _argsFor(own, e, a)) x == null ? 'undefined' : _all(x, a)];
+        final js = '${_local(f)}(${args.join(', ')})';
         _changed(a);
-        if (!a._async.contains(f)) return js;
+        if (!a._async.contains(f)) return _Out(js);
         a._fn.awaits = true;
-        return '(await $js)';
+        return _Out('(await $js)');
       }
       final bind = a.scope.env[f];
       if (bind != null) {
         final v = bind.val;
         switch (v.kind) {
           case VK.fn:
+            if (a.scope.handler) needs.later.add((f, bind, e.line));
             final args = _argsFor(v.expr as Lambda, e, a);
-            return _callFn(v, args, e, a);
+            while (args.isNotEmpty && args.last == null) {
+              args.removeLast();
+            }
+            return _Out(_callFn(v, args.map((x) => x?.js ?? 'undefined').join(', '), args, e, a));
           case VK.run:
             usedModules.add('call');
             final args = e.args.map((x) => ', ${expr(x.value, a)}').join();
             _changed(a);
-            return 's.__call(${v.index}$args)';
+            return _Out('s.__call(${v.index}$args)');
           case VK.server:
             _error('"$f" is a function the server has, so the browser can\'t call it', e);
           default:
-            return '(${_val(v, e, a)})(${_args(e.args, a)})';
+            return _Out('(${value(v, e, a)})(${_args(e.args, a).join(', ')})');
         }
       }
       return _global(f, e, a);
@@ -689,73 +906,149 @@ class DartToJs {
         usedModules.add('call');
         final args = e.args.map((x) => ', ${expr(x.value, a)}').join();
         _changed(a);
-        return 's.__call(${v.index}$args)';
+        return _Out('s.__call(${v.index}$args)');
       }
       if (v == null && owner != null) {
         final js = _static(owner, callee.name, e, a);
-        if (js != null) return js;
+        if (js != null) return _Out(js);
       }
-      return _method(expr(callee.target, a), callee, e, a);
+      return _method(callee, e, a);
     }
-    final js = '(${expr(e.callee, a)})(${_args(e.args, a)})';
+    final js = '(${expr(e.callee, a)})(${_args(e.args, a).join(', ')})';
     _changed(a);
-    return js;
+    return _Out(js);
   }
 
   /// A function that is none of the component's.
-  String _global(String f, Call e, At a) {
+  _Out _global(String f, Call e, At a) {
     if (flow.serverFns.contains(f)) {
-      if (e.args.any((x) => x.name != null)) _error('$f() is called on the server from here: give its arguments without names', e);
-      final args = e.args.map((x) => expr(x.value, a)).join(', ');
-      return _rpc(e, args, a);
+      return _Out(_rpc(e, _serverArgs(f, e, a), a));
     }
-    if (dartFuncs.contains(f)) {
-      if (f == 'get' && e.args.length >= 2) {
-        final k = Flow.bare(e.args[1].value);
-        if (k is Lit && k.value is String) {
-          final field = _field(e.args.first.value, k.value as String, a);
-          if (field != null) {
-            return _dart('get', [field, _lit(k.value), for (final x in e.args.skip(2)) expr(x.value, a)]);
-          }
-        }
-      }
-      return _dart(f, e.args.map((x) {
-        final v = Flow.bare(x.value);
-        return v is Lambda ? lambda(v, a, now: true) : expr(x.value, a);
-      }).toList());
-    }
+    if (dartFuncs.contains(f)) return _helper(f, e, a);
     switch (f) {
       case 'urlencode':
-        return 'encodeURIComponent(String(${e.args.isEmpty ? "''" : expr(e.args.first.value, a)} ?? ""))';
+        return _Out('encodeURIComponent(String(${e.args.isEmpty ? "''" : expr(e.args.first.value, a)} ?? "")).replace(/%20/g, "+")');
       case 'navigate':
         usedModules.add('nav');
         final url = e.args.isEmpty ? "'/'" : expr(e.args.first.value, a);
         final rest = e.args.skip(1).toList();
         _changed(a);
-        if (rest.isEmpty) return '__lyn.navigate($url)';
-        if (rest.first.name == null) return '__lyn.navigate($url, ${expr(rest.first.value, a)})';
-        return '__lyn.navigate($url, { ${rest.map((x) => '${x.name}: ${expr(x.value, a)}').join(', ')} })';
+        if (rest.isEmpty) return _Out('__lyn.navigate($url)');
+        if (rest.first.name == null) return _Out('__lyn.navigate($url, ${expr(rest.first.value, a)})');
+        return _Out('__lyn.navigate($url, { ${rest.map((x) => '${x.name}: ${expr(x.value, a)}').join(', ')} })');
       case 'print':
-        return 'console.log(${_args(e.args, a)})';
+        return _Out('console.log(${_args(e.args, a).join(', ')})');
+      case 'identical':
+        return _Out('Object.is(${_args(e.args, a).join(', ')})');
+      case 'jsonEncode':
+        return _Out('JSON.stringify(${_args(e.args.take(1).toList(), a).join(', ')})');
+      case 'jsonDecode':
+        return _Out('JSON.parse(${_args(e.args.take(1).toList(), a).join(', ')})');
+      case 'MapEntry' when e.args.length == 2:
+        return _Out('({ key: ${expr(e.args.first.value, a)}, value: ${expr(e.args.last.value, a)} })');
+      case 'RegExp' when e.args.isNotEmpty:
+        bool? option(String name) {
+          final o = e.args.where((x) => x.name == name).firstOrNull;
+          final v = o == null ? null : Flow.bare(o.value);
+          if (o != null && v is! Lit) _error('$name of a RegExp is true or false here', e);
+          return (v as Lit?)?.value as bool?;
+        }
+        final flags = '${option('caseSensitive') == false ? 'i' : ''}${option('multiLine') == true ? 'm' : ''}'
+            '${option('dotAll') == true ? 's' : ''}${option('unicode') == true ? 'u' : ''}';
+        return _Out('new RegExp(${expr(e.args.first.value, a)}${flags.isEmpty ? '' : ', "$flags"'})');
       case 'LynNode':
         _error('LynNode(...) can\'t be made in the browser: write the markup, or html={...}', e);
+      case 'Timer' || 'Duration':
+        _error('$f can\'t be used in the browser: use setTimeout(() { ... }, milliseconds)', e);
     }
-    if (RegExp(r'(Exception|Error)$').hasMatch(f)) return _thrown(e, a);
-    final js = '$f(${_args(e.args, a)})';
+    if (RegExp(r'(Exception|Error)$').hasMatch(f)) return _Out(_thrown(e, a));
+    if (!Flow.browserGlobals.contains(f) && RegExp(r'^[A-Z]').hasMatch(f)) {
+      _error('$f(...) can\'t be made in the browser: it only has lists, maps, text, numbers and what the page itself offers', e);
+    }
+    final js = '$f(${_args(e.args, a, named: f).join(', ')})';
     _changed(a);
-    return js;
+    return _Out(js);
+  }
+
+  /// The arguments of a server function, by position, as it is called with.
+  String _serverArgs(String f, Call e, At a) {
+    if (e.args.every((x) => x.name == null)) return e.args.map((x) => expr(x.value, a)).join(', ');
+    _error('$f() is called on the server from here, where names of arguments are lost: give them by position, '
+        'and declare its parameters without { }', e);
+  }
+
+  /// A helper of the standard library both sides have.
+  _Out _helper(String f, Call e, At a) {
+    final args = e.args;
+    if (args.isEmpty) return _Out(_dart(f, const []));
+    final first = args.first.value;
+    final rest = args.skip(1).toList();
+    String others([List<int>? items, List<From> from = const []]) =>
+        _args(rest, a, items: items, from: from).map((x) => ', $x').join();
+    _Out give(String js, [List<From> from = const []]) {
+      usedDart.add(f);
+      return _Out('__pe.dart.$f($js)', from);
+    }
+
+    switch (f) {
+      case 'get' when args.length >= 2:
+        final t = out(first, a);
+        final k = Flow.bare(args[1].value);
+        final name = k is Lit && k.value is String ? k.value as String : Read.each;
+        return give('${t.js}${others()}', [for (final x in t.from) x.field(name)]);
+      case 'size' || 'len' || 'isEmpty' || 'isNotEmpty':
+        final t = out(first, a);
+        _read(t.from, Part.size, a);
+        return give(t.js);
+      case 'count' || 'any' when args.length == 1:
+        final t = out(first, a);
+        _read(t.from, Part.size, a);
+        return give(t.js);
+      case 'where' || 'filter' || 'map' || 'find' || 'firstWhere' || 'any' || 'every' || 'all' || 'count' || 'fold' || 'sort' || 'sum'
+          when args.length >= 2:
+        final t = out(first, a);
+        _read(t.from, Part.size, a);
+        final js = '${t.js}${others(_items[f], t.from)}';
+        return give(js, switch (f) {
+          'where' || 'filter' || 'sort' => t.from,
+          'find' || 'firstWhere' => [for (final x in t.from) x.field(Read.each)],
+          _ => const [],
+        });
+      case 'sortBy' when args.length >= 2:
+        final t = out(first, a);
+        final k = Flow.bare(args[1].value);
+        _read([for (final x in t.from) x.field(Read.each).field(k is Lit && k.value is String ? k.value as String : Read.each)], Part.whole, a);
+        return give('${t.js}${others()}', t.from);
+      case 'slice' || 'reverse':
+        final t = out(first, a);
+        _read(t.from, Part.size, a);
+        return give('${t.js}${others()}', t.from);
+      case 'str' when args.length == 1:
+        return flow.typeOf(first, a.scope) == 'double' ? _Out('String(${shown(first, a)})') : give(expr(first, a));
+      default:
+        return give([for (final x in args) ..._args([x], a, items: _items[f])].join(', '));
+    }
   }
 
   /// owner.name(...) for a name that is not a local: Page.title(...), int.parse(...)
   String? _static(String owner, String name, Call e, At a) {
     String first([String none = "''"]) => e.args.isEmpty ? none : expr(e.args.first.value, a);
     switch ('$owner.$name') {
-      case 'Uri.encodeComponent' || 'Uri.encodeQueryComponent':
+      case 'Uri.encodeComponent':
         return 'encodeURIComponent(String(${first()} ?? ""))';
-      case 'int.parse' || 'int.tryParse':
-        return _dart('toInt', [first('0')]);
-      case 'double.parse' || 'double.tryParse' || 'num.parse' || 'num.tryParse':
-        return _dart('toDouble', [first('0')]);
+      case 'Uri.encodeQueryComponent':
+        return _global('urlencode', e, a).js;
+      case 'int.parse' || 'int.tryParse' || 'double.parse' || 'double.tryParse' || 'num.parse' || 'num.tryParse':
+        return _dart('x_parse', [first(), owner == 'int' ? '"int"' : '"double"', if (name == 'tryParse') 'true']);
+      case 'List.from' || 'List.of' || 'Set.from' || 'Set.of' || 'Map.from' || 'Map.of':
+        if (owner == 'Map') return '({ ...${first()} })';
+        return owner == 'Set' ? 'Array.from(new Set(${first()}))' : 'Array.from(${first()})';
+      case 'List.generate' when e.args.length == 2:
+        return 'Array.from({ length: ${first()} }, (_, i) => (${_args([e.args[1]], a, items: const []).single})(i))';
+      case 'List.filled' when e.args.length >= 2:
+        return 'new Array(${first()}).fill(${expr(e.args[1].value, a)})';
+      case 'math.max' || 'math.min' || 'math.pow' || 'math.sqrt' || 'math.sin' || 'math.cos' || 'math.tan' || 'math.log' || 'math.exp' || 'math.atan2':
+        return 'Math.$name(${_args(e.args, a).join(', ')})';
       case 'Page.redirect' || 'Page.redirectLocal':
         usedModules.add('nav');
         final external = e.args.where((x) => x.name == 'external' && name == 'redirect').firstOrNull;
@@ -766,47 +1059,178 @@ class DartToJs {
         return '(document.title = ${_dart('str', [first()])})';
       case 'Page.head':
         return '__lyn.head(${first()})';
-      case 'DateTime.now' || 'LynNode.raw':
+      case 'DateTime.now' || 'DateTime.parse' || 'LynNode.raw':
         _error('$owner.$name() can\'t be used in the browser${owner == 'DateTime' ? ': compute the time on the server, or use Date.now()' : ': write the markup, or html={...}'}', e);
     }
     return null;
   }
 
-  String _method(String recv, Prop callee, Call e, At a) {
+  static const _sameItems = {'where', 'toList', 'take', 'skip', 'sublist', 'toSet', 'takeWhile', 'skipWhile', 'cast'};
+  static const _oneItem = {'firstWhere', 'lastWhere', 'singleWhere', 'elementAt'};
+
+  /// Methods that Dart has and JavaScript hasn't, or has with another meaning.
+  static const _unknown = {
+    'whereType', 'followedBy', 'lastWhereOrNull', 'noSuchMethod', 'asyncMap', 'shuffle', 'fillRange', 'setRange', 'setAll',
+    'replaceRange', 'getRange', 'splitMapJoin', 'replaceAllMapped', 'replaceFirstMapped', 'toRadixString', 'toStringAsPrecision',
+    'remainder', 'gcd', 'modPow', 'toUtc', 'toLocal', 'difference', 'isAfter', 'isBefore', 'then', 'whenComplete', 'lookup', 'union',
+    'intersection',
+  };
+
+  _Out _method(Prop callee, Call e, At a) {
     final method = callee.name;
-    final args = _args(e.args, a, now: _now.contains(method));
+    final recv = out(callee.target, a);
+    final items = _items[method];
+    final named = {for (final x in e.args) if (x.name != null) x.name!: x.value};
+    if (items == null && !_sameItems.contains(method) && !_oneItem.contains(method)) {
+      if (method == 'containsKey' && e.args.length == 1) {
+        final k = Flow.bare(e.args.first.value);
+        if (k is Lit && k.value is String) {
+          _read([for (final f in recv.from) f.field(k.value as String)], Part.nothing, a);
+        } else {
+          _read(recv.from, Part.size, a);
+        }
+      } else {
+        _read(recv.from, Part.whole, a);
+      }
+    } else {
+      _read(recv.from, Part.size, a);
+    }
+    final browser = _ofBrowser(callee.target, a);
+    final args = browser
+        ? _args(e.args, a, named: method)
+        : _args([for (final x in e.args) if (x.name == null || x.name == 'orElse') x], a, items: items, from: recv.from);
+    final first = args.isEmpty ? '' : args.first;
+    final all = args.join(', ');
     if (Flow.mutators.contains(method) || !Flow.pure(e)) _changed(a);
     final dot = callee.nullAware ? '?.' : '.';
+    final js = recv.js;
+    final type = flow.typeOf(callee.target, a.scope);
+    final from = _sameItems.contains(method)
+        ? recv.from
+        : _oneItem.contains(method)
+            ? [for (final f in recv.from) f.field(Read.each)]
+            : const <From>[];
+    _Out give(String js) => _Out(js, from);
+    if (browser) return give('$js$dot$method($all)');
+    if (callee.nullAware) {
+      // x?.method(): of nothing, nothing
+      final inner = a.copy()..bind({r'$v': null}, {r'$v': recv.from});
+      final plain = Call(e.src, e.start, e.end, Prop(callee.src, callee.start, callee.end, Ident(e.src, e.start, e.start, r'$v'), method, false), e.args);
+      final o = _method(plain.callee as Prop, plain, inner);
+      return _Out('((\$v) => \$v == null ? null : ${o.js})($js)', o.from);
+    }
     switch (method) {
       case 'toLowerCase' || 'toUpperCase' || 'trim':
-        return 'String($recv ?? "").$method()';
+        return give('String($js ?? "").$method()');
+      case 'trimLeft':
+        return give('$js.trimStart()');
+      case 'trimRight':
+        return give('$js.trimEnd()');
       case 'toString':
-        return 'String($recv ?? "")';
+        return give(_text(callee.target, a));
       case 'toStringAsFixed':
-        return 'Number($recv ?? 0).toFixed(${args.isEmpty ? '0' : args})';
+        return give('Number($js ?? 0).toFixed(${args.isEmpty ? '0' : all})');
       case 'contains':
-        return _dart('contains', [recv, args.isEmpty ? '""' : args]);
+        return give(_dart('x_has', [js, args.isEmpty ? '""' : all]));
       case 'where':
-        return _dart('filter', [recv, args]);
-      case 'toList':
-        return 'Array.from($recv || [])';
+        return give('$js.filter($all)');
+      case 'map' || 'forEach':
+        return give(type == 'List' && method == 'map' ? '$js.map($all)' : _dart(method == 'map' ? 'x_map' : 'x_each', [js, all]));
+      case 'toList' || 'cast':
+        return give('Array.from($js || [])');
+      case 'toSet':
+        return give('Array.from(new Set($js))');
       case 'add':
-        return '($recv.push($args))';
+        return give('($js.push($all))');
+      case 'addAll':
+        return give(_dart('x_addAll', [js, all]));
+      case 'insert':
+        return give('$js.splice($first, 0, ${args.skip(1).join(', ')})');
+      case 'insertAll':
+        return give('$js.splice($first, 0, ...${args.skip(1).join(', ')})');
       case 'remove':
-        return '((i) => i >= 0 ? $recv.splice(i, 1) : null)($recv.indexOf($args))';
+        return give(_dart('x_remove', [js, all]));
+      case 'removeAt':
+        return give('$js.splice($all, 1)[0]');
+      case 'removeLast':
+        return give('$js.pop()');
+      case 'removeWhere':
+        return give(_dart('x_removeWhere', [js, all]));
+      case 'retainWhere':
+        return give(_dart('x_removeWhere', [js, all, 'true']));
+      case 'clear':
+        return give(_dart('x_clear', [js]));
+      case 'sort':
+        return give(_dart('x_sort', [js, if (args.isNotEmpty) all]));
+      case 'putIfAbsent':
+        return give(_dart('x_putIfAbsent', [js, all]));
       case 'containsKey':
-        return 'Object.prototype.hasOwnProperty.call($recv || {}, $args)';
+        return give('Object.prototype.hasOwnProperty.call($js || {}, $all)');
+      case 'containsValue':
+        return give('Object.values($js).includes($all)');
       case 'padLeft':
-        return 'String($recv ?? "").padStart($args)';
+        return give('String($js ?? "").padStart($all)');
       case 'padRight':
-        return 'String($recv ?? "").padEnd($args)';
+        return give('String($js ?? "").padEnd($all)');
       case 'replaceAll':
-        return _dart('replace', [recv, args]);
+        return give(_dart('x_replace', [js, all]));
+      case 'replaceFirst':
+        return give(_dart('x_replace', [js, all, 'true']));
       case 'any':
-        return '$recv${dot}some($args)';
-      default:
-        return '$recv$dot$method($args)';
+        return give('$js.some($all)');
+      case 'firstWhere' || 'singleWhere' || 'lastWhere':
+        final orElse = named['orElse'] == null ? 'null' : args.last;
+        return give(_dart('x_firstWhere', [js, first, if (method == 'lastWhere') ...[orElse, 'true'] else if (named['orElse'] != null) orElse]));
+      case 'indexWhere':
+        return give('$js.findIndex($all)');
+      case 'lastIndexWhere':
+        return give('$js.findLastIndex($all)');
+      case 'elementAt':
+        return give('__pe.php.at($js, $all, true)');
+      case 'take':
+        return give('$js.slice(0, $all)');
+      case 'skip' || 'sublist':
+        return give('$js.slice($all)');
+      case 'takeWhile' || 'skipWhile':
+        final keep = method == 'takeWhile' ? 'slice(0, i < 0 ? v.length : i)' : 'slice(i < 0 ? v.length : i)';
+        return give('((v, f) => { const i = v.findIndex((x) => !f(x)); return v.$keep; })($js, $all)');
+      case 'expand':
+        return give('$js.flatMap((x) => ($all)(x))');
+      case 'fold':
+        return give('$js.reduce((a, b) => (${args.last})(a, b), $first)');
+      case 'reduce':
+        return give('$js.reduce((a, b) => ($all)(a, b))');
+      case 'join':
+        return give(_dart('x_join', [js, if (args.isNotEmpty) all]));
+      case 'asMap':
+        return give(js);
+      case 'codeUnitAt':
+        return give('$js.charCodeAt($all)');
+      case 'compareTo':
+        return give(_dart('x_compare', [js, all]));
+      case 'clamp':
+        return give('Math.min(Math.max($js, $first), ${args.last})');
+      case 'abs' || 'floor' || 'ceil':
+        return give('Math.$method($js)');
+      case 'round' || 'roundToDouble':
+        return give(_dart('x_round', [js]));
+      case 'toInt' || 'truncate':
+        return give('Math.trunc($js)');
+      case 'toDouble':
+        return give(js);
+      case 'floorToDouble':
+        return give('Math.floor($js)');
+      case 'ceilToDouble':
+        return give('Math.ceil($js)');
+      case 'hasMatch':
+        return give('$js.test($all)');
+      case 'firstMatch':
+        return give('$js.exec($all)');
+      case 'group':
+        return give('$js[$all]');
     }
+    if (_unknown.contains(method)) _error('.$method() can\'t be used in the browser', e);
+    return give('$js.$method($all)');
   }
 
   // --- functions -----------------------------------------------------------------------------------------------------
@@ -830,12 +1254,12 @@ class DartToJs {
   }
 
   /// The parameters and the body of [fn], written at [b] (whose function it is).
-  (List<String>, String) _function(Lambda fn, At b, {bool returnLast = false}) {
+  (List<String>, String) _function(Lambda fn, At b, {bool returnLast = false, Map<String, List<From>> from = const {}}) {
     final params = <String>[];
     for (final x in fn.params) {
       params.add(x.defaultValue == null ? _local(x.name) : '${_local(x.name)} = ${expr(x.defaultValue!, b)}');
     }
-    b.scope = b.scope.binding({for (final x in fn.params) x.name: null});
+    b.bind({for (final x in fn.params) x.name: null}, from, {for (final x in fn.params) x.name: Flow.typeName(x.type)});
     if (fn.expr != null) {
       final e = fn.expr!;
       return (params, b._fn.render || e is! Assign ? '(${expr(e, b)})' : '{ ${expr(e, b)}; }');
@@ -843,21 +1267,26 @@ class DartToJs {
     return (params, '{ ${statements(fn.body!, b, returnLast: returnLast)} }');
   }
 
-  String lambda(Lambda fn, At a, {bool now = false}) {
-    final b = At._(a.scope, a.reach, _Fn(a._fn.render, _assignedIn(fn)), {...a._async});
+  String lambda(Lambda fn, At a, {bool now = false, Map<String, List<From>> from = const {}}) {
+    final b = At._(a.scope, a.reach, _Fn(a._fn.render, _assignedIn(fn)), {...a._async})
+      .._from = a._from
+      .._own = a._own;
     if (a.scope.handler && !now) {
       // It may run later
       b
         ..scope = a.scope.at(flow.newMoment())
         ..reach = _bdd.server(a.reach);
     }
-    final (params, body) = _function(fn, b);
+    final (params, body) = _function(fn, b, from: {
+      for (final MapEntry(:key, :value) in from.entries)
+        if (!b._fn.assigned.contains(key)) key: value,
+    });
     return '${b._fn.awaits ? 'async ' : ''}(${params.join(', ')}) => $body';
   }
 
   /// The handler of an event: `(s, p, e) => { ... }`.
   String handler(Expr code, At a, {bool mount = false}) {
-    final b = At._(a.scope.inHandler(flow.newMoment()), _bdd.server(a.reach), _Fn(false, _assignedIn(code)), {});
+    final b = At._(a.scope.inHandler(flow.newMoment()), _bdd.server(a.reach), _Fn(false, _assignedIn(code)), {}).._from = a._from;
     final e = Flow.bare(code);
     final param = mount ? 'el' : 'e';
     if (e is Lambda) {
@@ -870,7 +1299,7 @@ class DartToJs {
       final v = b.scope.env[e.name]?.val;
       if (v != null && (v.kind == VK.fn || v.kind == VK.run)) {
         final takes = v.kind == VK.fn && (v.expr as Lambda).params.isNotEmpty;
-        final call = v.kind == VK.run ? 's.__call(${v.index})' : _callFn(v, takes ? param : '', e, b);
+        final call = v.kind == VK.run ? 's.__call(${v.index})' : _callFn(v, takes ? param : '', null, e, b);
         if (v.kind == VK.run) usedModules.add('call');
         return '${b._fn.awaits ? 'async ' : ''}(s, p, $param) => { ${mount ? 'return ' : ''}$call; }';
       }
@@ -880,7 +1309,7 @@ class DartToJs {
       usedModules.add('call');
       return '(s, p, $param) => { s.__call(${b.scope.env[(e.target as Ident).name]!.val.index}); }';
     }
-    b.scope = b.scope.binding({param: null});
+    b.bind({param: null});
     final js = expr(code, b);
     return '${b._fn.awaits ? 'async ' : ''}(s, p, $param) => { ${mount ? 'return ' : ''}$js; }';
   }
@@ -895,7 +1324,7 @@ class DartToJs {
     }
     if (e is Ident) {
       final v = b.scope.env[e.name]?.val;
-      if (v != null && v.kind == VK.fn) return 'async (s, p, ...a) => ${_callFn(v, '...a', e, b)}';
+      if (v != null && v.kind == VK.fn) return 'async (s, p, ...a) => ${_callFn(v, '...a', null, e, b)}';
     }
     return 'async (s, p, ...a) => (${expr(code, b)})(...a)';
   }
@@ -918,20 +1347,28 @@ class DartToJs {
         for (final (name, init) in s.vars) {
           int? known;
           var js = 'null';
+          var from = const <From>[];
           if (init != null) {
             final e = Flow.bare(init);
             if (!a._fn.assigned.contains(name) && flow.boolean(init, a.scope)) known = _truth(init, a);
-            js = expr(init, a);
+            final o = e is Lambda || flow.boolean(init, a.scope) || a._fn.assigned.contains(name) ? _Out(expr(init, a)) : this.out(init, a);
+            js = o.js;
+            from = o.from;
             if (e is Lambda && js.startsWith('async ')) a._async.add(name);
           }
-          a.scope = a.scope.binding({name: known});
+          final type = Flow.typeName(s.type) ?? (init == null ? null : flow.typeOf(init, a.scope));
+          a.bind({name: known}, {name: from}, {name: type});
+          if (init != null && !a._fn.assigned.contains(name) && Flow.bare(init) is Lambda) a._own = {...a._own, name: Flow.bare(init) as Lambda};
           out.add('let ${_local(name)} = $js;');
         }
         return out.join(' ');
       case RecordDecl():
-        _error('A record can\'t be taken apart in the browser: use a list or a map', s);
+        final js = expr(s.init, a);
+        a.bind({for (final n in s.names) n: null});
+        return 'let [${s.names.map((n) => n == '_' ? '' : _local(n)).join(', ')}] = $js;';
       case FnDecl():
-        a.scope = a.scope.binding({s.name: null});
+        a.bind({s.name: null});
+        a._own = {...a._own, s.name: s.fn};
         final js = lambda(s.fn, a);
         if (js.startsWith('async ')) a._async.add(s.name);
         return 'const ${_local(s.name)} = $js;';
@@ -959,7 +1396,7 @@ class DartToJs {
         if (!Flow.pure(subject)) {
           final name = _fresh('w');
           first = 'let $name = ${expr(subject, a)}; ';
-          a.scope = a.scope.binding({name: null});
+          a.bind({name: null});
           subject = Ident(subject.src, subject.start, subject.end, name)..made = name;
         }
         final ifs = identical(subject, s.subject) ? flow.casesOf(s) : s.asIfs(subject);
@@ -976,7 +1413,7 @@ class DartToJs {
         for (final (names, list) in s.catches.take(1)) {
           final name = names.isEmpty ? 'err' : _local(names.first);
           out.write(' catch ($name) { ${_inside(a, (b) {
-            b.scope = b.scope.binding({for (final n in names) n: null});
+            b.bind({for (final n in names) n: null});
             return statements(list, b);
           })} }');
         }
@@ -1015,10 +1452,13 @@ class DartToJs {
     final String out;
     String body() => statements(s.body, b);
     if (s.iterable != null) {
-      final iterable = expr(s.iterable!, a);
+      final list = this.out(s.iterable!, a);
+      _read(list.from, Part.size, a);
       final name = s.name!;
-      b.scope = b.scope.binding({name: null});
-      out = 'for (${s.declares ? 'const ' : ''}${_local(name)} of ($iterable || [])) { ${body()} }';
+      final fixed = s.declares && !a._fn.assigned.contains(name);
+      if (s.declares) b.bind({name: null}, {if (fixed) name: [for (final f in list.from) f.field(Read.each)]});
+      if (!fixed) _read(list.from, Part.whole, a);
+      out = 'for (${s.declares ? 'let ' : ''}${_local(name)} of (${list.js} || [])) { ${body()} }';
     } else if (s.kind == 'for') {
       final init = s.init == null ? '' : _statement(s.init!, b, false).replaceAll(RegExp(r';$'), '');
       _changed(b);
@@ -1067,7 +1507,7 @@ class DartToJs {
 
   String vnode(JsxNode node, At a) {
     if (node is JsxText) return LynJson.quote(_decodeEntities(node.text));
-    if (node is JsxExpr) return expr(flow.code(node), a);
+    if (node is JsxExpr) return shown(flow.code(node), a);
     final el = node as JsxElement;
     if (el.isFragment) return '__pe.frag(${el.children.map((c) => vnode(c, a)).join(', ')})';
     if (el.isComponent) {
@@ -1086,7 +1526,7 @@ class DartToJs {
         } else if (x.isBoolShorthand) {
           attrs.add('$name: true');
         } else if (x.isExpr) {
-          attrs.add('$name: ${expr(flow.code(x), b)}');
+          attrs.add('$name: ${shown(flow.code(x), b)}');
         } else {
           attrs.add('$name: ${LynJson.quote(_decodeEntities(x.value ?? ''))}');
         }

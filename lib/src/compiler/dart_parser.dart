@@ -756,10 +756,15 @@ class DartParser {
         _i++;
       }
       final at = _i;
-      if (!(_typeHere() && _type == _T.ident)) _i = at;
+      var type = '';
+      if (_typeHere() && _type == _T.ident) {
+        type = src.text.substring(_tokens[at].start, _last);
+      } else {
+        _i = at;
+      }
       final name = _name();
       final value = _take('=') ? _expr() : null;
-      out.add(LambdaParam(name, value, close == '}'));
+      out.add(LambdaParam(name, value, close == '}', type));
       if (!_take(',')) {
         if (close != ')') _need(close);
         break;

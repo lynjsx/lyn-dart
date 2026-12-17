@@ -333,6 +333,114 @@
       if (store[key] === val) store[key] = Math.max(dart.zIndex(key, 0), val - 1);
       return null;
     },
+    fmt(v) {
+      const s = dart.formatNumber(v, 3);
+      return s.includes('.') ? s.replace(/0+$/, '').replace(/\.$/, '') : s;
+    },
+    x_text(v) {
+      if (v === null || v === undefined) return 'null';
+      if (Array.isArray(v)) return '[' + v.map(dart.x_text).join(', ') + ']';
+      if (isMap(v) && Object.getPrototypeOf(v) === Object.prototype) {
+        return '{' + Object.keys(v).map((k) => k + ': ' + dart.x_text(v[k])).join(', ') + '}';
+      }
+      return String(v);
+    },
+    x_double(v) {
+      return typeof v === 'number' && Number.isInteger(v) && Math.abs(v) < 1e21 ? v.toFixed(1) : v;
+    },
+    x_mod(a, b) {
+      const r = a % b;
+      return r < 0 ? r + Math.abs(b) : r + 0;
+    },
+    x_round(v) {
+      return v < 0 ? -Math.round(-v) : Math.round(v);
+    },
+    x_compare(a, b) {
+      return a < b ? -1 : a > b ? 1 : 0;
+    },
+    x_parse(v, what, orNull) {
+      const s = dart.str(v).trim();
+      const ok = what === 'int' ? /^[+-]?(\d+|0x[\da-f]+)$/i.test(s) : /^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i.test(s);
+      if (ok) return /^-0x/i.test(s) ? -Number(s.slice(1)) : Number(s);
+      if (orNull) return null;
+      throw new Error('FormatException: Invalid ' + (what === 'int' ? 'number' : 'double') + ' "' + s + '"');
+    },
+    x_first(v, last) {
+      if (!v || !v.length) throw new Error('Bad state: No element');
+      return last ? v[v.length - 1] : v[0];
+    },
+    x_firstWhere(arr, fn, orElse, last) {
+      const from = last ? arr.slice().reverse() : arr;
+      for (const x of from) if (fn(x)) return x;
+      if (orElse) return orElse();
+      throw new Error('Bad state: No element');
+    },
+    x_join(arr, sep) {
+      return arr.map(dart.x_text).join(sep === undefined ? '' : sep);
+    },
+    x_has(v, x) {
+      if (x instanceof RegExp) return x.test(v);
+      return v.includes(x);
+    },
+    x_replace(s, from, to, first) {
+      if (from instanceof RegExp) return s.replace(first ? from : new RegExp(from.source, from.flags.replace('g', '') + 'g'), () => to);
+      return first ? s.replace(from, () => to) : s.split(from).join(to);
+    },
+    x_sort(arr, cmp) {
+      arr.sort(cmp || dart.x_compare);
+      return null;
+    },
+    x_each(v, fn) {
+      // (two parameters: asMap(), whose keys are the places)
+      if (Array.isArray(v)) v.forEach((x, i) => (fn.length === 2 ? fn(i, x) : fn(x)));
+      else Object.keys(v).forEach((k) => fn(k, v[k]));
+      return null;
+    },
+    x_map(v, fn) {
+      if (Array.isArray(v) && fn.length !== 2) return v.map((x) => fn(x));
+      const out = {};
+      for (const k of Object.keys(v)) {
+        const e = fn(k, v[k]);
+        php.setKey(out, e.key, e.value);
+      }
+      return out;
+    },
+    x_entries(m) {
+      if (Array.isArray(m)) return m.map((value, key) => ({ key, value }));
+      return Object.keys(m).map((key) => ({ key, value: m[key] }));
+    },
+    x_addAll(v, more) {
+      if (Array.isArray(v)) v.push(...more);
+      else for (const k of Object.keys(more)) php.setKey(v, k, more[k]);
+      return null;
+    },
+    x_remove(v, x) {
+      if (Array.isArray(v)) {
+        const i = v.indexOf(x);
+        if (i >= 0) v.splice(i, 1);
+        return i >= 0;
+      }
+      const old = Object.prototype.hasOwnProperty.call(v, x) ? v[x] : null;
+      delete v[x];
+      return old;
+    },
+    x_removeWhere(v, fn, keep) {
+      if (Array.isArray(v)) {
+        for (let i = v.length - 1; i >= 0; i--) if (!fn(v[i]) === !!keep) v.splice(i, 1);
+      } else {
+        for (const k of Object.keys(v)) if (!fn(k, v[k]) === !!keep) delete v[k];
+      }
+      return null;
+    },
+    x_clear(v) {
+      if (Array.isArray(v)) v.length = 0;
+      else for (const k of Object.keys(v)) delete v[k];
+      return null;
+    },
+    x_putIfAbsent(m, k, fn) {
+      if (!Object.prototype.hasOwnProperty.call(m, k)) php.setKey(m, k, fn());
+      return m[k];
+    },
     is_allowed(permission) {
       const rawKey = dart.str(permission).trim().toLowerCase();
       if (!rawKey) return false;
