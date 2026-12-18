@@ -1,3 +1,5 @@
+library kanban.ui.api;
+
 /// SprintFlow REST Endpoints: Health, Project Metrics, Multipart Attachment Upload/Download & Export Download.
 import 'dart:convert';
 

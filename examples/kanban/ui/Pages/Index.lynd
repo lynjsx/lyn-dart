@@ -1,3 +1,5 @@
+library kanban.ui.pages;
+
 /// SprintFlow Kanban Board — Drag-and-Drop Columns & Card Reordering, Live KPI Strip, Multi-Facet Filters,
 /// Slide-Over Task Detail Drawer (Checklists, Multipart Attachment Upload w/ Progress, Comments) & Column Modal.
 LynNode KanbanBoardPage([String project = 'SFL', String priority = 'ALL', String sprint = 'ALL', String assignee = '0', String q = '']) {

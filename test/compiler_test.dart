@@ -49,6 +49,27 @@ LynNode Counter() {
       expectContains(cf.dartCode, '__lynState["items"] = items;');
     });
 
+    test('library shop.ui.pages; is the namespace of a file, and is not copied below the imports', () {
+      const card = 'LynNode Card(String title) {\n  return (<b class="card">{title}</b>);\n}\n';
+      final cf = FileCompiler.compileSource("// The card\nlibrary shop.ui.components;\n\nimport 'dart:convert';\n\n$card", file: 'Card.lynd');
+      expectNotContains(cf.dartCode, 'library shop');
+      expectContains(cf.dartCode, "import 'dart:convert';");
+      final plain = expectThrows<CompileError>(
+          () => FileCompiler.compileSource('\n\nLynNode Bad() {\n  return (<p onclick={() {}}>x</p>);\n}\n', file: 'Bad.lynd'));
+      final named = expectThrows<CompileError>(
+          () => FileCompiler.compileSource('library shop.ui;\n\nLynNode Bad() {\n  return (<p onclick={() {}}>x</p>);\n}\n', file: 'Bad.lynd'));
+      expect(named.line, plain.line);
+      for (final (message, source) in [
+        ('library goes first', '${card}library shop.ui;\n'),
+        ('library goes first', "import 'dart:convert';\nlibrary shop.ui;\n$card"),
+        ('library goes first', '@Auth()\nlibrary shop.ui;\n$card'),
+        ('in shop.ui already', 'library shop.ui;\nlibrary shop.api;\n$card'),
+        ('Write the namespace as', 'library;\n$card'),
+      ]) {
+        expectContains(expectThrows<CompileError>(() => FileCompiler.compileSource(source, file: 'Card.lynd')).message, message);
+      }
+    });
+
     test('rejects lowercase onclick={...} at compile time (finding #13)', () {
       final err = expectThrows<CompileError>(() {
         FileCompiler.compileSource('''

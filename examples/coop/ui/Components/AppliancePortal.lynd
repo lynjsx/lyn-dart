@@ -1,3 +1,5 @@
+library coop.ui.components;
+
 /// BayaniCoop Appliance Loan Configurator & Delivery Tracker.
 
 Map<String, dynamic>? getApplianceQuote(int configId, double principal, int termMonths, double downPayment) {

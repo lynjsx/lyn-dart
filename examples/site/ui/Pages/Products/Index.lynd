@@ -1,3 +1,5 @@
+library site.ui.pages.products;
+
 /// /products. Optional parameters come from the query string: /products?sort=price&q=tea
 LynNode ProductsIndex([String sort = 'name', String q = '']) {
   Page.title(q.isEmpty ? 'Products' : 'Products matching $q');
@@ -28,6 +30,7 @@ LynNode ProductsIndex([String sort = 'name', String q = '']) {
         ))}
       </ul>
       {entries.isEmpty ? <p>No products match “{q}”.</p> : null}
+      <DeliveryQuote />
     </section>
   );
 }

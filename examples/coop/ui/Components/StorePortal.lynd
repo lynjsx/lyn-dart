@@ -1,3 +1,5 @@
+library coop.ui.components;
+
 /// BayaniCoop Online Store (Coop Mart) — Catalog, Cart, Appliance Loan Checkout, Orders & Staff Fulfillment.
 
 Map<String, dynamic> submitStoreOrder(

@@ -1,3 +1,5 @@
+library roster.ui.pages;
+
 /// ShiftGrid Swaps & Time-Off Approvals page.
 LynNode Requests({String tab = 'pending'}) {
   final user = current_persona();

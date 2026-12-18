@@ -1,3 +1,5 @@
+library site.ui;
+
 /// Plain Dart: pages call it while they render on the server.
 
 @Admin(label: 'Catalog', group: 'Tea Shop', view: 'table')

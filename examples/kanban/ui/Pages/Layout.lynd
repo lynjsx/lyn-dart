@@ -1,3 +1,5 @@
+library kanban.ui.pages;
+
 /// SprintFlow App Shell Layout — Sidebar, Live Project Counts, Dark Theme Toggle, Role Switcher & Toast.
 LynNode Layout(LynNode children) {
   final user = currentUser();

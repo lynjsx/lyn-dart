@@ -1,3 +1,5 @@
+library roster.ui.pages;
+
 /// ShiftGrid Live Background Job Monitor page.
 @Route('/jobs/{jobId}')
 LynNode Jobs({String jobId = ''}) {

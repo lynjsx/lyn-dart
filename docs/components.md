@@ -451,6 +451,31 @@ LynNode Toolbar() {
 This hides; it doesn't protect. The function behind the button must check too. See
 [Auth and Middleware](auth-and-middleware.md#permissions).
 
+## A namespace for each file
+
+Optional: `library`, above the imports. One per file.
+
+```dart
+// ui/components/card.lynd
+library shop.ui.components;
+
+LynNode Card(String title) {
+  return (<b class="card">{title}</b>);
+}
+```
+
+```dart
+// ui/pages/index.lynd
+library shop.ui.pages;
+
+LynNode Index() {
+  return (<main><Card title="Tea" /></main>);
+}
+```
+
+Components and server functions are still found by name in the whole project, with nothing to import, so two files can't
+both have a `Card`. The line is not copied to the generated Dart.
+
 ## Common mistakes
 
 | What you see | Cause |

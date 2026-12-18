@@ -1,3 +1,5 @@
+library coop.ui.pages;
+
 /// Root Layout for BayaniCoop: stylesheet + SVG icon. Signed-in pages render <Shell>.
 LynNode Layout({dynamic children}) {
   Page.head('<meta name="viewport" content="width=device-width, initial-scale=1">');

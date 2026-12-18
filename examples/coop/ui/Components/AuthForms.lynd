@@ -1,3 +1,5 @@
+library coop.ui.components;
+
 /// BayaniCoop LoginCard & SignupCard with 6 Quick Demo Account buttons.
 
 LynNode LoginCard() {

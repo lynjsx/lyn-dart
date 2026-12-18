@@ -1,3 +1,5 @@
+library roster.ui.pages;
+
 /// ShiftGrid Weekly Roster Matrix & Coverage Heatmap — Live DB Sync, Conflict/Clopening/Overtime
 /// Engine, Open-Shift Claiming, Auto-Fill Queue Job, Holiday Badges & Shift Editor Modal.
 LynNode Index({String week = '', String dept = 'ALL', String q = '', String view = 'grid'}) {

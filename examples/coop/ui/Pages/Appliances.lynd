@@ -1,3 +1,5 @@
+library coop.ui.pages;
+
 /// BayaniCoop Appliance Loans Page.
 LynNode Appliances() {
   final m = pageMember();

@@ -1,3 +1,5 @@
+library coop.ui.pages;
+
 /// BayaniCoop Pending Application Notice Page.
 LynNode Pending() {
   final m = currentMember();

@@ -1,3 +1,5 @@
+library coop.ui.components;
+
 /// BayaniCoop Savings & CBU Manager — Deposits, Withdrawals, Internal Transfers & Dividend Posting.
 
 Map<String, dynamic> _savingsResult(Map<String, dynamic> m, Map<String, dynamic> res) {

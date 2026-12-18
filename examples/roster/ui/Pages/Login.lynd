@@ -1,3 +1,5 @@
+library roster.ui.pages;
+
 /// ShiftGrid Sign In Page with 1-click Demo Personas.
 LynNode Login() {
   Page.title('Sign In — ShiftGrid');

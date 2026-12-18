@@ -1,3 +1,5 @@
+library coop.ui.pages;
+
 /// BayaniCoop Raffle Draws Page.
 LynNode Raffles() {
   final m = pageMember();

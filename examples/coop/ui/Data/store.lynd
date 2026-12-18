@@ -1,3 +1,5 @@
+library coop.ui.data;
+
 /// BayaniCoop Multi-Purpose Cooperative — Full Data Store & Domain Engine.
 /// Exact 1:1 port of phpeir/examples/coop/ui/Data/store.lyn persisted to SQLite.
 import 'dart:convert';

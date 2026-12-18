@@ -1,3 +1,5 @@
+library roster.ui.components;
+
 /// Live durable Queue job progress card for ShiftGrid.
 LynNode JobProgressBar({String jobId = '', String label = 'Background Job'}) {
   final snap = live('job:' + jobId, jobProgress(jobId));

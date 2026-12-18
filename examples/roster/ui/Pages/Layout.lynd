@@ -1,3 +1,5 @@
+library roster.ui.pages;
+
 /// ShiftGrid Persistent SPA Layout with Light/Dark Theme, Live Pending Approvals Badge,
 /// Persona Role Switcher, Lyn Studio shortcut, and Global Toast.
 LynNode Layout({dynamic children}) {

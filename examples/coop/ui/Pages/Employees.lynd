@@ -1,3 +1,5 @@
+library coop.ui.pages;
+
 /// BayaniCoop Employees & Loan Configuration Page.
 LynNode Employees() {
   final m = pageMember();

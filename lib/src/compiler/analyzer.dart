@@ -329,6 +329,7 @@ class Analyzer {
 
     var pos = 0;
     final len = src.length;
+    String? library;
 
     while (pos < len) {
       final beforeSkip = pos;
@@ -339,6 +340,31 @@ class Analyzer {
 
       final line = lineAt(src, pos);
       final rest = src.substring(pos);
+
+      // The file's namespace, `library shop.ui.pages;`. The generated file has imports of its own above this line, so
+      // the directive isn't copied there. Functions are found by name.
+      if (RegExp(r'^library\s*(;|[A-Za-z_])').hasMatch(rest)) {
+        if (library != null) throw CompileError('A file has one library line: this one is in $library already', _file, line, 1);
+        if (imports.isNotEmpty ||
+            topDecls.isNotEmpty ||
+            components.isNotEmpty ||
+            functions.isNotEmpty ||
+            pendingRoute != null ||
+            pendingAuth != null ||
+            pendingRates.isNotEmpty ||
+            pendingService != null ||
+            pendingAdmin != null ||
+            pendingPerms.isNotEmpty ||
+            pendingMws.isNotEmpty) {
+          throw CompileError('library goes first in a .lynd file, above everything but comments', _file, line, 1);
+        }
+        final m = RegExp(r'^library\s+([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\s*;').firstMatch(rest);
+        if (m == null) throw CompileError('Write the namespace as library shop.ui.pages;', _file, line, 1);
+        library = m.group(1);
+        pendingDoc = '';
+        pos += m.end;
+        continue;
+      }
 
       // Directives: import / export / part
       if (RegExp(r'^(import|export|part)\s').hasMatch(rest)) {

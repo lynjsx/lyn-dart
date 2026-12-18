@@ -1,3 +1,5 @@
+library coop.ui.pages;
+
 /// BayaniCoop Savings & Share Capital Page.
 LynNode Savings() {
   final m = pageMember();

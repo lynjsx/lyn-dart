@@ -1,3 +1,5 @@
+library coop.ui.components;
+
 /// BayaniCoop Portal Shell (sidebar, topbar with live CBU/Savings/Pts badges, NavLink, SignOutButton).
 
 LynNode Shell({

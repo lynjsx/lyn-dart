@@ -1,3 +1,5 @@
+library kanban.ui.actions;
+
 /// SprintFlow — Core Kanban Engine, SQLite Schema, Seed Data (3 projects, 6 users, 5 sprints, 26 tasks),
 /// Atomic Drag-and-Drop Reordering, Durable Queue Jobs, Mailer Digest, Cron Schedule, RBAC & RPC Actions.
 import 'dart:convert';

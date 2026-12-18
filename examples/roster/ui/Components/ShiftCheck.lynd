@@ -1,0 +1,26 @@
+library roster.ui.components;
+
+String checkShiftLength(int hours) => hours >= 9 ? 'Too long: split this shift' : 'Allowed, with a 30-minute break';
+
+/// Asks the server with checkShiftLength() and shows the answer: the if follows the state in the browser.
+LynNode ShiftCheck() {
+  var hours = state(4);
+  var answer = state('');
+
+  if (answer != '') {
+    return (
+      <div class="card" style="display:block;margin-top:16px;padding:16px">
+          <strong>{answer}</strong>
+          {" "}<button type="button" class="btn btn-sm" onClick={() { answer = ''; }}>Change</button>
+      </div>
+    );
+  }
+  return (
+    <div class="card" style="display:block;margin-top:16px;padding:16px">
+        <strong>Shift length:</strong> {hours} hours
+        {" "}<button type="button" class="btn btn-sm" disabled={hours <= 4} onClick={() { hours = hours - 1; }}>Less</button>
+        {" "}<button type="button" class="btn btn-sm" onClick={() { hours = hours + 1; }}>More</button>
+        {" "}<button type="button" class="btn btn-sm btn-primary" onClick={() { answer = checkShiftLength(hours); }}>Check the rules</button>
+    </div>
+  );
+}

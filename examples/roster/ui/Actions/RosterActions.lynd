@@ -1,3 +1,5 @@
+library roster.ui.actions;
+
 /// ShiftGrid — Core Roster Engine, SQLite Schema, Seed Data (5 depts, 12 staff, 46 shifts,
 /// 3 time-off requests, 2 swap requests), Conflict/Clopening/Overtime Engine,
 /// Durable Queue Auto-Scheduler & Payroll CSV Exporter, Built-In US/PH/GB Holidays,

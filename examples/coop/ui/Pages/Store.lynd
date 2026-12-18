@@ -1,3 +1,5 @@
+library coop.ui.pages;
+
 /// BayaniCoop Online Store Page.
 LynNode Store() {
   final m = pageMember();

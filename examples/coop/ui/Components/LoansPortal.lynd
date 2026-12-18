@@ -1,3 +1,5 @@
+library coop.ui.components;
+
 /// BayaniCoop Loans & Co-Makers Portal — Live Calculator, Loan Application, Schedules & Repayments.
 
 Map<String, dynamic> _loansResult(Map<String, dynamic> m, Map<String, dynamic> res) {

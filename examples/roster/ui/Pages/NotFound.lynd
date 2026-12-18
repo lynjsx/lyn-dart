@@ -1,3 +1,5 @@
+library roster.ui.pages;
+
 /// ShiftGrid 404 Page.
 LynNode NotFound() {
   Page.title('Not Found — ShiftGrid');

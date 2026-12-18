@@ -1,3 +1,5 @@
+library roster.ui.pages;
+
 /// ShiftGrid Budget & Payroll Analytics page with Queue CSV export, Overtime Watchlist,
 /// Department Budget Utilization, Recent Jobs, and Live Audit Trail.
 LynNode Analytics({String week = ''}) {

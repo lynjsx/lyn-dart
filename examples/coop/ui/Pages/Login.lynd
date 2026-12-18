@@ -1,3 +1,5 @@
+library coop.ui.pages;
+
 /// BayaniCoop Sign In Page.
 LynNode Login() {
   final m = currentMember();
