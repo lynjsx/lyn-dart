@@ -1,3 +1,5 @@
+library roster.ui.pages;
+
 /// ShiftGrid Staff & Departments directory page with utilization bars, filters, and Employee modal.
 LynNode Staff({String dept = 'ALL', String q = ''}) {
   final user = current_persona();
@@ -264,6 +266,7 @@ LynNode Staff({String dept = 'ALL', String q = ''}) {
           </div>
         </div>
       ) : null}
+      <ShiftCheck />
     </div>
   );
 }

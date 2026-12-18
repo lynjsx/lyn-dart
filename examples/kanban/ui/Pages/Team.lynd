@@ -1,3 +1,5 @@
+library kanban.ui.pages;
+
 /// SprintFlow Team Capacity & Mailer Workload Digest.
 LynNode TeamPage() {
   final user = currentUser();

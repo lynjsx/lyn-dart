@@ -1,3 +1,5 @@
+library coop.ui.lib;
+
 /// BayaniCoop session & authentication helpers.
 String? sessionSid() {
   final sid = Session.get('coop_sid');

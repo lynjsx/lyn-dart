@@ -1,3 +1,5 @@
+library coop.ui.pages;
+
 /// BayaniCoop Membership Signup Page.
 LynNode Signup() {
   Page.title('Membership Signup — BayaniCoop');

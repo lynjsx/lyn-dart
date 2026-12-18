@@ -1,3 +1,5 @@
+library site.ui.pages;
+
 /// The file name is the URL: /about — zero interactive parts, ships 0 bytes of JavaScript of its own.
 LynNode About() {
   Page.title('About us');

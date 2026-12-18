@@ -1,3 +1,5 @@
+library coop.ui.pages;
+
 /// BayaniCoop Loans & Co-Makers Page.
 LynNode Loans() {
   final m = pageMember();
@@ -17,6 +19,7 @@ LynNode Loans() {
       badges={memberBadges(mid)}
     >
       <LoansPortal initial={data} initialQuote={quote} />
+      <CoMakerCheck />
     </Shell>
   );
 }

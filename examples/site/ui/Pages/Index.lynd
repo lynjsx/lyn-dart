@@ -1,3 +1,5 @@
+library site.ui.pages;
+
 /// ui/Pages/Index.lynd is the home page: /
 LynNode HomePage() {
   Page.title('Tea shop');

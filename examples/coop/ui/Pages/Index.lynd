@@ -1,3 +1,5 @@
+library coop.ui.pages;
+
 /// BayaniCoop Dashboard — Member Equity, Quick Role Switcher, Co-Maker Alerts,
 /// Open Board Resolutions, Recent Transactions & Activity Feed.
 

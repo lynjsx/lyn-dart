@@ -1,3 +1,5 @@
+library site.ui.pages;
+
 /// Shown, with status 404, for URLs no page matches and when a page calls Page.notFound()
 LynNode NotFound() {
   Page.title('Not found');

@@ -1,3 +1,5 @@
+library site.ui.pages.products;
+
 /// @Route picks the URL instead of the file name. {sku} fills the required parameter sku.
 @Route('/products/{sku}')
 LynNode Product(String sku) {

@@ -1,3 +1,5 @@
+library kanban.ui.api;
+
 /// SprintFlow Application Admin Console Endpoints & Actions (all 4 groups, charts, tables, forms, CSV import, audit log & diagnostics).
 
 @Admin(group: 'Dashboard', label: 'Tasks by Column', view: 'chart', description: 'Visual distribution of cards across board columns', order: 3)

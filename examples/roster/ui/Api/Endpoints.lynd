@@ -1,3 +1,5 @@
+library roster.ui.api;
+
 /// ShiftGrid HTTP API Endpoints (/api/health, /api/holidays, /api/roster/forecast, /api/payroll/{jobId}/download).
 import 'dart:io';
 

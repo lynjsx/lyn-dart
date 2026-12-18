@@ -1,3 +1,5 @@
+library kanban.ui.pages;
+
 /// SprintFlow Background Job Monitor (`/jobs/{jobId}`).
 @Route('/jobs/{jobId}')
 LynNode JobsPage(String jobId) {

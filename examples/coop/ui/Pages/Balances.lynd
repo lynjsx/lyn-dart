@@ -1,3 +1,5 @@
+library coop.ui.pages;
+
 /// BayaniCoop Balance View, Filterable Statement of Account, Cooperative Balance Sheet & CSV Export.
 
 LynNode StatementFilter({List<dynamic> txns = const []}) {

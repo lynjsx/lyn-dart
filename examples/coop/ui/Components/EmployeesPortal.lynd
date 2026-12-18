@@ -1,3 +1,5 @@
+library coop.ui.components;
+
 /// BayaniCoop Employees, Configurable Loan Products, Store Inventory & Audit Trail Portal.
 
 Map<String, dynamic> employeesSaveLoanConfig(

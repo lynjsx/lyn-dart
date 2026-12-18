@@ -1,3 +1,5 @@
+library kanban.ui.pages;
+
 /// SprintFlow Insights, Durable CSV Queue Exports, Scheduled Cron Tasks & Live Activity Stream.
 @Permission('insights.view', label: 'View Sprint Insights', group: 'Insights', description: 'Access sprint velocity charts, queue exports, and audit stream', enforce: false)
 LynNode InsightsPage([String project = 'SFL']) {
@@ -132,6 +134,7 @@ LynNode InsightsPage([String project = 'SFL']) {
           )}
         </section>
       </div>
+      <SizeCheck />
     </div>
   );
 }

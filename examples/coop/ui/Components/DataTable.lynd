@@ -1,3 +1,5 @@
+library coop.ui.components;
+
 /// Shareable Advanced DataTable component with live search, column sorting,
 /// multi-row selection, per-page selector, and built-in pagination.
 

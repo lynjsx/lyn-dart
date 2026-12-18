@@ -1,3 +1,5 @@
+library kanban.ui.pages;
+
 /// SprintFlow Sprints & Backlog Planning — Drag Tasks Between Sprints & Backlog, Start/Complete Cycles & Auto-Balancer.
 LynNode SprintsPage([String project = 'SFL']) {
   final user = currentUser();

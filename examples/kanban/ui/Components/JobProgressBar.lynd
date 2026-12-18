@@ -1,3 +1,5 @@
+library kanban.ui.components;
+
 /// Real-time JobProgressBar streaming live("job:$jobId", jobProgress(jobId)).
 LynNode JobProgressBar(String jobId, [String label = 'Background Job']) {
   var job = live('job:$jobId', jobProgress(jobId) ?? <String, dynamic>{});

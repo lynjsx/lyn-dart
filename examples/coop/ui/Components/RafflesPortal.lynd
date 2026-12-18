@@ -1,3 +1,5 @@
+library coop.ui.components;
+
 /// BayaniCoop Cooperative Raffle Draws Portal — Live Prize Draws, Ticket Issuance & Campaign Builder.
 
 Map<String, dynamic> submitNewRaffleCampaign(String title, String description, String drawDate, String prizesText) {

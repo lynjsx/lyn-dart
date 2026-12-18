@@ -19,13 +19,13 @@ void registerCliTests() {
       const app = 'examples/site';
       final (checked, checkOut, _) = await _run(['check', app]);
       expect(checked, 0);
-      expectContains(checkOut, 'Checked 7 .lynd file(s)');
+      expectContains(checkOut, 'Checked 8 .lynd file(s)');
       final (listed, listOut, _) = await _run(['list', app]);
       expect(listed, 0);
       expectContains(listOut, 'HomePage');
       final (built, buildOut, _) = await _run(['build', app]);
       expect(built, 0);
-      expectContains(buildOut, 'Built 7 .lynd file(s)');
+      expectContains(buildOut, 'Built 8 .lynd file(s)');
       expect((await _run(['split:plan', '--replicas', '2', app])).$1, 0);
       expect((await _run(['list', '--dir', app])).$1, 0);
     });

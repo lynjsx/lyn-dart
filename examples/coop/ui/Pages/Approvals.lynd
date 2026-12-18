@@ -1,3 +1,5 @@
+library coop.ui.pages;
+
 /// BayaniCoop Approvals Queue — Pending Signups, Staff Loan Review, Board Loan Queue,
 /// Petty Cash Approvals & Loans Awaiting Co-Maker Acceptance.
 

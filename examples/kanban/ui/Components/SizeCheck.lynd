@@ -1,0 +1,26 @@
+library kanban.ui.components;
+
+String checkTaskSize(int points) => points >= 8 ? 'Split this task' : 'Fits in one sprint';
+
+/// Asks the server with checkTaskSize() and shows the answer: the if follows the state in the browser.
+LynNode SizeCheck() {
+  var points = state(1);
+  var answer = state('');
+
+  if (answer != '') {
+    return (
+      <div class="card" style="display:block;margin-top:16px;padding:16px">
+          <strong>{answer}</strong>
+          {" "}<button type="button" class="btn btn-sm" onClick={() { answer = ''; }}>Change</button>
+      </div>
+    );
+  }
+  return (
+    <div class="card" style="display:block;margin-top:16px;padding:16px">
+        <strong>Task size:</strong> {points} points
+        {" "}<button type="button" class="btn btn-sm" disabled={points <= 1} onClick={() { points = points - 1; }}>Less</button>
+        {" "}<button type="button" class="btn btn-sm" onClick={() { points = points + 1; }}>More</button>
+        {" "}<button type="button" class="btn btn-sm btn-primary" onClick={() { answer = checkTaskSize(points); }}>Check the size</button>
+    </div>
+  );
+}

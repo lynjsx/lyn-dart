@@ -1,3 +1,5 @@
+library coop.ui.pages;
+
 /// BayaniCoop Board of Directors Governance Portal — Directors Roster, Resolutions,
 /// Quorum Voting & High-Value Loan Approvals.
 

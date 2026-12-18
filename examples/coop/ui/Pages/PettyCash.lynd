@@ -1,3 +1,5 @@
+library coop.ui.pages;
+
 /// BayaniCoop Petty Cash Management — Revolving Fund, Vouchers, Disbursements & Liquidations.
 
 Map<String, dynamic> _pettyCashResult(Map<String, dynamic> m, Map<String, dynamic> res) {
