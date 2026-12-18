@@ -30,6 +30,9 @@ class ServerFunctionEntry {
   final List<PermissionAnn> permissions;
   final List<LynMiddleware> middlewares;
   final ServiceAnn? service;
+
+  /// Registered for `@Service` alone: no browser code calls it, so only a signed call to its node runs it.
+  final bool serviceOnly;
   final AdminAnn? admin;
   final String docSummary;
   final String file;
@@ -44,6 +47,7 @@ class ServerFunctionEntry {
     this.permissions = const [],
     this.middlewares = const [],
     this.service,
+    this.serviceOnly = false,
     this.admin,
     this.docSummary = '',
     this.file = '<dart>',
@@ -83,6 +87,7 @@ class ServerRegistry {
     List<PermissionAnn> permissions = const [],
     List<LynMiddleware> middlewares = const [],
     ServiceAnn? service,
+    bool serviceOnly = false,
     AdminAnn? admin,
     String docSummary = '',
     String file = '<dart>',
@@ -97,6 +102,7 @@ class ServerRegistry {
       permissions: permissions,
       middlewares: middlewares,
       service: service,
+      serviceOnly: serviceOnly,
       admin: admin,
       docSummary: docSummary,
       file: file,
@@ -211,7 +217,7 @@ class ServerRegistry {
         }
         final fnName = item['fn']?.toString() ?? '';
         final rawArgs = item['args'];
-        final single = await _invokeSingle(fnName, rawArgs, effectiveReq);
+        final single = await _invokeSingle(fnName, rawArgs, effectiveReq, signed: selfSvc != null);
         results.add({...single}..remove('_response'));
       }
       return LynResponse.json({'ok': true, 'results': results});
@@ -219,7 +225,7 @@ class ServerRegistry {
 
     final fnName = body['fn']?.toString() ?? '';
     final rawArgs = body['args'];
-    final res = await _invokeSingle(fnName, rawArgs, effectiveReq);
+    final res = await _invokeSingle(fnName, rawArgs, effectiveReq, signed: selfSvc != null);
     final status = (res['status'] as int?) ?? (res['ok'] == true ? 200 : 400);
     final inner = res['_response'] as LynResponse?;
     final payload = Map<String, dynamic>.from(res)..remove('status')..remove('_response');
@@ -246,10 +252,11 @@ class ServerRegistry {
     dynamic rawArgs,
     LynRequest request, {
     ConsoleUser? console,
+    bool signed = false,
   }) async {
     Profiler.noteRoute('rpc', '/_lyn/rpc', fnName);
     final entry = _functions[fnName];
-    if (entry == null) {
+    if (entry == null || (entry.serviceOnly && !signed)) {
       return {'ok': false, 'status': 404, 'error': 'Unknown server function "$fnName"'};
     }
 

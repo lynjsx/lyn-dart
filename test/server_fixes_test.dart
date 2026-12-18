@@ -1023,9 +1023,28 @@ void bootstrap(LynApp app) {
     const app = {
       'ui/pages/index.lynd': """
 @Service('billing') @RateLimit(max: 1, perSeconds: 60) Dict charge(int n) => {'n': n, 'by': Mesh.selfName()};
+@Service('billing') Dict refund(int n) => {'refunded': n};
 LynNode Index() { var r = state(null); return (<button onClick={() { r = charge(1); }}>go</button>); }
 """,
     };
+
+    test('a service function that no page calls is not there for a browser, alone or in a batch', () async {
+      await _withApp(app, (a) async {
+        expect((await a.rpc('charge', [1])).status, 200);
+        final refund = await a.rpc('refund', [1]);
+        expect(refund.status, 404, refund.body);
+        final batch = await a.send('POST', '/_lyn/rpc', headers: {..._json, 'x-lyn-rpc': '1'}, body: '{"batch":[{"fn":"refund","args":[1]}]}');
+        expectContains(batch.body, '"status":404');
+        expectTrue(!batch.body.contains('refunded'));
+        // A service's name in the split list doesn't open the way to its node either
+        Mesh.register('billing', ['http://127.0.0.1:1']);
+        try {
+          expect((await a.rpc('refund', [1])).status, 404);
+        } finally {
+          Mesh.reset();
+        }
+      });
+    });
 
     test('lynd serve --service starts a node that answers signed calls only, and counts their visitors', () async {
       final dir = Directory.systemTemp.createTempSync('lyn_fixes_');
@@ -1033,11 +1052,11 @@ LynNode Index() { var r = state(null); return (<button onClick={() { r = charge(
       final proc = await Process.start('bin/lynd', ['serve', '--dir', dir.path, '--port', '8776', '--service', 'billing'],
           environment: {'INTERNAL_SERVICE_KEY': 'k' * 40});
       final client = HttpClient();
-      Future<(int, String)> call(Map<String, String> headers) async {
+      Future<(int, String)> call(Map<String, String> headers, [String fn = 'charge']) async {
         final req = await client.postUrl(Uri.parse('http://127.0.0.1:8776/_lyn/rpc'));
         final all = {..._json, 'x-lyn-rpc': '1', ...headers};
         all.forEach(req.headers.set);
-        req.write('{"fn":"charge","args":[1]}');
+        req.write('{"fn":"$fn","args":[1]}');
         final res = await req.close();
         return (res.statusCode, await utf8.decodeStream(res));
       }
@@ -1054,6 +1073,12 @@ LynNode Index() { var r = state(null); return (<button onClick={() { r = charge(
         expectContains(body, '"by":"billing"');
         expect((await signed('203.0.113.1')).$1, 429);
         expect((await signed('203.0.113.2')).$1, 200, 'another visitor has a count of their own');
+        final refund = await call({
+          'authorization': 'Bearer ${ServiceAuth.issue(callerService: 'gateway', targetService: 'billing', rawBody: '{"fn":"refund","args":[1]}')}',
+        }, 'refund');
+        expect(refund.$1, 200, refund.$2);
+        expectContains(refund.$2, '"refunded":1');
+        expect((await call({}, 'refund')).$1, 401);
       } finally {
         client.close(force: true);
         proc.kill();
