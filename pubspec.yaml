@@ -3,7 +3,7 @@ description: >-
   Full-stack reactive web framework for Dart (.lynd) — zero external dependencies,
   server-rendered reactive components, typed RPC, live() subscriptions, durable queues,
   cron scheduler, ORM, OAuth 2.0 PKCE, microservices --split, Lyn Studio, and Admin Console with RBAC.
-version: 0.1.0
+version: 0.2.0
 repository: https://github.com/lynjsx/lyn-dart
 
 environment:
