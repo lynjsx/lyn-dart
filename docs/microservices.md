@@ -65,6 +65,7 @@ print(result);
 
 - The signed-in user goes along, so `@Auth` is checked on the node, with the node's own gates and roles. Nothing is checked before
   passing on.
+- A service function that no page calls runs only for such signed calls. For a browser it is unknown: 404.
 - With several addresses, calls take turns. When one can't be reached or answers with a 5xx, the next is tried; when none is left, the
   caller gets 503 `All replicas for service "billing" failed: …`. Errors such as 403 or 422 are passed back.
 - The node runs the whole app, so both need the same code and their own database connections. Its pages are still served: keep nodes off

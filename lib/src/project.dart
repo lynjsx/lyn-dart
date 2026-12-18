@@ -70,6 +70,9 @@ class LynProject {
   final List<(String, FnDef)> endpoints = [];
   final List<(String, FnDef)> serverFunctions = [];
   final List<(String, FnDef)> adminFunctions = [];
+
+  /// Those of [serverFunctions] that browser code calls. The others are there for a service node or the admin console.
+  final Set<FnDef> _calledByBrowser = {};
   final Set<String> discoveredPermissions = {};
 
   String versionHash = '';
@@ -108,6 +111,7 @@ class LynProject {
     endpoints.clear();
     serverFunctions.clear();
     adminFunctions.clear();
+    _calledByBrowser.clear();
     discoveredPermissions.clear();
     LynSourceMap.clear();
 
@@ -210,13 +214,10 @@ class LynProject {
     // Collect all RPC server functions (same-file, cross-file handler calls, @Service, or @Admin)
     for (final cf in compiledFiles.values) {
       for (final fn in cf.analysis.functions) {
-        if (fn.route == null &&
-            (fn.calledFromHandlers ||
-                calledAcrossProject.contains(fn.name) ||
-                fn.service != null ||
-                fn.admin != null)) {
-          serverFunctions.add((cf.className, fn));
-        }
+        if (fn.route != null) continue;
+        final called = fn.calledFromHandlers || calledAcrossProject.contains(fn.name);
+        if (called) _calledByBrowser.add(fn);
+        if (called || fn.service != null || fn.admin != null) serverFunctions.add((cf.className, fn));
       }
     }
 
@@ -587,11 +588,12 @@ class LynProject {
 
     // Register RPC functions
     for (final (cls, fn) in serverFunctions) {
+      final serviceOnly = fn.service != null && fn.admin == null && !_calledByBrowser.contains(fn);
       final callArgs = _emitCallDispatchArgs(fn.params);
       final svcCode = fn.service != null ? 'ServiceAnn(${LynJson.quote(fn.service!.name)})' : 'null';
       final admCode = fn.admin != null ? _emitAdminAnn(fn.admin!) : 'null';
       sb.writeln(
-        '  app.rpc.registerFn(${LynJson.quote(fn.name)}, (args, named, req) => m_$cls.${fn.name}($callArgs), params: ${_paramsCode(fn.params)}, auth: ${_authCode(fn.auth)}, permissions: ${_permissionsCode(fn.permissions)}, rateLimits: ${_rateLimitsCode(fn.rateLimits)}, middlewares: ${middlewares(['$cls.${fn.name}'])}, service: $svcCode, admin: $admCode, docSummary: ${LynJson.quote(fn.docSummary)});',
+        '  app.rpc.registerFn(${LynJson.quote(fn.name)}, (args, named, req) => m_$cls.${fn.name}($callArgs), params: ${_paramsCode(fn.params)}, auth: ${_authCode(fn.auth)}, permissions: ${_permissionsCode(fn.permissions)}, rateLimits: ${_rateLimitsCode(fn.rateLimits)}, middlewares: ${middlewares(['$cls.${fn.name}'])}, service: $svcCode, ${serviceOnly ? 'serviceOnly: true, ' : ''}admin: $admCode, docSummary: ${LynJson.quote(fn.docSummary)});',
       );
     }
 
