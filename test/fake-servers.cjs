@@ -42,7 +42,11 @@ function redis(args, c) {
     }
     case 'PSUBSCRIBE': c.follows = key.replace(/\*$/, ''); followers.add(c); return `*3\r\n${bulk('psubscribe')}${bulk(key)}:1\r\n`;
     case 'LRANGE': return list(lists.get(key) ?? []);
-    case 'EVAL': { // what the script of live events does: KEYS id, list; ARGV time, channel, rest of the JSON, how many to keep
+    case 'EVAL': if (args[2] === '1') { // what the script of sessions does: KEYS the session; ARGV what was read, the new text, seconds
+      if (data.get(args[3])?.[0] !== args[4]) return ':0\r\n';
+      data.set(args[3], [args[5], Date.now() + args[6] * 1000]);
+      return ':1\r\n';
+    } else { // what the script of live events does: KEYS id, list; ARGV time, channel, rest of the JSON, how many to keep
       const [seq, log, now, channel, rest, keep] = args.slice(3);
       const id = String(Math.max(Number(data.get(seq)?.[0] ?? 0) + 1, Number(now))), event = `{"id":${id},${rest}`;
       data.set(seq, [id, 0]); lists.set(log, [...(lists.get(log) ?? []), event].slice(-keep));

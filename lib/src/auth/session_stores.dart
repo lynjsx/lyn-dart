@@ -88,13 +88,23 @@ class RedisSessions implements SessionStore {
 
   @override
   Future<Map<String, dynamic>?> change(String key, void Function(Map<String, dynamic> data) change, int ttlSeconds) async {
-    final data = await load(key);
-    if (data == null) return null;
-    change(data);
-    // (XX: only when it is still there)
-    final kept = await redis.command(['SET', '$prefix$key', jsonEncode(data), 'EX', '$ttlSeconds', 'XX']);
-    return kept == null ? null : data;
+    while (true) {
+      final before = await redis.command(['GET', '$prefix$key']) as String?;
+      if (before == null) return null;
+      final data = jsonDecode(before) as Map<String, dynamic>;
+      change(data);
+      final kept = await redis.command(['EVAL', replaceScript, '1', '$prefix$key', before, jsonEncode(data), '$ttlSeconds']);
+      if (kept == 1) return data;
+      // Another request was faster, or a sign-out: again, with what is there now
+    }
   }
+
+  /// Writes only over the value that was read. Two requests at once would undo one another otherwise.
+  static const replaceScript = """
+if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
+redis.call('SET', KEYS[1], ARGV[2], 'EX', ARGV[3])
+return 1
+""";
 
   @override
   Future<void> delete(String key) => redis.command(['DEL', '$prefix$key']);

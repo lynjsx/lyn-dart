@@ -268,6 +268,11 @@ void registerAlignmentTests() {
         ]);
         await visit(guest, () => expect([Session.get('a'), Session.get('b')], [1, 2]));
 
+        await store.create('both', {}, 60);
+        await Future.wait([for (var i = 0; i < 8; i++) store.change('both', (d) => d['$i'] = i, 60)]);
+        expect((await store.load('both'))!.length, 8, 'changes at once');
+        await store.delete('both');
+
         // Signing in gives another id, and the one before is of no use
         final user = cookieOf(await visit(guest, () => Auth.login({'id': 7})))!;
         expectTrue(user != guest);
