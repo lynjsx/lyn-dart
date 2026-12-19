@@ -79,6 +79,12 @@ class LynProject {
 
   /// The service this process is a node of (`lynd serve --service billing`): its worker then accepts signed calls only.
   String? serviceName;
+
+  /// Variables that the app gets besides its own, such as where its services are (`lynd serve --split`).
+  Map<String, String> extraEnv = const {};
+
+  /// Where the nodes of one service remember used tokens together.
+  String? replayDir;
   String? lastBundlePath;
   WorkerHost? _worker;
 
@@ -218,6 +224,22 @@ class LynProject {
         final called = fn.calledFromHandlers || calledAcrossProject.contains(fn.name);
         if (called) _calledByBrowser.add(fn);
         if (called || fn.service != null || fn.admin != null) serverFunctions.add((cf.className, fn));
+      }
+    }
+
+    // The browser calls a function by its name alone
+    final named = <String, (String, FnDef)>{};
+    for (final entry in compiledFiles.entries) {
+      for (final fn in entry.value.analysis.functions) {
+        if (!serverFunctions.any((s) => identical(s.$2, fn))) continue;
+        final first = named.putIfAbsent(fn.name, () => (entry.key, fn));
+        if (identical(first.$2, fn)) continue;
+        diags.add(CompileError(
+          'There is a server function ${fn.name}() in ${_relPath(first.$1)}:${first.$2.line} too. Browsers call them by name, so give one another name',
+          entry.key,
+          fn.line,
+          1,
+        ).toDiagnostic());
       }
     }
 
@@ -615,6 +637,7 @@ class LynProject {
       sb.writeln('  app_bootstrap.bootstrap(app);');
     }
 
+    sb.writeln('  if (!cfg.dev) Session.useDefault();');
     sb.writeln('  if (cfg.dev) { app.hot(); if (cfg.studio) app.studio(); }');
     sb.writeln('  if (cfg.admin && app.adminInstance == null) { app.admin(allowLoopbackDev: cfg.dev || !Env.isProduction()); }');
     sb.writeln('  return app;');
@@ -746,6 +769,8 @@ Future<void> main(List<String> args, SendPort replyTo) => runLynWorker(args, rep
       'admin': config.admin,
       'studio': config.studio,
       if (serviceName != null) 'service': serviceName,
+      if (extraEnv.isNotEmpty) 'env': extraEnv,
+      if (replayDir != null) 'replayDir': replayDir,
       if (BrowserRuntime.resolveDistDir() != null) 'distDir': BrowserRuntime.resolveDistDir(),
     }));
     final old = _worker;
@@ -758,13 +783,16 @@ Future<void> main(List<String> args, SendPort replyTo) => runLynWorker(args, rep
     try {
       return await start();
     } on IsolateSpawnException catch (e) {
-      final text = e.message.replaceFirst('Unable to spawn isolate: ', '');
+      throw dartErrors(e.message.replaceFirst('Unable to spawn isolate: ', ''));
+    }
+  }
+
+  static DartErrors dartErrors(String text) {
       final found = [
         for (final m in RegExp(r'^(?:file://)?(.+?):(\d+):(\d+): Error: (.*)$', multiLine: true).allMatches(text))
           _atSource(m.group(4)!, m.group(1)!, int.parse(m.group(2)!), int.parse(m.group(3)!)),
       ];
-      throw DartErrors(found.isEmpty ? [CompileError(text, '<project>')] : found);
-    }
+      return DartErrors(found.isEmpty ? [CompileError(text.trim(), '<project>')] : found);
   }
 
   static CompileError _atSource(String message, String file, int line, int column) {
@@ -807,7 +835,8 @@ Future<void> main(List<String> args, SendPort replyTo) => runLynWorker(args, rep
     _running = now;
     try {
       if (changed.contains('lyn.json')) {
-        config = LynConfig.load(config.root, dev: config.dev, admin: config.admin ? true : null, studio: config.studio);
+        config = LynConfig.load(config.root, dev: config.dev, admin: config.admin ? true : null, studio: config.studio)
+            .copyWith(cacheDir: config.cacheDir);
       }
       final report = compileAll();
       if (!report.ok) {

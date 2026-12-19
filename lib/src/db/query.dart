@@ -32,6 +32,7 @@ class Query {
   final List<_WhereClause> _wheres = [];
   final List<String> _orders = [];
   final List<String> _groups = [];
+  bool _distinct = false;
   int? _limit;
   int? _offset;
   String? _lockMode; // 'update' | 'share'
@@ -44,6 +45,12 @@ class Query {
 
   Query select(List<String> columns) {
     _selects.addAll(columns);
+    return this;
+  }
+
+  /// Leaves out rows that are the same as one before, in the selected columns.
+  Query distinct() {
+    _distinct = true;
     return this;
   }
 
@@ -86,14 +93,33 @@ class Query {
     return this;
   }
 
-  Query whereIn(String column, List<dynamic> values) {
+  /// Conditions in brackets: `whereGroup((q) => q.where('status', 'open').orWhere('owner', 5))`.
+  Query whereGroup(void Function(Query q) conditions) => _addGroup('AND', conditions);
+
+  Query orWhereGroup(void Function(Query q) conditions) => _addGroup('OR', conditions);
+
+  Query _addGroup(String boolOp, void Function(Query q) conditions) {
+    final group = Query(_conn, tableName);
+    conditions(group);
+    // Left out, it would make a delete or an update one of every row
+    if (group._wheres.isEmpty) throw ArgumentError('A group of conditions needs one');
+    final sql = StringBuffer();
+    final bindings = <dynamic>[];
+    group._appendConditions(sql, bindings);
+    _wheres.add(_WhereClause(boolOp, '($sql)', bindings));
+    return this;
+  }
+
+  Query whereIn(String column, List<dynamic> values) => _addIn(column, values, 'IN', '1 = 0');
+
+  /// As in SQL, a row where the column is null isn't found.
+  Query whereNotIn(String column, List<dynamic> values) => _addIn(column, values, 'NOT IN', '1 = 1');
+
+  Query _addIn(String column, List<dynamic> values, String op, String whenEmpty) {
     final qCol = _conn.quoteIdentifier(column);
-    if (values.isEmpty) {
-      _wheres.add(const _WhereClause('AND', '1 = 0', []));
-      return this;
-    }
-    final placeholders = List.filled(values.length, '?').join(', ');
-    _wheres.add(_WhereClause('AND', '$qCol IN ($placeholders)', List.of(values)));
+    _wheres.add(values.isEmpty
+        ? _WhereClause('AND', whenEmpty, const [])
+        : _WhereClause('AND', '$qCol $op (${List.filled(values.length, '?').join(', ')})', List.of(values)));
     return this;
   }
 
@@ -156,8 +182,7 @@ class Query {
     final cols = _selects.isEmpty
         ? '*'
         : _selects.map((c) => c == '*' ? '*' : _conn.quoteIdentifier(c)).join(', ');
-    final sb = StringBuffer()
-      ..write('SELECT ');
+    final sb = StringBuffer(_distinct ? 'SELECT DISTINCT ' : 'SELECT ');
     if (_conn.dialect == 'sqlsrv' && _limit != null && _offset == null) {
       sb.write('TOP $_limit ');
     }
@@ -202,8 +227,27 @@ class Query {
     return (sb.toString(), bindings);
   }
 
+  /// Tells live() which rows are read: one, or any of the table when something besides its id can find it.
+  void _noteRead() => Db.notifyRead(tableName, _wheres.any((w) => w.boolean == 'OR') ? null : _trackedRowId);
+
+  /// One column of every row.
+  List<dynamic> pluck(String column) {
+    final saved = List.of(_selects);
+    _selects
+      ..clear()
+      ..add(column);
+    try {
+      final name = column.split('.').last.trim();
+      return [for (final row in get()) row[name]];
+    } finally {
+      _selects
+        ..clear()
+        ..addAll(saved);
+    }
+  }
+
   List<Map<String, dynamic>> get() {
-    Db.notifyRead(tableName, _trackedRowId);
+    _noteRead();
     final (sql, bindings) = toSelectSql();
     return _conn.select(sql, bindings);
   }
@@ -225,7 +269,11 @@ class Query {
   }
 
   int count([String column = '*']) {
-    Db.notifyRead(tableName, _trackedRowId);
+    _noteRead();
+    if (_distinct && column == '*') {
+      final (sql, bindings) = toSelectSql();
+      return (_conn.select('SELECT COUNT(*) AS agg FROM ($sql) AS _lyn_cnt', bindings).first['agg'] as num?)?.toInt() ?? 0;
+    }
     final colSql = column == '*' ? '*' : _conn.quoteIdentifier(column);
     final sb = StringBuffer('SELECT COUNT($colSql) AS agg FROM ${_conn.quoteIdentifier(tableName)}');
     for (final j in _joins) {
@@ -254,10 +302,14 @@ class Query {
     if (!const {'SUM', 'AVG', 'MIN', 'MAX'}.contains(cleanFn)) {
       throw ArgumentError('Unsupported aggregate "$fn"');
     }
-    Db.notifyRead(tableName, _trackedRowId);
+    if (_groups.isNotEmpty) throw StateError('$fn() gives one number: leave groupBy() out, or use Db.select');
+    _noteRead();
     final sb = StringBuffer(
-      'SELECT $cleanFn(${_conn.quoteIdentifier(column)}) AS agg FROM ${_conn.quoteIdentifier(tableName)}',
+      'SELECT $cleanFn(${_distinct ? 'DISTINCT ' : ''}${_conn.quoteIdentifier(column)}) AS agg FROM ${_conn.quoteIdentifier(tableName)}',
     );
+    for (final j in _joins) {
+      sb.write(' $j');
+    }
     final bindings = <dynamic>[];
     _appendWhere(sb, bindings);
     final rows = _conn.select(sb.toString(), bindings);
@@ -320,6 +372,20 @@ class Query {
     return affected;
   }
 
+  /// Adds to a number in the database itself, so that two requests at once both count. [also] sets other columns.
+  int increment(String column, [num by = 1, Map<String, dynamic> also = const {}]) {
+    final col = _conn.quoteIdentifier(column);
+    final sets = ['$col = $col + ?', for (final k in also.keys) '${_conn.quoteIdentifier(k)} = ?'];
+    final bindings = <dynamic>[by, ...also.values];
+    final sb = StringBuffer('UPDATE ${_conn.quoteIdentifier(tableName)} SET ${sets.join(', ')}');
+    _appendWhere(sb, bindings);
+    final affected = _conn.execute(sb.toString(), bindings);
+    _conn.notifyWrite(tableName, _trackedRowId);
+    return affected;
+  }
+
+  int decrement(String column, [num by = 1, Map<String, dynamic> also = const {}]) => increment(column, -by, also);
+
   int upsert(
     Map<String, dynamic> data,
     List<String> conflictColumns, [
@@ -370,6 +436,10 @@ class Query {
   void _appendWhere(StringBuffer sb, List<dynamic> bindings) {
     if (_wheres.isEmpty) return;
     sb.write(' WHERE ');
+    _appendConditions(sb, bindings);
+  }
+
+  void _appendConditions(StringBuffer sb, List<dynamic> bindings) {
     for (var i = 0; i < _wheres.length; i++) {
       if (i > 0) sb.write(' ${_wheres[i].boolean} ');
       sb.write(_wheres[i].sql);

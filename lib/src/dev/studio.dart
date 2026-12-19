@@ -11,6 +11,7 @@ import 'dart:io';
 import '../auth/auth.dart';
 import '../auth/permissions.dart';
 import '../compiler/analyzer.dart';
+import '../cli/crud.dart';
 import '../config/env.dart';
 import '../core/json_util.dart';
 import '../core/resources.dart';
@@ -587,21 +588,37 @@ class LynStudio {
     if (name.isEmpty) throw ArgumentError('Name a model or a table');
     final given = body['fields'];
     var fields = [
-      for (final f in given is List ? given : '${given ?? ''}'.split(',')) '$f'.split(':').first.trim(),
+      for (final f in given is List ? given : '${given ?? ''}'.split(RegExp('[, ]'))) '$f'.trim(),
     ].where((f) => f.isNotEmpty).toList();
-    if (fields.isEmpty && Db.hasConnection && Schema.hasTable(name)) {
+    final exists = Db.hasConnection && Schema.hasTable(name);
+    if (fields.isEmpty && exists) {
       const own = {'id', 'created_at', 'updated_at', 'deleted_at'};
-      fields = [for (final c in Schema.columns(name)) if (!own.contains(c['name'])) '${c['name']}'];
+      fields = [
+        for (final c in Schema.columns(name))
+          if (!own.contains(c['name']) && !Env.isSecretName('${c['name']}')) _crudField(c),
+      ];
     }
-    final pages = config.pagesDir ?? '${config.uiDir}/pages';
-    final file = File('$pages/${name.toLowerCase()}.lynd');
-    if (file.existsSync() && body['force'] != true) throw ArgumentError('${_relative(file.path)} exists. Choose to overwrite it.');
-    var source = UiKit.generateCrudPage(name, fields);
-    if (body['auth'] == true) source = source.replaceFirst('\nLynNode ', '\n@Auth()\nLynNode ');
-    file
-      ..createSync(recursive: true)
-      ..writeAsStringSync(source);
-    return {'ok': true, 'path': _relative(file.path), 'route': '/${name.toLowerCase()}'};
+    final made = Crud(name, fields, auth: body['auth'] == true, table: exists ? name : null);
+    final files = made.write(config, overwrite: body['force'] == true, migration: !exists);
+    return {
+      'ok': true,
+      'path': _relative(files.first),
+      'route': '/${made.table}',
+      if (files.length > 1) 'migration': '${_relative(files[1])} (run lynd migrate)',
+    };
+  }
+
+  /// A column of the database as `lynd make:crud` takes it.
+  static String _crudField(Map<String, dynamic> column) {
+    final type = '${column['type']}'.toUpperCase();
+    final kind = type.contains('INT')
+        ? 'int'
+        : type.contains('REAL') || type.contains('FLOA') || type.contains('DOUB') || type.contains('NUMERIC')
+            ? 'float'
+            : type == 'TEXT'
+                ? 'text'
+                : 'string';
+    return '${column['name']}:$kind${column['notnull'] == 0 ? '?' : ''}';
   }
 
   LynResponse _apiDbRows(LynRequest request) {

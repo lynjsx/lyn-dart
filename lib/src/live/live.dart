@@ -2,13 +2,17 @@
 /// - Deny-by-default channel authorization via `Live.channel(pattern, guard)`
 /// - Max 32 channels per request; HTTP 400 on empty channel list; guards rechecked every poll
 /// - Auto-tracking of DB reads during SSR (`Live.trackReads`) + table-write watching (`Live.watch`)
-/// - Single-node memory/DB cursor store + ETag 304 + native SSE (`?stream=1`)
-/// - Scale-out Redis (`RedisLiveTransport`) and Mercure (`MercureLiveTransport` via OutboundHttp)
+/// - Cursor store in memory + ETag 304 + native SSE (`?stream=1`), which pages use after `Live.push()`
+/// - Events for every process of the app through Redis (`Live.useRedis`), or to a hub with Mercure (`Live.useMercure`)
 library;
 
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
+import 'dart:math' show max;
+import '../auth/session.dart';
+import '../cache/redis.dart';
+import '../core/error_log.dart';
+import '../core/json_util.dart';
 import '../db/db.dart';
 import '../http/outbound.dart';
 import '../http/request.dart';
@@ -43,36 +47,75 @@ abstract class LiveTransport {
   String? get hubUrl => null;
 }
 
+/// Carries events between the processes of an app. Redis gives each its id, so that a page may ask any process for what came
+/// after the last one it knows, and keeps the newest 2000 for a process that starts or lost its connection.
 class RedisLiveTransport implements LiveTransport {
-  final String host;
-  final int port;
-  final String? password;
+  final RedisRespClient client;
 
-  RedisLiveTransport({this.host = '127.0.0.1', this.port = 6379, this.password});
+  /// Before the names of the channels and keys; another one for each app that shares the Redis.
+  final String prefix;
+  RedisSubscription? _subscription;
+
+  RedisLiveTransport({String host = '127.0.0.1', int port = 6379, String? password, RedisRespClient? client, this.prefix = 'lyn:live:'})
+      : client = client ?? RedisRespClient(host: host, port: port, password: password);
 
   @override
   String? get hubUrl => null;
 
+  // The id, the list and the message in one step: no process hears of 6 before 5. An id is at least the time, so that it goes
+  // on rising when Redis lost its data.
+  static const script = """
+local id = math.max(tonumber(redis.call('GET', KEYS[1]) or '0') + 1, tonumber(ARGV[1]))
+local text = string.format('%.0f', id)
+local event = '{"id":' .. text .. ',' .. ARGV[3]
+redis.call('SET', KEYS[1], text)
+redis.call('RPUSH', KEYS[2], event)
+redis.call('LTRIM', KEYS[2], -tonumber(ARGV[4]), -1)
+redis.call('EXPIRE', KEYS[2], 86400)
+redis.call('PUBLISH', ARGV[2], event)
+return text
+""";
+
   @override
   Future<void> publish(LiveEvent event) async {
-    final sock = await Socket.connect(host, port, timeout: const Duration(seconds: 2));
-    try {
-      String encode(List<String> args) {
-        final sb = StringBuffer('*${args.length}\r\n');
-        for (final a in args) {
-          final b = utf8.encode(a);
-          sb.write('\$${b.length}\r\n$a\r\n');
-        }
-        return sb.toString();
-      }
-      if (password != null && password!.isNotEmpty) {
-        sock.write(encode(['AUTH', password!]));
-      }
-      sock.write(encode(['PUBLISH', 'lyn:live:${event.channel}', jsonEncode(event.toMap())]));
-      await sock.flush();
-    } finally {
-      sock.destroy();
+    final rest = LynJson.encode(event.toMap()..remove('id')).substring(1);
+    await client.command([
+      'EVAL', script, '2', '{$prefix}id', '{$prefix}events', //
+      '${DateTime.now().millisecondsSinceEpoch}', '$prefix${event.channel}', rest, '${Live.maxMemoryEvents}',
+    ]);
+  }
+
+  void _listen(void Function(LiveEvent event, {required bool old}) onEvent) {
+    LiveEvent read(String text) {
+      final m = jsonDecode(text) as Map<String, dynamic>;
+      return LiveEvent(id: m['id'] as int, channel: m['channel'] as String, payload: m['payload'], at: DateTime.parse(m['at'] as String));
     }
+
+    var last = 0;
+    var first = true;
+    void take(String text, {bool old = false}) {
+      try {
+        final event = read(text);
+        if (event.id <= last) return;
+        last = event.id;
+        onEvent(event, old: old);
+      } catch (e) {
+        ErrorLog.report('A live event of Redis', e);
+      }
+    }
+
+    final like = prefix.replaceAllMapped(RegExp(r'[\\*?\[\]]'), (m) => '\\${m[0]}');
+    _subscription = client.subscribe('$like*', (_, text) => take(text), onReady: () async {
+      for (final text in await client.command(['LRANGE', '{$prefix}events', '0', '-1']) as List) {
+        take('$text', old: first);
+      }
+      first = false;
+    }, onError: (e) => ErrorLog.report('Live events of other processes', e));
+  }
+
+  void close() {
+    _subscription?.cancel();
+    unawaited(client.close());
   }
 }
 
@@ -122,6 +165,15 @@ class Live {
   /// Starts at the time, so it goes on rising over restarts: pages that are open ask for what came after the one they know.
   static int _cursor = DateTime.now().millisecondsSinceEpoch;
   static LiveTransport? _transport;
+  static final Set<Future<void>> _sending = {};
+  static bool _isDown = false;
+
+  static bool _pushes = false;
+  static int _maxStreams = 500;
+  static int _streams = 0;
+
+  /// A pushed answer ends after this time. The page opens the next one, which reads the session and asks the rules anew.
+  static Duration streamLasts = const Duration(seconds: 60);
   static final StreamController<LiveEvent> _streamController =
       StreamController<LiveEvent>.broadcast();
 
@@ -197,15 +249,49 @@ class Live {
 
   static void emit(String channel, [dynamic payload]) => publish(channel, payload);
 
-  static void useRedis({String host = '127.0.0.1', int port = 6379, String? password}) {
-    _transport = RedisLiveTransport(host: host, port: port, password: password);
+  /// Pages hear at once, over a connection that stays open, instead of asking every few seconds. The page that comes when
+  /// [maxConnections] are open goes on asking.
+  static void push({int maxConnections = 500}) {
+    _pushes = maxConnections > 0;
+    _maxStreams = maxConnections;
+  }
+
+  /// How many pages have a connection open.
+  static int get connections => _streams;
+
+  /// Events reach the pages of every process that uses the same Redis and [prefix]: the replicas of the app, its services
+  /// and `lynd queue:work`. While Redis can't be reached, those of this process get theirs.
+  static void useRedis({String? url, String host = '127.0.0.1', int port = 6379, String? password, String? caFile, RedisRespClient? client, String prefix = 'lyn:live:'}) {
+    useTransport(RedisLiveTransport(
+      client: client ?? (url != null ? RedisRespClient.url(url, caFile: caFile) : RedisRespClient(host: host, port: port, password: password)),
+      prefix: prefix,
+    ));
+  }
+
+  /// Completes when the events that were published are on their way to the other processes.
+  static Future<void> flush() async {
+    while (_sending.isNotEmpty) {
+      await Future.wait(_sending.toList());
+    }
   }
 
   static void useMercure({required String hubUrl, required String publisherJwt}) {
-    _transport = MercureLiveTransport(hubEndpoint: hubUrl, publisherJwt: publisherJwt);
+    useTransport(MercureLiveTransport(hubEndpoint: hubUrl, publisherJwt: publisherJwt));
   }
 
-  static void useTransport(LiveTransport? transport) => _transport = transport;
+  static void useTransport(LiveTransport? transport) {
+    final before = _transport;
+    if (before is RedisLiveTransport) before.close();
+    _transport = transport;
+    _isDown = false;
+    if (transport is! RedisLiveTransport) return;
+    transport._listen((ev, {required old}) {
+      if (!identical(_transport, transport)) return;
+      // What was published here while Redis was away may have a higher id, and pages know it already
+      if (ev.id <= _cursor && !old) return _keep(LiveEvent(id: _cursor + 1, channel: ev.channel, payload: ev.payload, at: ev.at));
+      _keep(ev);
+    });
+  }
 
   static int latestCursor() => _cursor;
 
@@ -232,24 +318,38 @@ class Live {
   }
 
   static LiveEvent publish(String channelName, [dynamic payload]) {
+    final now = DateTime.now();
     final ev = LiveEvent(
-      id: ++_cursor,
+      id: max(_cursor + 1, now.millisecondsSinceEpoch),
       channel: channelName,
       payload: payload,
-      at: DateTime.now().toUtc(),
+      at: now.toUtc(),
     );
+    final transport = _transport;
+    final shared = transport is RedisLiveTransport;
+    if (!shared) _keep(ev); // (Redis sends it back, with the id it has for everybody)
+    if (transport != null) {
+      // Never throws into the caller when the hub is down (finding #23)
+      late final Future<void> sent;
+      sent = Future(() => transport.publish(ev)).then((_) {
+        _isDown = false;
+      }, onError: (Object e, StackTrace st) {
+        if (!_isDown) ErrorLog.report('Sending live events', e, st);
+        _isDown = true;
+        if (shared) _keep(LiveEvent(id: max(_cursor + 1, ev.id), channel: ev.channel, payload: ev.payload, at: ev.at));
+      }).whenComplete(() => _sending.remove(sent));
+      _sending.add(sent);
+    }
+    return ev;
+  }
+
+  static void _keep(LiveEvent ev) {
+    if (ev.id > _cursor) _cursor = ev.id;
     _events.add(ev);
     if (_events.length > maxMemoryEvents) {
       _events.removeRange(0, _events.length - maxMemoryEvents);
     }
-    if (!_streamController.isClosed) {
-      _streamController.add(ev);
-    }
-    if (_transport != null) {
-      // Fire-and-forget; never throw into caller if external hub is down (finding #23)
-      unawaited(Future(() => _transport!.publish(ev)).catchError((_) {}));
-    }
-    return ev;
+    _streamController.add(ev);
   }
 
   static List<LiveEvent> since(List<String> channels, int sinceCursor) {
@@ -291,28 +391,18 @@ class Live {
 
     final sinceCursor = int.tryParse(request.query['since'] ?? '0') ?? 0;
 
-    // Native Server-Sent Events stream (`?stream=1`)
+    final hasRoom = _streams < _maxStreams;
     if (request.query['stream'] == '1') {
-      final wanted = channels.toSet();
-      final ctrl = StreamController<String>();
-      // Flush backlog first
-      for (final ev in since(channels, sinceCursor)) {
-        ctrl.add('id: ${ev.id}\ndata: ${jsonEncode(ev.toMap())}\n\n');
-      }
-      final sub = _streamController.stream.listen((ev) {
-        if (wanted.contains(ev.channel) && !ctrl.isClosed) {
-          ctrl.add('id: ${ev.id}\ndata: ${jsonEncode(ev.toMap())}\n\n');
-        }
-      });
-      ctrl.onCancel = () => sub.cancel();
-      return LynResponse.sse(ctrl.stream);
+      if (!hasRoom) return LynResponse.json({'error': 'Too many live connections'}, status: 503, headers: {'Retry-After': '10'});
+      return LynResponse.sse(_stream(request, channels, sinceCursor));
     }
 
     channels.forEach(beforePoll ?? (_) {});
     final events = since(channels, sinceCursor);
     final etag = 'W/"live-$_cursor"';
     final ifNoneMatch = request.header('if-none-match');
-    if (events.isEmpty && ifNoneMatch != null && ifNoneMatch.trim() == etag) {
+    final push = _pushes && hasRoom;
+    if (!push && events.isEmpty && ifNoneMatch != null && ifNoneMatch.trim() == etag) {
       return LynResponse(status: 304, headers: {'ETag': etag, 'Cache-Control': 'no-store'});
     }
 
@@ -321,9 +411,68 @@ class Live {
         'cursor': _cursor,
         'events': events.map((e) => e.toMap()).toList(),
         if (_transport?.hubUrl != null) 'hub': _transport!.hubUrl,
+        if (push) 'hubUrl': '/_lyn/live?channels=${Uri.encodeQueryComponent(channels.join(','))}&since=$_cursor&stream=1',
       },
       headers: {'ETag': etag, 'Cache-Control': 'no-store'},
     );
+  }
+
+  /// The events of [channels] as they come. Before each, the session is read and the rules are asked again: who signed out,
+  /// or lost a right, hears nothing more.
+  static Stream<String> _stream(LynRequest request, List<String> channels, int cursor) {
+    late final StreamController<String> out;
+    StreamSubscription<LiveEvent>? events;
+    Timer? end, look;
+    var isOpen = false, isBusy = false, again = false;
+
+    void close() {
+      if (!isOpen) return;
+      isOpen = false;
+      _streams--;
+      events?.cancel();
+      end?.cancel();
+      look?.cancel();
+      out.close();
+    }
+
+    Future<void> send() async {
+      again = true;
+      if (isBusy) return;
+      isBusy = true;
+      try {
+        while (again && isOpen) {
+          again = false;
+          final news = since(channels, cursor);
+          if (news.isEmpty) continue;
+          if (!await Session.refresh() || !channels.every((c) => canSubscribe(c, request))) return close();
+          if (!isOpen) return;
+          cursor = news.last.id;
+          out.add([for (final ev in news) 'id: ${ev.id}\ndata: ${LynJson.encode(ev.toMap())}\n\n'].join());
+        }
+      } catch (e, st) {
+        ErrorLog.report('Pushing live events', e, st);
+        close();
+      } finally {
+        isBusy = false;
+      }
+    }
+
+    void open() {
+      if (_streams >= _maxStreams) return unawaited(out.close());
+      isOpen = true;
+      _streams++;
+      events = _streamController.stream.listen((ev) {
+        if (channels.contains(ev.channel)) send();
+      });
+      end = Timer(streamLasts, close);
+      final ask = beforePoll;
+      if (ask != null) look = Timer.periodic(const Duration(seconds: 1), (_) => channels.forEach(ask));
+      send();
+    }
+
+    // (what listens is outside of the request, and its session)
+    out = StreamController<String>(onListen: Zone.current.bindCallback(open), onCancel: close);
+    return out.stream;
   }
 
   static int prune(int olderThanSeconds) {
@@ -338,6 +487,8 @@ class Live {
     _watchedTables.clear();
     _events.clear();
     _cursor = DateTime.now().millisecondsSinceEpoch;
-    _transport = null;
+    useTransport(null);
+    push(maxConnections: 500);
+    _pushes = false;
   }
 }

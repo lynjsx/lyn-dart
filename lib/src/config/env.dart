@@ -307,12 +307,13 @@ class LynConfig {
     bool? studio,
     String? navigation,
     String? title,
+    String? cacheDir,
   }) =>
       LynConfig(
         root: root,
         uiDir: uiDir,
         pagesDir: pagesDir,
-        cacheDir: cacheDir,
+        cacheDir: cacheDir ?? this.cacheDir,
         publicDir: publicDir,
         storageDir: storageDir,
         migrationsDir: migrationsDir,

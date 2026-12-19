@@ -125,13 +125,18 @@ void startSchedule() {
 
 Call `startSchedule()` from the bootstrap file. `LynSchedule.start()` runs the due tasks at the start of every minute in the app's own process.
 
-Or leave it out, and let the system's cron do it:
+Or leave it out, and run the tasks beside the web app:
 
-```text
-* * * * * cd /srv/shop && lynd schedule:run
+```bash
+lynd schedule:work               # goes on, and runs each task at its minute
+lynd schedule:list               # shows the tasks
 ```
 
-`lynd schedule:list` shows the tasks.
+The system's cron can do it too:
+
+```text
+* * * * * cd /srv/shop && ./server schedule:run
+```
 
 | Expression | When |
 | --- | --- |
@@ -145,13 +150,13 @@ The fields are minute, hour, day of the month, month and weekday (0 and 7 are Su
 are the server's local time.
 
 Tasks of the same minute run one after another. One that throws doesn't keep the others from running: the error is written to the terminal and
-kept in `LynSchedule.lastErrors`, and `lynd schedule:run` ends with status 1. `withoutOverlapping: true` skips a task that is still running; with
-several processes also call `LynSchedule.setLockDirectory(path)`.
+kept in `LynSchedule.lastErrors`, and `lynd schedule:run` ends with status 1. `withoutOverlapping: true` skips a task that is still running. Between
+processes of one machine that needs a folder: `LynSchedule.setLockDirectory('/srv/shop/locks')`. A process that was killed leaves no lock behind.
 
 `LynSchedule.call(name, expression, function)` runs a function, `job(name, expression)` dispatches a job, and
 `command('pg_dump', ['shop'], expression)` starts a program.
 
-With several processes of the app, each one runs the schedule. Start it in one only, for example when an environment variable is set.
+With several processes of the app, each one runs the schedule. Start it in one only: `lynd schedule:work`, once.
 
 ## Events inside the app
 

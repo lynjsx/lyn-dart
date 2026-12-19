@@ -54,14 +54,31 @@ class FileReplayStore implements ReplayStore {
 
   @override
   bool claim(String jti, int expiresAtEpochSec) {
+    if (++_claims % 500 == 1) _prune();
     final f = File('$directory${Platform.pathSeparator}${sha256Hex(jti)}.jti');
-    final now = DateTime.now().toUtc().millisecondsSinceEpoch ~/ 1000;
-    if (f.existsSync()) {
-      final exp = int.tryParse(f.readAsStringSync().trim()) ?? 0;
-      if (exp >= now) return false;
+    try {
+      f.createSync(exclusive: true); // of two processes that ask at once, one gets it
+    } on PathExistsException {
+      return false;
     }
-    f.writeAsStringSync(expiresAtEpochSec.toString(), flush: true);
+    f.writeAsStringSync(expiresAtEpochSec.toString());
     return true;
+  }
+
+  int _claims = 0;
+
+  /// Deletes what is long over: such a token is refused for its age.
+  void _prune() {
+    final now = DateTime.now().toUtc().millisecondsSinceEpoch ~/ 1000;
+    for (final e in Directory(directory).listSync().whereType<File>()) {
+      if (!e.path.endsWith('.jti')) continue;
+      try {
+        final until = int.tryParse(e.readAsStringSync().trim());
+        if (until != null && until < now - 60) e.deleteSync();
+      } on FileSystemException {
+        // another process was faster
+      }
+    }
   }
 
   @override

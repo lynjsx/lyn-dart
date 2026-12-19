@@ -97,9 +97,10 @@ lynd ui:crud Product name,price
 # Generated CRUD page -> /app/ui/pages/product.lynd
 ```
 
-This writes a page `/product` with a form and a table: add, edit and delete rows with the fields you name. The rows are only in the page. To keep
-them, start `rows` from a server function that reads your database, and call server functions in the handlers. It needs no other component, and
-replaces a file of the same name.
+This writes a page `/product` with a form and a table: add, edit and delete rows with the fields you name. The rows are only in the page, so it is
+a draft to look at. It replaces a file of the same name.
+
+For a page that keeps its rows in the database, with the migration, use [`lynd make:crud`](cli.md#a-page-for-a-table).
 
 ## Sharing components
 

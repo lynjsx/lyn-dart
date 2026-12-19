@@ -1,88 +1,51 @@
 # Building and Deploying
 
-For production, make one program of the app: `lynd build` turns the `.lynd` files into Dart, and `dart compile exe` turns that into a
-binary. It starts at once and needs no Dart SDK.
-
-## The entry file
-
-`lynd build` writes the app as Dart code to `.lyn-cache/gen/b1/`. Its `lyn_bundle.dart` has a function `buildLynApp`. Call it from a small
-file of your own:
-
-```dart
-// bin/server.dart
-import 'dart:io';
-import 'package:lyn_dart/lyn_dart.dart';
-import '../.lyn-cache/gen/b1/lyn_bundle.dart';
-
-Future<void> main() async {
-  final app = buildLynApp(LynConfig.load(Directory.current.path));
-  final host = Env.get('HOST', '127.0.0.1')!;
-  final port = int.parse(Env.get('PORT', '8080')!);
-  await app.listen(host: host, port: port);
-  print('Listening on http://$host:$port');
-}
-```
-
-`LynConfig.load` reads `lyn.json` and `.env` of the folder you give it, here the one the program is started in.
-
-## Building
-
 ```bash
-lynd build
-dart compile exe --packages=.lyn-cache/.dart_tool/package_config.json bin/server.dart -o server
+lynd build --exe
+# Built 12 .lynd file(s) -> /app/dist/server
 ```
 
-For an app with a `pubspec.yaml` that names `lyn_dart` ([Getting Started](getting-started.md#checking-the-code)), leave `--packages` out. To
-build for a Linux server on another system, add `--target-os=linux --target-arch=x64` (or `arm64`), which needs a newer Dart than 3.5.
+`dist/` is all that a server needs. It starts at once and needs no Dart SDK:
 
-`lynd build` has no option for another output folder, and doesn't make the binary itself. `dart compile exe` reports mistakes in Dart code
-that `lynd build` didn't notice.
-
-## What to copy to the server
-
-The binary holds your code. A few files stay outside it and are looked for next to it:
-
-| File | For |
+| In `dist/` | |
 | --- | --- |
-| `lyn.json` | The configuration |
-| `public/` | Static files |
-| `runtime/dist/`, from the lyn-dart repository | The browser scripts. Without it, pages come up but nothing on them reacts: `/_lyn/assets/lyn.js` is a 404 |
-| `lib/src/admin/resources/`, from the lyn-dart repository | The pages of the admin console, if you use it |
+| `server` | The program, with your code in it |
+| `lyn.json`, `public/` | The configuration and static files |
+| `runtime/dist/` | The browser scripts |
+| `lib/src/admin/resources/` | The pages of the [admin console](admin.md) |
 
-A script that gathers them:
+| Option | |
+| --- | --- |
+| `--out /tmp/shop` | Another folder. One with files that aren't of an earlier build is refused |
+| `--target-os linux --target-arch x64` | For a Linux server, made on another system. Or `arm64`. Needs a newer Dart than 3.5 |
 
-```bash
-#!/bin/sh
-set -e
-LYN=../lyn-dart                # your clone of lyn-dart
-rm -rf dist
-mkdir -p dist/runtime dist/lib/src/admin
-lynd build
-dart compile exe --packages=.lyn-cache/.dart_tool/package_config.json bin/server.dart -o dist/server
-cp lyn.json dist/
-if [ -d public ]; then cp -r public dist/; fi
-cp -r "$LYN/runtime/dist" dist/runtime/dist
-cp -r "$LYN/lib/src/admin/resources" dist/lib/src/admin/resources
-```
+A new build replaces these files and keeps the others, such as the server's `.env` and database. Your own `.env` isn't copied.
 
 On the server, SQLite must be installed if you use the database (`libsqlite3-0` on Debian and Ubuntu).
 
 ## Running
 
 ```bash
-cd /srv/shop
-APP_ENV=production APP_KEY=… PORT=8080 ./server
+scp -r dist server:/srv/shop
+```
+
+```text
+# /srv/shop/.env, readable by the app's user only
+APP_KEY=…            (from openssl rand -hex 32)
+PORT=8080
+```
+
+```bash
+/srv/shop/server
 # Listening on http://127.0.0.1:8080
 ```
 
-Start it from its own folder. As a systemd service:
+The program works in its own folder, wherever it is started, and in production mode unless `APP_ENV` says otherwise. `HOST` is `127.0.0.1` without
+a setting. As a systemd service:
 
 ```ini
 [Service]
-WorkingDirectory=/srv/shop
 ExecStart=/srv/shop/server
-Environment=APP_ENV=production PORT=8080
-EnvironmentFile=/etc/shop.env
 Restart=always
 User=shop
 
@@ -90,8 +53,7 @@ User=shop
 WantedBy=multi-user.target
 ```
 
-`/etc/shop.env` holds `APP_KEY=…` (from `openssl rand -hex 32`) and other secrets, readable by root only. The app must be able to write to
-its database and storage folders.
+The app must be able to write to its database and storage folders.
 
 Put a web server in front for HTTPS, and tell the app to believe its headers with `LYN_TRUSTED_PROXIES=127.0.0.1`
 ([Security](security.md#behind-a-proxy)). With Caddy:
@@ -106,7 +68,17 @@ shop.example.com {
 
 ## Commands in the binary
 
-The server has no `lynd`, so let the binary run the [commands that need the app](cli.md), such as `migrate` and `queue:work`:
+The server has no `lynd`. The program runs the [commands that need the app](cli.md) itself:
+
+```bash
+./server migrate
+./server queue:work --watch
+./server schedule:work
+```
+
+## A main of your own
+
+`lynd build` without `--exe` writes the app as Dart code to `.lyn-cache/gen/b1/`. Start it from a program of yours:
 
 ```dart
 // bin/shop.dart
@@ -122,9 +94,11 @@ Future<void> main(List<String> args) async {
 ```
 
 ```bash
-./server migrate
-./server queue:work --watch
+lynd build
+dart compile exe --packages=.lyn-cache/.dart_tool/package_config.json bin/shop.dart -o shop
 ```
+
+It looks for `lyn.json`, `public/` and `runtime/dist/` in the folder it is started in.
 
 ## What production mode changes
 
@@ -164,13 +138,20 @@ ErrorLog.handler = (where, error, stack) {
 };
 ```
 
-## One process
+## One process, or several
 
-Sessions, the cache, live events, waiting jobs and rate limits are in the memory of the process.
+One process uses one processor core. What several need to work as one:
 
-- A restart signs everyone out, unless sessions are [kept in files](auth-and-middleware.md#sessions), and drops jobs that wait in memory ([with a database](queue-and-schedule.md) they stay).
-- Run one process. It uses one processor core. With several, visitors must always reach the same one, and live updates reach only the
-  pages of the process where the change was made.
+| | In one process | For several |
+| --- | --- | --- |
+| [Sessions](auth-and-middleware.md#sessions) | The database, when there is one | The same database, or `Session.use(RedisSessions(redis))` |
+| [Live events](live.md#several-processes) | Memory | `Live.useRedis(…)` |
+| [Cache](cache.md) | Memory | `LynCache.use(RedisCacheStore(redis))` |
+| [Jobs](queue-and-schedule.md) | The database, when there is one | The same database |
+| [Schedules](queue-and-schedule.md#schedules) | `LynSchedule.start()` | `./server schedule:work`, once |
+| Rate limits | Memory | `RateLimiter.useDirectory('/srv/shop/limits')` on one machine |
+
+Without a database, a restart signs everyone out and drops waiting jobs.
 
 `APP_ENV=production lynd serve` also works, for a small site or a trial. It needs the Dart SDK and the repository on the server, and compiles at
 the start.

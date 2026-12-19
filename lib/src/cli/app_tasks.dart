@@ -6,11 +6,18 @@ import 'dart:async';
 import 'dart:convert';
 import '../db/schema.dart';
 import '../http/app.dart';
+import '../live/live.dart';
 import '../queue/queue.dart';
 import '../schedule/schedule.dart';
 
 /// Runs one command, such as `['queue:work', '--watch']`, and completes with its exit status.
 Future<int> runAppTask(LynApp app, List<String> args, {required void Function(String line) out, required void Function(String line) err}) async {
+  final status = await _run(app, args, out: out, err: err);
+  await Live.flush(); // (the process ends now)
+  return status;
+}
+
+Future<int> _run(LynApp app, List<String> args, {required void Function(String line) out, required void Function(String line) err}) async {
   if (args.isEmpty) {
     err('Name a command: ${appTasks.join(', ')}');
     return 1;
@@ -61,6 +68,17 @@ Future<int> runAppTask(LynApp app, List<String> args, {required void Function(St
         final ran = await LynSchedule.runDue();
         out('Ran ${ran.length} task(s)${ran.isEmpty ? '' : ': ${ran.join(', ')}'}');
         return LynSchedule.lastErrors.isEmpty ? 0 : 1;
+      case 'schedule:work':
+        LynSchedule.stop(); // (the bootstrap file may have started it)
+        out('Running the scheduled tasks at their minutes. Stop with Ctrl+C.');
+        while (true) {
+          final now = DateTime.now();
+          await Future<void>.delayed(Duration(seconds: 60 - now.second, milliseconds: 20 - now.millisecond));
+          // Side by side: a long task doesn't make the next minute late
+          unawaited(LynSchedule.runDue().then((ran) {
+            if (ran.isNotEmpty) out('Ran ${ran.join(', ')}');
+          }));
+        }
       case 'migrate':
         final ran = Migrator(app.migrations).run();
         out(ran.isEmpty ? 'Nothing to migrate.' : ran.map((n) => 'Migrated $n').join('\n'));
@@ -84,6 +102,6 @@ Future<int> runAppTask(LynApp app, List<String> args, {required void Function(St
 }
 
 const appTasks = {
-  'queue:work', 'queue:status', 'queue:failed', 'queue:retry', 'schedule:list', 'schedule:run', //
+  'queue:work', 'queue:status', 'queue:failed', 'queue:retry', 'schedule:list', 'schedule:run', 'schedule:work', //
   'migrate', 'migrate:status', 'migrate:rollback',
 };

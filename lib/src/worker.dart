@@ -21,6 +21,7 @@ Future<void> runLynWorker(List<String> args, SendPort replyTo, LynApp Function(L
   if (options['distDir'] is String && (options['distDir'] as String).isNotEmpty) {
     BrowserRuntime.setDistDir(options['distDir'] as String);
   }
+  (options['env'] as Map<String, dynamic>? ?? const {}).forEach((k, v) => Env.set(k, '$v'));
   final config = LynConfig.load(
     options['root'] as String,
     dev: options['dev'] as bool?,
@@ -28,6 +29,7 @@ Future<void> runLynWorker(List<String> args, SendPort replyTo, LynApp Function(L
     studio: options['studio'] as bool?,
   );
   if (options['service'] is String) Mesh.setSelfName(options['service'] as String);
+  if (options['replayDir'] is String) ServiceAuth.preventReplay(FileReplayStore(options['replayDir'] as String));
   // Signed in people stay so when the app is compiled again
   if (config.dev) Session.useDirectory('${config.cacheDir}/sessions');
   final app = build(config);

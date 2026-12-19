@@ -6,6 +6,7 @@
 library;
 
 import 'dart:async';
+import '../core/error_log.dart';
 import '../core/errors.dart';
 import 'query.dart';
 import 'sqlite_ffi.dart';
@@ -65,8 +66,8 @@ class _TransactionScope {
   final DbConnection target;
   bool open = true;
 
-  /// Writes to announce to live() pages once they are committed.
-  final List<(String, dynamic)> writes = [];
+  /// What to do once it is committed: announce writes to live() pages, and what [Db.afterCommit] was given.
+  final List<FutureOr<void> Function()> after = [];
 
   _TransactionScope(this.target);
 }
@@ -152,7 +153,24 @@ class DbConnection {
   /// Announces a write, after the commit when it is part of a transaction, and not at all when that is rolled back.
   void notifyWrite(String table, [dynamic rowId]) {
     final scope = _scope;
-    scope == null ? Db.notifyWrite(table, rowId) : scope.writes.add((table, rowId));
+    scope == null ? Db.notifyWrite(table, rowId) : scope.after.add(() => Db.notifyWrite(table, rowId));
+  }
+
+  /// Runs [fn] after the commit when this code is in a transaction, and not at all when that is rolled back. Otherwise now.
+  void afterCommit(FutureOr<void> Function() fn) {
+    final scope = _scope;
+    scope == null ? _runAfter(fn) : scope.after.add(fn);
+  }
+
+  /// The data is committed, so an error here can't undo it: it goes to the log, and the rest still runs.
+  static void _runAfter(FutureOr<void> Function() fn) {
+    void report(Object e, StackTrace st) => ErrorLog.report('After a commit', e, st);
+    try {
+      final result = fn();
+      if (result is Future) unawaited(result.then<void>((_) {}, onError: report));
+    } catch (e, st) {
+      report(e, st);
+    }
   }
 
   /// Runs [fn] in a transaction: committed when it returns, rolled back when it throws. Inside another one it is a savepoint.
@@ -177,7 +195,7 @@ class DbConnection {
       rethrow;
     }
     _end(own);
-    own.writes.forEach(_announce);
+    own.after.forEach(_runAfter);
     return result;
   }
 
@@ -188,8 +206,6 @@ class DbConnection {
     scope.open = false;
     _txDepth = 0;
   }
-
-  static void _announce((String, dynamic) write) => Db.notifyWrite(write.$1, write.$2);
 
   static void _refuseFuture(Object? result) {
     if (result is! Future) return;
@@ -205,7 +221,7 @@ class DbConnection {
 
   T _nested<T>(T Function() fn, _TransactionScope scope) {
     final level = _txDepth;
-    final announced = scope.writes.length;
+    final announced = scope.after.length;
     _run('SAVEPOINT lyn_sp_$level');
     _txDepth++;
     try {
@@ -215,7 +231,7 @@ class DbConnection {
       return result;
     } catch (_) {
       _quietly('ROLLBACK TO SAVEPOINT lyn_sp_$level');
-      scope.writes.removeRange(announced, scope.writes.length);
+      scope.after.removeRange(announced, scope.after.length);
       rethrow;
     } finally {
       _txDepth = level;
@@ -224,7 +240,7 @@ class DbConnection {
 
   Future<T> _nestedAwaited<T>(Future<T> Function() fn, _TransactionScope scope) async {
     final level = _txDepth;
-    final announced = scope.writes.length;
+    final announced = scope.after.length;
     _run('SAVEPOINT lyn_sp_$level');
     _txDepth++;
     try {
@@ -234,7 +250,7 @@ class DbConnection {
       return result;
     } catch (_) {
       _quietly('ROLLBACK TO SAVEPOINT lyn_sp_$level');
-      scope.writes.removeRange(announced, scope.writes.length);
+      scope.after.removeRange(announced, scope.after.length);
       rethrow;
     } finally {
       _txDepth = level;
@@ -278,7 +294,7 @@ class DbConnection {
         target._end(scope);
         _awaiting = null;
       }
-      scope.writes.forEach(_announce);
+      scope.after.forEach(_runAfter);
       return result;
     } finally {
       done.complete();
@@ -409,6 +425,9 @@ class Db {
 
   static Future<T> transactionAsync<T>(Future<T> Function() fn, {String? connName}) =>
       connection(connName).transactionAsync(fn);
+
+  /// Runs [fn] once the transaction around this code is committed, and never when it is rolled back. Outside one, at once.
+  static void afterCommit(FutureOr<void> Function() fn, {String? connName}) => connection(connName).afterCommit(fn);
 
   /// Waits for the asynchronous transactions that are open now: see [DbConnection.whenIdle].
   static Future<void> whenIdle({bool reads = false}) async {

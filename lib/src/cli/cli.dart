@@ -7,6 +7,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io' hide HttpException;
 import '../../lyn_dart.dart';
+import 'crud.dart';
+import 'split.dart';
 
 class LynCli {
   static const String version = lynVersion;
@@ -36,7 +38,7 @@ class LynCli {
           return _cmdCheck(rest, stdoutSink, stderrSink);
         case 'compile':
         case 'build':
-          return _cmdCompile(rest, stdoutSink, stderrSink);
+          return await _cmdCompile(rest, stdoutSink, stderrSink);
         case 'list':
           return _cmdList(rest, stdoutSink, stderrSink);
         case 'serve':
@@ -45,6 +47,8 @@ class LynCli {
           return _cmdMakeComponent(rest, stdoutSink, stderrSink);
         case 'make:page':
           return _cmdMakePage(rest, stdoutSink, stderrSink);
+        case 'make:crud':
+          return _cmdMakeCrud(rest, stdoutSink, stderrSink);
         case 'make:model':
           return _cmdMakeModel(rest, stdoutSink, stderrSink);
         case 'make:migration':
@@ -114,6 +118,12 @@ class LynCli {
           stderrSink.writeln('Unknown command "$cmd". Run `lynd help` for usage.');
           return 1;
       }
+    } on ArgumentError catch (e) {
+      stderrSink.writeln('Error: ${e.message}');
+      return 1;
+    } on StateError catch (e) {
+      stderrSink.writeln('Error: ${e.message}');
+      return 1;
     } catch (e) {
       stderrSink.writeln('Error: $e');
       return 1;
@@ -229,7 +239,7 @@ LynNode HomePage() {
     return 1;
   }
 
-  static int _cmdCompile(List<String> args, StringSink out, StringSink err) {
+  static Future<int> _cmdCompile(List<String> args, StringSink out, StringSink err) async {
     final target = _positional(args);
     if (target != null && FileSystemEntity.isFileSync(target)) {
       final cf = FileCompiler.compileFile(target);
@@ -246,7 +256,26 @@ LynNode HomePage() {
       }
       return 1;
     }
-    out.writeln('Built ${report.fileCount} .lynd file(s) -> ${proj.lastBundlePath ?? '.lyn-cache/gen'}');
+    if (!args.contains('--exe')) {
+      out.writeln('Built ${report.fileCount} .lynd file(s) -> ${proj.lastBundlePath ?? '.lyn-cache/gen'}');
+      return 0;
+    }
+    if (proj.lastBundlePath == null) {
+      err.writeln('There are no .lynd files in ${proj.config.uiDir}.');
+      return 1;
+    }
+    final String program;
+    try {
+      program = await AppBuild.run(proj, _opt(args, '--out') ?? '${proj.config.root}/dist', targetOs: _opt(args, '--target-os'), targetArch: _opt(args, '--target-arch'));
+    } on DartErrors catch (e) {
+      err.writeln('$e\nFound ${e.errors.length} error(s).');
+      return 1;
+    }
+    out.writeln('Built ${report.fileCount} .lynd file(s) -> $program');
+    out.writeln('Copy its folder to the server and start the program there. It needs, as variables or in an .env file next to it:');
+    out.writeln('  APP_KEY               a secret of your own, such as ${randomHex(32)}');
+    if (proj.config.admin) out.writeln('  LYN_ADMIN_PASSWORD    for the admin console, unless your code says who may open it');
+    out.writeln('  PORT                  8080 without it');
     return 0;
   }
 
@@ -282,6 +311,11 @@ LynNode HomePage() {
     final port = int.tryParse(_opt(args, '--port') ?? '8080') ?? 8080;
     final enableAdmin = args.contains('--admin');
     final svc = _opt(args, '--service');
+    final node = _opt(args, '--node'); // (a process that --split started)
+    if (args.contains('--split') && svc != null) {
+      err.writeln('--split starts the services and the web app. Leave --service out.');
+      return 1;
+    }
 
     if (svc != null && svc.isNotEmpty) {
       if (ServiceAuth.hmacSecret() == null && ServiceAuth.configuredPublicKeys().isEmpty) {
@@ -289,8 +323,14 @@ LynNode HomePage() {
       }
     }
 
-    final cfg = LynConfig.load(dir, dev: !Env.isProduction(), admin: enableAdmin ? true : null, studio: !Env.isProduction());
+    var cfg = LynConfig.load(dir, dev: !Env.isProduction(), admin: enableAdmin ? true : null, studio: !Env.isProduction());
+    final shared = cfg.cacheDir;
+    if (node != null) {
+      SplitServices.endWithParent();
+      cfg = cfg.copyWith(cacheDir: '$shared/split/$node'); // each compiles on its own
+    }
     final project = LynProject(cfg)..serviceName = svc != null && svc.isNotEmpty ? svc : null;
+    if (node != null) project.replayDir = '$shared/split/replay';
     final report = project.compileAll(writeToCache: true);
     if (!report.ok) {
       for (final d in report.diagnostics) {
@@ -299,13 +339,34 @@ LynNode HomePage() {
       return 1;
     }
 
+    SplitServices? split;
+    if (args.contains('--split')) {
+      final services = {for (final (_, fn) in project.serverFunctions) if (fn.service != null) fn.service!.name};
+      if (services.isEmpty) {
+        out.writeln('No function has @Service, so there is nothing to split.');
+      } else {
+        final replicas = int.tryParse(_opt(args, '--replicas') ?? '1') ?? 0;
+        if (replicas < 1 || replicas > 64) {
+          err.writeln('--replicas takes a number from 1 to 64.');
+          return 1;
+        }
+        final key = ServiceAuth.hmacSecret() ?? randomHex(32);
+        split = await SplitServices.start(
+          services: services, replicas: replicas, dir: cfg.root, key: key, out: out.writeln, err: err.writeln, //
+        );
+        project.extraEnv = {'INTERNAL_SERVICE_KEY': key, 'LYN_SPLIT_SERVICES': jsonEncode(split.addresses)};
+      }
+    }
+
     try {
       await project.startWorker();
     } on DartErrors catch (e) {
       err.writeln(e);
       err.writeln('Found ${e.errors.length} error(s).');
+      split?.stop();
       return 1;
     } on WorkerStartException catch (e) {
+      split?.stop();
       err.writeln('The app failed while starting: $e\n${e.stack}');
       return 1;
     }
@@ -315,14 +376,16 @@ LynNode HomePage() {
     } on SocketException catch (e) {
       err.writeln("Can't listen on $host:$port: ${e.osError?.message ?? e.message}. Choose another port with --port.");
       project.dispose(); // its worker would keep the command alive
+      split?.stop();
       return 1;
     }
-    out.writeln('Lyn Dart dev server running at http://$host:$port');
-    if (cfg.studio && !Env.isProduction()) {
-      out.writeln('  Lyn Studio:    http://$host:$port/_lyn/studio');
+    out.writeln('Lyn Dart dev server running at http://$host:${server.port}');
+    split?.addresses.forEach((name, urls) => out.writeln('  Service $name: ${urls.join(', ')}'));
+    if (cfg.studio && node == null) {
+      out.writeln('  Lyn Studio:    http://$host:${server.port}/_lyn/studio');
     }
-    if (cfg.admin) {
-      out.writeln('  Admin Console: http://$host:$port/_lyn/admin');
+    if (cfg.admin && node == null) {
+      out.writeln('  Admin Console: http://$host:${server.port}/_lyn/admin');
     }
 
     // Background HMR watcher
@@ -364,6 +427,7 @@ LynNode HomePage() {
     }
     watcher?.cancel();
     project.dispose();
+    split?.stop();
     return 0;
   }
 
@@ -461,6 +525,31 @@ LynNode HomePage() {
     return 0;
   }
 
+  static int _cmdMakeCrud(List<String> args, StringSink out, StringSink err) {
+    final given = <String>[];
+    for (var i = 0; i < args.length; i++) {
+      if (args[i] == '--dir') {
+        i++;
+      } else if (!args[i].startsWith('--')) {
+        given.add(args[i]);
+      }
+    }
+    if (given.isEmpty) {
+      err.writeln('Usage: lynd make:crud <Name> [title price:float note:text? done:bool ...] [--auth] [--force] [--dir DIR]');
+      err.writeln('Types: ${Crud.types.join(', ')}. A ? at the end: the field may be empty.');
+      return 1;
+    }
+    final crud = Crud(given.first, given.sublist(1), auth: args.contains('--auth'));
+    for (final path in crud.write(LynConfig.load(_opt(args, '--dir') ?? Directory.current.path), overwrite: args.contains('--force'))) {
+      out.writeln('Created $path');
+    }
+    out.writeln('Make the table with `lynd migrate`, then open /${crud.table}.');
+    if (!args.contains('--auth')) {
+      out.writeln('Everyone who can open the app can change these rows. With --auth only those who signed in can.');
+    }
+    return 0;
+  }
+
   static int _cmdMakeModel(List<String> args, StringSink out, StringSink err) {
     if (args.isEmpty) {
       err.writeln('Usage: lynd make:model <ModelName> [--dir DIR]');
@@ -523,7 +612,7 @@ final migration = Migration(
   }
 
   /// Options that take the next argument as their value.
-  static const _valueOptions = {'--dir', '--host', '--port', '--service', '--replicas'};
+  static const _valueOptions = {'--dir', '--host', '--port', '--service', '--replicas', '--node', '--out', '--target-os', '--target-arch'};
 
   /// The first argument that is neither an option nor an option's value.
   static String? _positional(List<String> args) {
@@ -573,11 +662,16 @@ Commands:
   new <name> [--minimal|--api|--saas]  Scaffold a new Lyn Dart project
   serve [dir] [--port 8080]            Start dev server with Isolate HMR & Studio
         [--host 127.0.0.1] [--admin] [--service NAME]
+        [--split [--replicas N]]       The same, with each @Service in processes of its own
   check [dir]                          Compile & type-check all .lynd files
   build [dir] | compile <file|dir>     Compile .lynd files to Dart + JS bundles
+  build [dir] --exe [--out dist]       Make a folder to run on a server: program, scripts, public files
+        [--target-os linux --target-arch x64]
   list [dir]                           List discovered pages, endpoints, RPCs & RBAC
   make <Component>                     Generate a .lynd component
   make:page <name>                     Generate a .lynd page
+  make:crud <Name> [field:type ...]    Generate a page that lists, adds, changes and deletes rows, and its table
+        [--auth] [--force]
   make:model <Model>                   Generate an ActiveRecord Model
   make:migration <name>                Generate a database migration
   ui:list | ui:add | ui:crud           Manage pre-built zero-JS UI Kit components
@@ -586,6 +680,7 @@ Commands:
   queue:work [--watch] [--queue NAME]  Run the jobs that are due; with --watch, go on until stopped
   queue:status | failed | retry <id>   Look after background jobs
   schedule:list | schedule:run         List scheduled tasks, or run those that are due now
+  schedule:work                        Run them at their minutes, until stopped
   split:plan [--replicas N]            Print microservice --split topology plan
   service:keygen [name]                Generate Ed25519 signing/public key pair
   lsp                                  Start built-in LSP 3.17 stdio language server

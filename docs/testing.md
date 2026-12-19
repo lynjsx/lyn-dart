@@ -86,6 +86,7 @@ value, so the program ends with an error.
 | `rpc('name', [args])` | Calls a server function as the browser does. A map gives arguments by name |
 | `postMultipart(uri, fields: {…}, files: [...])` | |
 | `request('DELETE', uri)` | Any method |
+| `live(['table:orders'], since: cursor)` | The [live events](live.md) of these channels, as a page would get them |
 | `withHeader(name, value)`, `withCookie(name, value)` | For all requests that follow |
 | `fromIp('10.1.2.3')`, `overHttps()` | |
 
@@ -97,6 +98,24 @@ again. Use your own login function to test the sign-in itself.
 The answers have `status`, `body`, `headers`, `json()`, and the checks `assertOk`, `assertStatus(404)`, `assertRedirect('/login')`,
 `assertSee(text)`, `assertDontSee(text)`, `assertHeader(name, [value])`, `assertHeaderMissing(name)` and `assertJsonPath('a.0.b', value)`.
 They can be chained.
+
+## Live events
+
+```dart
+// test/live_test.dart
+import 'dart:io';
+import 'package:lyn_dart/lyn_dart.dart';
+import '../.lyn-cache/gen/b1/lyn_bundle.dart';
+
+Future<void> main() async {
+  final t = AppTester(buildLynApp(LynConfig.load(Directory.current.path)));
+  final cursor = (await t.live(['table:orders'])).assertOk().jsonMap()['cursor'] as int;
+  Db.table('orders').insert({'code': 'A1', 'user_id': 1});
+  (await t.live(['table:orders'], since: cursor)).assertJsonPath('events.0.channel', 'table:orders');
+  (await t.live(['user:8'])).assertStatus(403);        // no rule lets this visitor listen
+  exit(0);
+}
+```
 
 ## Database, mail and HTTP
 

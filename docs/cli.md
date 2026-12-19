@@ -9,10 +9,13 @@ another one as an argument, or with `--dir`; the others with `--dir`.
 | --- | --- |
 | `lynd new <name> [--minimal\|--api\|--saas]` | Makes an app. See [below](#new-apps) |
 | `lynd serve [dir] [--port 8080] [--host 127.0.0.1] [--admin] [--service NAME]` | Runs the app and [compiles it again](hot-reloading.md) when a file changes |
+| `lynd serve --split [--replicas N]` | The same, with each [service](microservices.md) in a process of its own |
 | `lynd check [dir]` | Finds mistakes in markup, and code that the browser can't run |
 | `lynd build [dir]` | Writes the app as Dart code, for [a binary](building-and-deploying.md) and [tests](testing.md). `lynd compile` is the same |
+| `lynd build --exe [--out dist] [--target-os linux --target-arch x64]` | Makes [a folder for the server](building-and-deploying.md): program, scripts and static files |
 | `lynd list [dir]` | Shows pages, endpoints, server functions and permissions |
 | `lynd make <Component>`, `lynd make:page <name>` | Writes `ui/components/<Component>.lynd` or `ui/pages/<name>.lynd`. An existing file is kept, here and below |
+| `lynd make:crud <Name> [field:type …] [--auth] [--force]` | Writes a [page for a table](#a-page-for-a-table), and the migration |
 | `lynd make:model <Name>` | Writes a [model](database.md#models) to `lib/models/` |
 | `lynd make:migration <name>` | Writes a [migration](database.md#migrations) to `migrations/` |
 | `lynd ui:list`, `ui:add`, `ui:crud`, `ui:export`, `ui:install` | [UI components](ui-components.md) |
@@ -27,7 +30,7 @@ These start your app without serving it, and work with its database, jobs and ta
 | `lynd migrate`, `migrate:status`, `migrate:rollback` | [Migrations](database.md#migrations) |
 | `lynd queue:work [--watch] [--queue NAME]` | Runs the [jobs](queue-and-schedule.md) that are due; with `--watch` it goes on |
 | `lynd queue:status`, `queue:failed`, `queue:retry <id>` | Looks after jobs |
-| `lynd schedule:list`, `schedule:run` | Lists [scheduled tasks](queue-and-schedule.md#schedules), or runs those of this minute |
+| `lynd schedule:list`, `schedule:run`, `schedule:work` | Lists [scheduled tasks](queue-and-schedule.md#schedules), runs those of this minute, or goes on and runs each at its time |
 
 ## Serving
 
@@ -39,11 +42,35 @@ lynd serve examples/kanban --port 8764
 ```
 
 - A folder without `lyn.json` is refused: `There is no lyn.json in /srv, so this is not the folder of a Lyn app.`
+- `--port 0` takes a free port and prints it.
 - When the port is taken, the command ends with `Can't listen on 127.0.0.1:8080`.
 - `--host 0.0.0.0` lets other devices in your network open the app. Studio still answers this computer only.
 - An unknown option is ignored. Values can be written `--port 9000` or `--port=9000`.
 - The app runs with the folder you are in as its working directory, also when it is another app's.
 - `APP_ENV=production lynd serve` runs in [production mode](building-and-deploying.md#what-production-mode-changes), without watching.
+
+## A page for a table
+
+```bash
+lynd make:crud Product title price:float 'note:text?' active:bool --auth
+# Created /app/ui/pages/products.lynd
+# Created /app/migrations/1797654321000_create_products.dart
+lynd migrate
+```
+
+`/products` then lists the rows, with search, pages, a form to add and change, and delete. The input is checked on the server, and the page
+is yours to change.
+
+| Type | In the form | In the table |
+| --- | --- | --- |
+| `string`, or no type | A line, at most 255 letters | `string` |
+| `text` | Several lines | `text` |
+| `int`, `float` | A number | `integer`, `float` |
+| `bool` | A checkbox | `boolean` |
+| `date` | A date, kept as `2026-12-19` | `string` |
+
+A `?` at the end lets a field be empty. Put quotes around it, because many shells read `?` themselves. **Without `--auth` everyone who can open the app
+can change the rows.** Existing files are kept unless you add `--force`.
 
 ## New apps
 

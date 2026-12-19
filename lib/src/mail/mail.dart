@@ -6,6 +6,7 @@ library;
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 import '../core/crypto.dart';
 import '../http/outbound.dart';
 import '../queue/queue.dart';
@@ -58,6 +59,45 @@ class MailAddress {
   }
 }
 
+/// A file that goes with a message.
+class MailAttachment {
+  final String name;
+  final Uint8List bytes;
+  final String contentType;
+
+  MailAttachment(this.name, List<int> bytes, [String? contentType])
+      : bytes = bytes is Uint8List ? bytes : Uint8List.fromList(bytes),
+        contentType = contentType ?? _typeOf(name) {
+    MailAddress._assertNoControlChars(name, 'attachment name');
+    if (name.isEmpty || name.contains('/') || name.contains('\\')) throw ArgumentError('"$name" can\'t be the name of an attachment');
+    if (!RegExp(r'^[\w.+-]+/[\w.+-]+(; ?[\w-]+=[\w.-]+)*$').hasMatch(this.contentType)) {
+      throw ArgumentError('"$contentType" is no content type');
+    }
+  }
+
+  static String _typeOf(String name) => switch (name.split('.').last.toLowerCase()) {
+        'pdf' => 'application/pdf',
+        'txt' => 'text/plain; charset=utf-8',
+        'csv' => 'text/csv; charset=utf-8',
+        'html' => 'text/html; charset=utf-8',
+        'ics' => 'text/calendar; charset=utf-8',
+        'json' => 'application/json',
+        'zip' => 'application/zip',
+        'png' => 'image/png',
+        'jpg' || 'jpeg' => 'image/jpeg',
+        'gif' => 'image/gif',
+        'webp' => 'image/webp',
+        _ => 'application/octet-stream',
+      };
+
+  /// The name in a header: quoted, and for letters outside ASCII as in RFC 2231 too.
+  String get _disposition {
+    final plain = name.replaceAll(RegExp(r'[^\x20-\x7e]'), '_').replaceAll('"', "'");
+    if (plain == name) return 'attachment; filename="$name"';
+    return 'attachment; filename="$plain";\r\n filename*=UTF-8\'\'${Uri.encodeComponent(name).replaceAllMapped(RegExp(r"['()*!]"), (m) => '%${m[0]!.codeUnitAt(0).toRadixString(16).toUpperCase()}')}';
+  }
+}
+
 class MailMessage {
   MailAddress? fromAddr;
   MailAddress? replyToAddr;
@@ -68,8 +108,18 @@ class MailMessage {
   String? htmlBody;
   String? textBody;
   final Map<String, String> customHeaders = {};
+  final List<MailAttachment> attachments = [];
 
   MailMessage();
+
+  /// Sends a file along: `attach('invoice.pdf', bytes)`. The type comes from the name unless it is given.
+  MailMessage attach(String name, List<int> bytes, {String? contentType}) {
+    attachments.add(MailAttachment(name, bytes, contentType));
+    return this;
+  }
+
+  MailMessage attachFile(String path, {String? name, String? contentType}) =>
+      attach(name ?? File(path).uri.pathSegments.last, File(path).readAsBytesSync(), contentType: contentType);
 
   MailMessage from(String email, [String? name]) {
     fromAddr = MailAddress(email, name);
@@ -134,6 +184,8 @@ class MailMessage {
       'html': htmlBody,
       'text': textBody,
       'headers': {...customHeaders},
+      if (attachments.isNotEmpty)
+        'attachments': [for (final a in attachments) {'name': a.name, 'type': a.contentType, 'data': base64.encode(a.bytes)}],
     };
   }
 
@@ -150,6 +202,9 @@ class MailMessage {
     m.ccAddrs.addAll(all(map['cc']));
     m.bccAddrs.addAll(all(map['bcc']));
     (map['headers'] as Map? ?? const {}).forEach((k, v) => m.header('$k', '$v'));
+    for (final a in (map['attachments'] as List? ?? const []).cast<Map<dynamic, dynamic>>()) {
+      m.attach(a['name'] as String, base64.decode(a['data'] as String), contentType: a['type'] as String);
+    }
     return m;
   }
 
@@ -178,8 +233,8 @@ class MailMessage {
   }
 
   /// Base64 in lines of 76 characters: servers may refuse a line of more than 998.
-  static String _base64Lines(String text) =>
-      base64.encode(utf8.encode(text)).replaceAllMapped(RegExp('.{76}(?=.)'), (m) => '${m[0]}\r\n');
+  static String _base64Lines(List<int> bytes) =>
+      base64.encode(bytes).replaceAllMapped(RegExp('.{76}(?=.)'), (m) => '${m[0]}\r\n');
 
   String toMime() {
     final sb = StringBuffer();
@@ -198,20 +253,25 @@ class MailMessage {
     sb.write('MIME-Version: 1.0\r\n');
     customHeaders.forEach((k, v) => sb.write('$k: $v\r\n'));
 
-    if (htmlBody != null && textBody != null) {
-      const boundary = 'lyn_alt_boundary_94f2a';
-      sb.write('Content-Type: multipart/alternative; boundary="$boundary"\r\n\r\n');
-      sb.write('--$boundary\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n');
-      sb.write('${_base64Lines(textBody!)}\r\n');
-      sb.write('--$boundary\r\nContent-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n');
-      sb.write('${_base64Lines(htmlBody!)}\r\n--$boundary--\r\n');
-    } else if (htmlBody != null) {
-      sb.write('Content-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n');
-      sb.write('${_base64Lines(htmlBody!)}\r\n');
-    } else {
-      sb.write('Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n');
-      sb.write('${_base64Lines(textBody ?? '')}\r\n');
+    String part(String type, String text) =>
+        'Content-Type: $type; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n${_base64Lines(utf8.encode(text))}\r\n';
+    String several(String kind, List<String> parts) {
+      final boundary = 'lyn_${randomHex(12)}';
+      return 'Content-Type: multipart/$kind; boundary="$boundary"\r\n\r\n${parts.map((p) => '--$boundary\r\n$p').join()}--$boundary--\r\n';
     }
+
+    final body = htmlBody != null && textBody != null
+        ? several('alternative', [part('text/plain', textBody!), part('text/html', htmlBody!)])
+        : htmlBody != null
+            ? part('text/html', htmlBody!)
+            : part('text/plain', textBody ?? '');
+    sb.write(attachments.isEmpty
+        ? body
+        : several('mixed', [
+            body,
+            for (final a in attachments)
+              'Content-Type: ${a.contentType}\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: ${a._disposition}\r\n\r\n${_base64Lines(a.bytes)}\r\n',
+          ]));
     return sb.toString();
   }
 }
@@ -274,6 +334,9 @@ class SmtpTransport implements MailTransport {
   final String? password;
   final Duration timeout;
 
+  /// A file with the certificates to trust instead of the system's, for a mail server with its own authority.
+  final String? caFile;
+
   SmtpTransport({
     required this.host,
     this.port = 587,
@@ -281,6 +344,7 @@ class SmtpTransport implements MailTransport {
     this.username,
     this.password,
     this.timeout = const Duration(seconds: 15),
+    this.caFile,
   }) {
     if (encryption != 'tls' && encryption != 'ssl' && encryption != 'none') {
       throw ArgumentError('Unsupported SMTP encryption "$encryption" (#8)');
@@ -314,110 +378,122 @@ class SmtpTransport implements MailTransport {
 
   @override
   Future<void> send(MailMessage message) async {
-    Socket sock = encryption == 'ssl'
-        ? await SecureSocket.connect(host, port, timeout: timeout)
-        : await Socket.connect(host, port, timeout: timeout);
-    var encrypted = encryption == 'ssl';
-    final linesIter = StreamIterator(
-      utf8.decoder.bind(sock).transform(const LineSplitter()),
+    final trusted = caFile == null ? null : (SecurityContext()..setTrustedCertificates(caFile!));
+    var wire = _SmtpWire(
+      encryption == 'ssl'
+          ? await SecureSocket.connect(host, port, timeout: timeout, context: trusted)
+          : await Socket.connect(host, port, timeout: timeout),
+      timeout,
     );
-
-    Future<List<String>> readReply(int expectedCode) async {
-      final lines = <String>[];
-      while (await linesIter.moveNext().timeout(timeout)) {
-        final line = linesIter.current;
-        lines.add(line);
-        if (line.length >= 4 && line[3] == ' ') break;
-        if (line.length == 3) break;
-      }
-      if (lines.isEmpty || !lines.last.startsWith('$expectedCode')) {
-        throw StateError('SMTP expected $expectedCode, got: ${lines.join(' | ')}');
-      }
-      return lines;
-    }
-
-    Future<List<String>> cmd(String line, int expectedCode) async {
-      sock.write('$line\r\n');
-      await sock.flush();
-      return readReply(expectedCode);
-    }
-
     try {
-      await readReply(220);
-      var ehloLines = await cmd('EHLO localhost', 250);
-      var caps = parseEhloCapabilities(ehloLines);
-
+      await wire.expect(220);
+      final caps = parseEhloCapabilities(await wire.command('EHLO localhost', 250));
       if (encryption == 'tls') {
         if (!caps.contains('STARTTLS')) {
           throw StateError('SMTP server does not advertise STARTTLS (downgrade blocked — #8)');
         }
-        await cmd('STARTTLS', 220);
-        // Upgrade socket with strict TLS certificate verification (H-28)
-        final secureSock = await SecureSocket.secure(sock, host: host);
-        sock = secureSock;
-        encrypted = true;
-        final tlsIter = StreamIterator(
-          utf8.decoder.bind(sock).transform(const LineSplitter()),
-        );
-        Future<List<String>> tlsRead(int expected) async {
-          final ls = <String>[];
-          while (await tlsIter.moveNext().timeout(timeout)) {
-            final l = tlsIter.current;
-            ls.add(l);
-            if (l.length >= 4 && l[3] == ' ') break;
-          }
-          if (ls.isEmpty || !ls.last.startsWith('$expected')) {
-            throw StateError('SMTP(TLS) expected $expected, got: ${ls.join(' | ')}');
-          }
-          return ls;
-        }
-        sock.write('EHLO localhost\r\n');
-        await sock.flush();
-        ehloLines = await tlsRead(250);
-        caps = parseEhloCapabilities(ehloLines);
-        await _sendEnvelopeAndBody(sock, tlsRead, message, encrypted);
-        return;
+        await wire.command('STARTTLS', 220);
+        // The server's certificate must be valid for this host (H-28)
+        wire = await wire.secure(host, trusted);
+        await wire.command('EHLO localhost', 250);
       }
-
-      await _sendEnvelopeAndBody(sock, readReply, message, encrypted);
+      await _sendEnvelopeAndBody(wire, message);
     } finally {
-      sock.destroy();
+      wire.close();
     }
   }
 
-  Future<void> _sendEnvelopeAndBody(
-    Socket sock,
-    Future<List<String>> Function(int) readReply,
-    MailMessage message,
-    bool encrypted,
-  ) async {
-    Future<void> sendCmd(String line, int code) async {
-      sock.write('$line\r\n');
-      await sock.flush();
-      await readReply(code);
-    }
-
+  Future<void> _sendEnvelopeAndBody(_SmtpWire wire, MailMessage message) async {
     if (username != null && username!.isNotEmpty) {
-      if (!encrypted && encryption != 'none') {
-        throw StateError('Refusing SMTP AUTH over plaintext socket (#8)');
-      }
-      final authStr = base64.encode(utf8.encode('\u0000$username\u0000${password ?? ''}'));
-      await sendCmd('AUTH PLAIN $authStr', 235);
+      final auth = base64.encode(utf8.encode('\u0000$username\u0000${password ?? ''}'));
+      await wire.command('AUTH PLAIN $auth', 235);
+    }
+    await wire.command('MAIL FROM:<${message.fromAddr?.email ?? 'noreply@localhost'}>', 250);
+    for (final rcpt in message.allRecipients) {
+      await wire.command('RCPT TO:<$rcpt>', 250);
+    }
+    await wire.command('DATA', 354);
+    await wire.write(dataSection(message.toMime()));
+    await wire.expect(250);
+    try {
+      await wire.command('QUIT', 221);
+    } catch (_) {
+      // the message is accepted
+    }
+  }
+}
+
+/// One connection to a mail server, read line by line.
+class _SmtpWire {
+  final Socket _socket;
+  final Duration _timeout;
+  late final StreamSubscription<List<int>> _input;
+  final List<int> _bytes = [];
+  Completer<void>? _more;
+  Object? _ended;
+
+  _SmtpWire(this._socket, this._timeout) {
+    void end(Object why) {
+      _ended ??= why;
+      _wake();
     }
 
-    final fromEmail = message.fromAddr?.email ?? 'noreply@localhost';
-    await sendCmd('MAIL FROM:<$fromEmail>', 250);
-    for (final rcpt in message.allRecipients) {
-      await sendCmd('RCPT TO:<$rcpt>', 250);
-    }
-    await sendCmd('DATA', 354);
-    sock.write(dataSection(message.toMime()));
-    await sock.flush();
-    await readReply(250);
-    try {
-      await sendCmd('QUIT', 221);
-    } catch (_) {}
+    _input = _socket.listen((data) {
+      _bytes.addAll(data);
+      if (_bytes.length > 64 * 1024) return end('the server sends too much');
+      _wake();
+    }, onError: (Object e) => end(e), onDone: () => end('the connection was closed'));
+    unawaited(_socket.done.then((_) {}, onError: (Object e) => end(e)));
   }
+
+  void _wake() {
+    final waiting = _more;
+    _more = null;
+    waiting?.complete();
+  }
+
+  Future<String> _line() async {
+    while (true) {
+      final end = _bytes.indexOf(10);
+      if (end >= 0) {
+        final line = utf8.decode(_bytes.sublist(0, end), allowMalformed: true);
+        _bytes.removeRange(0, end + 1);
+        return line.trimRight();
+      }
+      if (_ended != null) throw StateError('SMTP: $_ended');
+      await (_more ??= Completer<void>()).future.timeout(_timeout, onTimeout: () => throw StateError('SMTP: no answer in ${_timeout.inSeconds} seconds'));
+    }
+  }
+
+  Future<List<String>> expect(int code) async {
+    final lines = <String>[];
+    do {
+      lines.add(await _line());
+    } while (lines.last.length > 3 && lines.last[3] == '-');
+    if (!RegExp('^$code( |\$)').hasMatch(lines.last)) {
+      throw StateError('SMTP expected $code, got: ${lines.join(' | ')}');
+    }
+    return lines;
+  }
+
+  Future<void> write(String text) async {
+    _socket.add(utf8.encode(text));
+    await _socket.flush();
+  }
+
+  Future<List<String>> command(String line, int code) async {
+    await write('$line\r\n');
+    return expect(code);
+  }
+
+  /// The same connection, encrypted. What was said before that could come from anyone, so nothing may be left of it.
+  Future<_SmtpWire> secure(String host, SecurityContext? trusted) async {
+    if (_bytes.isNotEmpty) throw StateError('SMTP: the server said more before the encryption began (#8)');
+    _input.pause();
+    return _SmtpWire(await SecureSocket.secure(_socket, host: host, context: trusted).timeout(_timeout), _timeout);
+  }
+
+  void close() => _socket.destroy();
 }
 
 /// HTTP API Mail transport for Resend, Postmark, and Mailgun (uses OutboundHttp — H-31).
@@ -455,6 +531,8 @@ class HttpApiMailTransport implements MailTransport {
           'subject': message.subjectLine,
           if (message.htmlBody != null) 'html': message.htmlBody,
           if (message.textBody != null) 'text': message.textBody,
+          if (message.attachments.isNotEmpty)
+            'attachments': [for (final a in message.attachments) {'filename': a.name, 'content': base64.encode(a.bytes), 'content_type': a.contentType}],
         })),
       );
       if (!res.isOk) throw StateError('Resend API failed (${res.status}): ${res.body}');
@@ -480,6 +558,8 @@ class HttpApiMailTransport implements MailTransport {
           'Subject': message.subjectLine,
           if (message.htmlBody != null) 'HtmlBody': message.htmlBody,
           if (message.textBody != null) 'TextBody': message.textBody,
+          if (message.attachments.isNotEmpty)
+            'Attachments': [for (final a in message.attachments) {'Name': a.name, 'Content': base64.encode(a.bytes), 'ContentType': a.contentType}],
         })),
       );
       if (!res.isOk) throw StateError('Postmark API failed (${res.status}): ${res.body}');
@@ -489,7 +569,7 @@ class HttpApiMailTransport implements MailTransport {
     if (d == 'mailgun') {
       final dom = domain ?? 'example.com';
       final basic = base64.encode(utf8.encode('api:$apiKey'));
-      final body = Uri(queryParameters: {
+      final fields = {
         'from': message.fromAddr?.format() ?? 'noreply@$dom',
         'to': message.toAddrs.map((a) => a.format()).join(', '),
         if (message.ccAddrs.isNotEmpty) 'cc': message.ccAddrs.map((a) => a.format()).join(', '),
@@ -499,21 +579,41 @@ class HttpApiMailTransport implements MailTransport {
         'subject': message.subjectLine,
         if (message.htmlBody != null) 'html': message.htmlBody!,
         if (message.textBody != null) 'text': message.textBody!,
-      }).query;
+      };
+      final (type, body) = message.attachments.isEmpty
+          ? ('application/x-www-form-urlencoded', utf8.encode(Uri(queryParameters: fields).query))
+          : _form(fields, message.attachments);
       final res = await OutboundHttp.send(
         method: 'POST',
         url: endpointOverride ?? 'https://api.mailgun.net/v3/$dom/messages',
         headers: {
           'Authorization': 'Basic $basic',
-          'Content-Type': 'application/x-www-form-urlencoded',
+          'Content-Type': type,
         },
-        body: utf8.encode(body),
+        body: body,
       );
       if (!res.isOk) throw StateError('Mailgun API failed (${res.status}): ${res.body}');
       return;
     }
 
     throw ArgumentError('Unsupported HTTP mail driver "$driver"');
+  }
+
+  static (String, Uint8List) _form(Map<String, String> fields, List<MailAttachment> files) {
+    final boundary = 'lyn_${randomHex(12)}';
+    String quoted(String s) => s.replaceAll('"', '%22').replaceAll('\r', '%0D').replaceAll('\n', '%0A');
+    final out = BytesBuilder();
+    fields.forEach((name, value) {
+      out.add(utf8.encode('--$boundary\r\nContent-Disposition: form-data; name="${quoted(name)}"\r\n\r\n$value\r\n'));
+    });
+    for (final f in files) {
+      out
+        ..add(utf8.encode('--$boundary\r\nContent-Disposition: form-data; name="attachment"; filename="${quoted(f.name)}"\r\nContent-Type: ${f.contentType}\r\n\r\n'))
+        ..add(f.bytes)
+        ..add(utf8.encode('\r\n'));
+    }
+    out.add(utf8.encode('--$boundary--\r\n'));
+    return ('multipart/form-data; boundary=$boundary', out.takeBytes());
   }
 }
 

@@ -7,8 +7,13 @@ import 'dart:convert';
 import 'dart:io';
 import '../config/env.dart';
 import '../core/crypto.dart';
+import '../core/error_log.dart';
+import '../db/db.dart';
 import '../http/request.dart';
 import '../http/response.dart';
+import 'session_stores.dart';
+
+export 'session_stores.dart';
 
 class SessionData {
   String id;
@@ -16,6 +21,13 @@ class SessionData {
   DateTime lastAccess;
   bool dirty = false;
   bool destroyed = false;
+
+  /// With a [SessionStore]: the keys this request changed, and ids it had before, which end with it.
+  final Set<String> _changed = {};
+  final List<String> _ended = [];
+
+  /// Whether the store has it under its present id.
+  bool _stored = false;
 
   SessionData(this.id, this.data) : lastAccess = DateTime.now().toUtc();
 }
@@ -30,10 +42,30 @@ class Session {
   static final Map<String, SessionData> _store = {};
   static int maxLifetimeSeconds = 7200; // 2 hours
   static Directory? _directory;
+  static SessionStore? _shared;
+  static const String _atKey = '_lyn_at';
+
+  /// Keeps sessions where every process of the app finds them: `Session.use(DatabaseSessions())`, or
+  /// `Session.use(RedisSessions(...))`. Null is the memory of this process. Values must be ones that JSON can hold.
+  static void use(SessionStore? store) {
+    _shared = store;
+    if (store == null) _directory = null;
+    _isChosen = true;
+    _store.clear();
+  }
+
+  static bool _isChosen = false;
+
+  /// For an app whose bootstrap file chose nothing: its database, so that a restart doesn't sign everybody out.
+  static void useDefault() {
+    if (!_isChosen && Db.hasConnection) _shared = DatabaseSessions();
+  }
 
   /// Keeps sessions in files under [path] as well, so they outlive the process. They are still one process's: it reads a file
   /// only for a session it doesn't know. Values that JSON can't hold are kept in memory only. Null turns it off.
   static void useDirectory(String? path) {
+    _isChosen = path != null;
+    _shared = null;
     _directory = path == null ? null : Directory(path);
     final dir = _directory;
     if (dir == null) return;
@@ -53,16 +85,21 @@ class Session {
   static void _save(SessionData sess) {
     final file = _file(sess.id);
     if (file == null) return;
-    final data = <String, dynamic>{};
-    sess.data.forEach((key, value) {
+    final tmp = File('${file.path}.${randomHex(4)}')..writeAsStringSync(jsonEncode(_plain(sess.data)), flush: true);
+    tmp.renameSync(file.path);
+  }
+
+  /// What JSON can hold of [data]. The rest is there for this request, or in memory, only.
+  static Map<String, dynamic> _plain(Map<String, dynamic> data) {
+    final out = <String, dynamic>{};
+    data.forEach((key, value) {
       try {
-        data[key] = jsonDecode(jsonEncode(value));
+        out[key] = jsonDecode(jsonEncode(value));
       } on JsonUnsupportedObjectError {
-        // in memory only
+        // left out
       }
     });
-    final tmp = File('${file.path}.${randomHex(4)}')..writeAsStringSync(jsonEncode(data), flush: true);
-    tmp.renameSync(file.path);
+    return out;
   }
 
   static SessionData? _load(String id) {
@@ -102,6 +139,8 @@ class Session {
     LynRequest request,
     Future<LynResponse> Function() fn,
   ) async {
+    final shared = _shared;
+    if (shared != null) return _runShared(shared, request, fn);
     _pruneExpired();
     final rawId = request.cookie(cookieName);
     SessionData? existing;
@@ -114,32 +153,19 @@ class Session {
     final isNew = existing == null;
     final sess = existing ?? _createNew();
 
-    // Age flash messages
-    if (sess.data.containsKey(_flashKey)) {
-      sess.data[_flashOldKey] = Map<String, dynamic>.from(sess.data[_flashKey] as Map);
-      sess.data.remove(_flashKey);
-    } else {
-      sess.data.remove(_flashOldKey);
-    }
+    _ageFlash(sess);
 
     final response = await runZoned(fn, zoneValues: {_zoneKey: sess});
 
     if (sess.destroyed) {
       _remove(sess.id);
-      return response.withCookie(LynCookie(
-        name: cookieName,
-        value: '',
-        maxAge: 0,
-        httpOnly: true,
-        secure: _shouldBeSecure(request),
-        sameSite: 'Lax',
-      ));
+      return response.withCookie(_cookie('', 0, request));
     }
 
     // A new session with nothing but the token of the page in it isn't worth one in an answer that caches may share: they
     // would hand out its cookie to everybody
-    final shared = RegExp(r'\bpublic\b|\bs-maxage\b').hasMatch(response.header('cache-control') ?? '');
-    if (isNew && shared && sess.data.keys.every((k) => k == _csrfKey)) {
+    final cacheable = RegExp(r'\bpublic\b|\bs-maxage\b').hasMatch(response.header('cache-control') ?? '');
+    if (isNew && cacheable && sess.data.keys.every((k) => k == _csrfKey)) {
       _store.remove(sess.id);
       return response;
     }
@@ -148,17 +174,95 @@ class Session {
       if (sess.dirty) {
         _save(sess);
         sess.dirty = false;
-        return (shared ? response.withHeader('Cache-Control', 'private, no-cache') : response).withCookie(LynCookie(
-          name: cookieName,
-          value: sess.id,
-          maxAge: maxLifetimeSeconds,
-          httpOnly: true,
-          secure: _shouldBeSecure(request),
-          sameSite: 'Lax',
-        ));
+        return (cacheable ? response.withHeader('Cache-Control', 'private, no-cache') : response).withCookie(_cookie(sess.id, maxLifetimeSeconds, request));
       }
     }
     return response;
+  }
+
+  static LynCookie _cookie(String value, int maxAge, LynRequest request) =>
+      LynCookie(name: cookieName, value: value, maxAge: maxAge, httpOnly: true, secure: _shouldBeSecure(request), sameSite: 'Lax');
+
+  /// What was flashed before this request is there in it, and gone after it. Says whether there was something.
+  static bool _ageFlash(SessionData sess) {
+    final had = sess.data.containsKey(_flashKey) || sess.data.containsKey(_flashOldKey);
+    final fresh = sess.data.remove(_flashKey);
+    sess.data.remove(_flashOldKey);
+    if (fresh is Map) sess.data[_flashOldKey] = Map<String, dynamic>.from(fresh);
+    return had;
+  }
+
+  /// [runForRequest] with a store: each request has a copy of the session, and gives back only the keys it changed, so two
+  /// requests at once don't undo one another.
+  static Future<LynResponse> _runShared(SessionStore store, LynRequest request, Future<LynResponse> Function() fn) async {
+    final rawId = request.cookie(cookieName);
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    var sess = _createNew();
+    if (rawId != null && _validId(rawId)) {
+      try {
+        final data = await store.load(sha256Hex(rawId));
+        if (data != null) sess = SessionData(rawId, data).._stored = true;
+      } catch (e, st) {
+        // Not a new session: its cookie would sign the visitor out for good. They are a guest until the store answers again
+        ErrorLog.report('Reading a session', e, st);
+        return runZoned(fn, zoneValues: {_zoneKey: sess});
+      }
+    }
+    if (_ageFlash(sess)) sess._changed.addAll([_flashKey, _flashOldKey]);
+
+    final response = await runZoned(fn, zoneValues: {_zoneKey: sess});
+
+    final cacheable = RegExp(r'\bpublic\b|\bs-maxage\b').hasMatch(response.header('cache-control') ?? '');
+    try {
+      for (final old in sess._ended) {
+        await store.delete(sha256Hex(old));
+      }
+      if (sess.destroyed) return response.withCookie(_cookie('', 0, request));
+      // A cache that visitors share would hand out the cookie to everybody
+      if (!sess._stored && cacheable && sess.data.keys.every((k) => k == _csrfKey)) return response;
+      // The session goes on with its use, and so does the browser's cookie: written now and then, not at every request
+      final old = sess._stored && now - ((sess.data[_atKey] as num?) ?? 0) > maxLifetimeSeconds ~/ 12 && !cacheable;
+      if (!sess.dirty && sess._changed.isEmpty && !old) return response;
+      sess.data[_atKey] = now;
+      final plain = _plain(sess.data);
+      if (sess._stored) {
+        final kept = await store.change(sha256Hex(sess.id), (there) {
+          for (final key in {...sess._changed, _atKey}) {
+            plain.containsKey(key) ? there[key] = plain[key] : there.remove(key);
+          }
+        }, maxLifetimeSeconds);
+        if (kept == null) return response; // (signed out meanwhile: it stays so)
+      } else {
+        await store.create(sha256Hex(sess.id), plain, maxLifetimeSeconds);
+      }
+    } catch (e, st) {
+      ErrorLog.report('Saving a session', e, st);
+      // Somebody who signed out must not stay signed in without knowing
+      if (sess.destroyed || sess._ended.isNotEmpty) rethrow;
+      return response;
+    }
+    return (cacheable ? response.withHeader('Cache-Control', 'private, no-cache') : response).withCookie(_cookie(sess.id, maxLifetimeSeconds, request));
+  }
+
+  /// For an answer that lasts: reads the session again, and says whether it is still one.
+  static Future<bool> refresh() async {
+    final sess = current;
+    if (sess.destroyed) return false;
+    final store = _shared;
+    if (store == null || !sess._stored) return true;
+    final data = await store.load(sha256Hex(sess.id));
+    if (data == null || sess.destroyed) return false;
+    for (final key in {...sess.data.keys, ...data.keys}) {
+      if (sess._changed.contains(key)) continue;
+      data.containsKey(key) ? sess.data[key] = data[key] : sess.data.remove(key);
+    }
+    return true;
+  }
+
+  static void _touched(String key) {
+    current.dirty = true;
+    current._changed.add(key);
+    if (_shared == null && !current.destroyed) _store[current.id] = current;
   }
 
   /// H-11: Secure cookie is ALWAYS true in production unless SESSION_SECURE_COOKIE=false.
@@ -192,15 +296,14 @@ class Session {
 
   static void put(String key, dynamic value) {
     current.data[key] = value;
-    current.dirty = true;
-    _store[current.id] = current;
+    _touched(key);
   }
 
   static void set(String key, dynamic value) => put(key, value);
 
   static void forget(String key) {
     current.data.remove(key);
-    current.dirty = true;
+    _touched(key);
   }
 
   static void remove(String key) => forget(key);
@@ -212,7 +315,7 @@ class Session {
         <String, dynamic>{};
     map[key] = value;
     current.data[_flashKey] = map;
-    current.dirty = true;
+    _touched(_flashKey);
   }
 
   static dynamic getFlash(String key, [dynamic defaultValue]) {
@@ -228,7 +331,7 @@ class Session {
     if (tok == null || tok.isEmpty) {
       tok = randomHex(32);
       current.data[_csrfKey] = tok;
-      current.dirty = true;
+      _touched(_csrfKey);
     }
     return tok;
   }
@@ -240,16 +343,22 @@ class Session {
 
   /// Rotates session ID and CSRF token (called on login to prevent session fixation — H-11).
   static void regenerate() {
-    _remove(current.id);
+    _end();
     current.id = randomHex(24);
     current.data[_csrfKey] = randomHex(32);
-    current.dirty = true;
-    _store[current.id] = current;
+    _touched(_csrfKey);
+  }
+
+  /// The present id is of no use any more: at once, or with a [SessionStore] before the answer goes out.
+  static void _end() {
+    if (current._stored) current._ended.add(current.id);
+    current._stored = false;
+    _remove(current.id);
   }
 
   /// Destroys session server-side and marks cookie for expiration (called on logout — H-11).
   static void invalidate() {
-    _remove(current.id);
+    _end();
     current.data.clear();
     current.destroyed = true;
     current.dirty = true;
@@ -258,6 +367,8 @@ class Session {
   static void reset() {
     _store.clear();
     _directory = null;
+    _shared = null;
+    _isChosen = false;
     _fallback = null;
   }
 }

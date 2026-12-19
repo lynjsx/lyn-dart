@@ -32,7 +32,25 @@ A component makes the HTML body. In Dart code, call it with a map of its attribu
 
 An address that isn't valid throws at once: `Malformed email address "bad"`. So does a line break in a subject, name or header.
 
-There are no attachments.
+## Attachments
+
+```dart
+// lib/invoice.dart
+import 'package:lyn_dart/lyn_dart.dart';
+
+Future<void> sendInvoice(String email, List<int> pdf) async {
+  await Mailer.send(MailMessage()
+    ..from('shop@example.com')
+    ..to(email)
+    ..subject('Your invoice')
+    ..text('Thank you. The invoice is attached.')
+    ..attach('invoice.pdf', pdf)
+    ..attachFile('/srv/shop/terms.pdf', name: 'Terms.pdf'));
+}
+```
+
+The type comes from the name; `contentType: 'application/xml'` sets another. All transports and `Mailer.queue` take attachments. A queued
+message is kept in the database with its files, so send large ones as a link.
 
 ## Where mail goes
 
@@ -58,7 +76,7 @@ void bootstrap(LynApp app) {
 | Transport | |
 | --- | --- |
 | `LogMailTransport(file)` | Appends each message to a file that only you can read. Bodies are base64 |
-| `SmtpTransport(host:, port: 587, encryption: 'tls', username:, password:)` | `tls` is STARTTLS and refuses a server that doesn't offer it. `ssl` is for port 465; `none` sends everything in the clear, for a test server. Signs in with `AUTH PLAIN` |
+| `SmtpTransport(host:, port: 587, encryption: 'tls', username:, password:, caFile:)` | `tls` is STARTTLS and refuses a server that doesn't offer it. `ssl` is for port 465; `none` sends everything in the clear, for a test server. Signs in with `AUTH PLAIN`. `caFile` is for a server with a certificate of your own authority |
 | `HttpApiMailTransport(driver:, apiKey:, domain:)` | `resend`, `postmark` or `mailgun` (which needs `domain`) over HTTPS |
 | `ArrayMailTransport()` | Memory, the default |
 

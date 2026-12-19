@@ -1387,11 +1387,11 @@ LynNode Order(int id, {int page = 1, double? max, bool open = false, List<String
     final root = Directory.current.path;
     final dir = Directory(Directory.systemTemp.createTempSync('lyn_fixes_').resolveSymbolicLinksSync());
     final guide = File('docs/building-and-deploying.md').readAsStringSync();
-    final entry = RegExp(r'```dart\n(// bin/server\.dart\n.*?)```', dotAll: true).firstMatch(guide)![1]!;
-    final script = RegExp(r'```bash\n(#!/bin/sh\n.*?)```', dotAll: true).firstMatch(guide)![1]!;
+    final own = RegExp(r'```dart\n(// bin/shop\.dart\n.*?)```', dotAll: true).firstMatch(guide)![1]!;
+    final ownBuild = RegExp(r'```bash\n(lynd build\ndart compile exe .*?)```', dotAll: true).firstMatch(guide)![1]!;
     _write(dir, {
-      'bin/server.dart': entry,
-      'build.sh': script.replaceFirst('LYN=../lyn-dart ', 'LYN=$root '),
+      'bin/shop.dart': own,
+      'build.sh': 'set -e\nlynd build --exe\n$ownBuild',
       'public/app.css': 'p{}',
       'bootstrap.dart': """
 import 'package:lyn_dart/lyn_dart.dart';
@@ -1412,6 +1412,8 @@ void bootstrap(LynApp app) {
     try {
       final built = await Process.run('sh', ['build.sh'], workingDirectory: dir.path, environment: env);
       expect(built.exitCode, 0, '${built.stdout}${built.stderr}');
+      final task = await Process.run('./shop', ['queue:status'], workingDirectory: dir.path, environment: env);
+      expect(task.exitCode, 0, '${task.stdout}${task.stderr}');
       // Away from the sources and the repository
       final alone = Directory('${dir.path}/dist').renameSync('${dir.path}_dist');
       server = await Process.start('./server', const [], workingDirectory: alone.path, environment: env);

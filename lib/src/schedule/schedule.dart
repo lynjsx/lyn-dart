@@ -112,6 +112,7 @@ class ScheduledTask {
 class LynSchedule {
   static final List<ScheduledTask> _tasks = [];
   static final Set<String> _running = {};
+  static final Map<String, RandomAccessFile> _locks = {};
   static String? _lockDir;
 
   static void setLockDirectory(String? dir) {
@@ -216,8 +217,15 @@ class LynSchedule {
     if (_running.contains(name)) return false;
     if (_lockDir != null) {
       final f = File('$_lockDir${Platform.pathSeparator}${sha256Hex(name)}.lock');
-      if (f.existsSync()) return false;
-      f.writeAsStringSync(pid.toString(), flush: true);
+      // The system ends the lock with the process, so one that was killed doesn't stop the task for good
+      final open = f.openSync(mode: FileMode.append);
+      try {
+        open.lockSync(FileLock.exclusive);
+      } on FileSystemException {
+        open.closeSync();
+        return false;
+      }
+      _locks[name] = open;
     }
     _running.add(name);
     return true;
@@ -225,14 +233,7 @@ class LynSchedule {
 
   static void _releaseLock(String name) {
     _running.remove(name);
-    if (_lockDir != null) {
-      final f = File('$_lockDir${Platform.pathSeparator}${sha256Hex(name)}.lock');
-      if (f.existsSync()) {
-        try {
-          f.deleteSync();
-        } catch (_) {}
-      }
-    }
+    _locks.remove(name)?.closeSync();
   }
 
   static void reset() {
