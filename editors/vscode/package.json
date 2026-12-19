@@ -2,7 +2,7 @@
   "name": "lyn-dart-vscode",
   "displayName": "Lyn Dart (.lynd)",
   "description": "Syntax highlighting and LSP support for .lynd full-stack reactive Dart files.",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "publisher": "lyn",
   "engines": { "vscode": "^1.85.0" },
   "categories": ["Programming Languages"],

@@ -139,6 +139,7 @@ void ensureKanbanBoot() {
 
   for (final ch in const ['projects', 'columns', 'sprints', 'tasks', 'users', 'task_comments', 'task_attachments', 'activities', '_lyn_job_progress']) {
     Live.allow(ch);
+    Live.allow('table:$ch'); // what a live() value over a server function follows: the tables it reads
   }
   LynQueue.registerJobGuard((jid, ownerId) {
     final u = currentUser();

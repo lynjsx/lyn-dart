@@ -166,6 +166,10 @@ class LynProject {
             calledAcrossProject.add(m.group(1)!);
           }
         }
+        // What a live() value asks for again after an event
+        for (final m in RegExp(r''''cursor': Live\.latestCursor\(\), 'rpc': "([A-Za-z_][A-Za-z0-9_]*)"''').allMatches(cf.dartCode)) {
+          calledAcrossProject.add(m.group(1)!);
+        }
 
         // Register RBAC permissions discovered from JSX/annotations/isAllowed
         for (final key in cf.analysis.discoveredPermissions) {
