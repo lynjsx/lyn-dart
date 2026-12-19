@@ -43,8 +43,16 @@ class TableBlueprint {
   final String name;
   final List<ColumnDef> columns = [];
   final List<List<String>> compositeIndexes = [];
+  final List<(String, String)> _renamed = [];
+  final List<String> _dropped = [];
 
   TableBlueprint(this.name);
+
+  /// In [Schema.table]: gives a column another name.
+  void renameColumn(String from, String to) => _renamed.add((from, to));
+
+  /// In [Schema.table]: deletes a column and what is in it.
+  void dropColumn(String column) => _dropped.add(column);
 
   ColumnDef _add(String col, String type, [int? length]) {
     final c = ColumnDef(col, type, length);
@@ -78,6 +86,40 @@ class TableBlueprint {
   }
 
   void indexColumns(List<String> cols) => compositeIndexes.add(cols);
+
+  /// The ALTER TABLE statements of [Schema.table]: renames first, then new columns, then those that go.
+  List<String> toAlterSql(DbConnection conn) {
+    final qTable = conn.quoteIdentifier(name);
+    final out = <String>[];
+    for (final (from, to) in _renamed) {
+      out.add(conn.dialect == 'sqlsrv'
+          ? "EXEC sp_rename '${conn.quoteIdentifier(name)}.${conn.quoteIdentifier(from)}', '${conn.quoteIdentifier(to).replaceAll(RegExp(r'[\[\]]'), '')}', 'COLUMN'"
+          : 'ALTER TABLE $qTable RENAME COLUMN ${conn.quoteIdentifier(from)} TO ${conn.quoteIdentifier(to)}');
+    }
+    final indexes = <(List<String>, bool)>[];
+    for (final col in columns) {
+      if (col.type == 'id') throw ArgumentError('id() is only for a new table: Schema.create');
+      if (!col.isNullable && !(col.hasDefault && col.defaultVal != null)) {
+        throw ArgumentError('The new column "${col.name}" needs .nullable() or a .defaultValue(...) for the rows that are there');
+      }
+      out.add([
+        'ALTER TABLE $qTable ADD ${conn.dialect == 'sqlsrv' ? '' : 'COLUMN '}${conn.quoteIdentifier(col.name)} ${_sqlType(col, conn.dialect)}',
+        if (col.hasDefault) 'DEFAULT ${_formatDefault(col.defaultVal)}',
+        if (!col.isNullable) 'NOT NULL',
+      ].join(' '));
+      if (col.isUnique || col.isIndexed) indexes.add(([col.name], col.isUnique));
+    }
+    for (final cols in compositeIndexes) {
+      indexes.add((cols, false));
+    }
+    for (final (cols, unique) in indexes) {
+      out.add('CREATE ${unique ? 'UNIQUE ' : ''}INDEX ${conn.quoteIdentifier('idx_${name}_${cols.join('_')}')} ON $qTable (${cols.map(conn.quoteIdentifier).join(', ')})');
+    }
+    for (final col in _dropped) {
+      out.add('ALTER TABLE $qTable DROP COLUMN ${conn.quoteIdentifier(col)}');
+    }
+    return out;
+  }
 
   /// Generates CREATE TABLE + index statements tailored to [conn.dialect] (finding #11).
   List<String> toCreateSql(DbConnection conn) {
@@ -185,6 +227,19 @@ class Schema {
     for (final sql in bp.toCreateSql(conn)) {
       conn.execute(sql);
     }
+  }
+
+  /// Changes a table: new columns and indexes, `renameColumn`, `dropColumn`. All of it, or on an error nothing.
+  static void table(String tableName, void Function(TableBlueprint t) change, {String? connName}) {
+    final bp = TableBlueprint(tableName);
+    change(bp);
+    final conn = Db.connection(connName);
+    final statements = bp.toAlterSql(conn);
+    conn.transaction(() {
+      for (final sql in statements) {
+        conn.execute(sql);
+      }
+    });
   }
 
   static void dropIfExists(String tableName, {String? connName}) {

@@ -1,6 +1,7 @@
 /// Main test entrypoint for lyn-dart (zero external test package dependencies).
 import 'dart:io';
 import 'admin_rbac_test.dart';
+import 'alignment_test.dart';
 import 'batteries_e2e_test.dart';
 import 'cli_test.dart';
 import 'compiler_test.dart';
@@ -22,6 +23,7 @@ Future<void> main() async {
   registerAdminRbacTests();
   registerBatteriesAndE2eTests();
   registerServerFixesTests();
+  registerAlignmentTests();
   registerDocsTests();
 
   final sw = Stopwatch()..start();

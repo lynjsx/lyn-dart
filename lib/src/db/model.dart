@@ -259,6 +259,27 @@ class ModelQuery<T extends Model> {
     return this;
   }
 
+  ModelQuery<T> whereNotIn(String col, List<dynamic> vals) {
+    _query.whereNotIn(col, vals);
+    return this;
+  }
+
+  ModelQuery<T> whereNull(String col) {
+    _query.whereNull(col);
+    return this;
+  }
+
+  ModelQuery<T> whereNotNull(String col) {
+    _query.whereNotNull(col);
+    return this;
+  }
+
+  /// Conditions in brackets: `whereGroup((q) => q.where('status', 'open').orWhere('owner', 5))`.
+  ModelQuery<T> whereGroup(void Function(Query q) conditions) {
+    _query.whereGroup(conditions);
+    return this;
+  }
+
   ModelQuery<T> orderBy(String col, [String dir = 'ASC']) {
     _query.orderBy(col, dir);
     return this;
@@ -279,12 +300,15 @@ class ModelQuery<T extends Model> {
     return this;
   }
 
-  /// Registers eager-loaded relation(s); validates every relation name strictly (#21).
+  /// Loads these relations too, with one query for each; `posts.comments` loads those of the posts as well. A name that a
+  /// model doesn't have is an error.
   ModelQuery<T> withRelations(List<String> names) {
     for (final n in names) {
-      final root = n.split('.').first;
-      if (!_proto.relations.containsKey(root)) {
-        throw ArgumentError('Unknown relation "$n" on model ${_proto.table} (#21)');
+      Model model = _proto;
+      for (final part in n.split('.')) {
+        final def = model.relations[part];
+        if (def == null) throw ArgumentError('Unknown relation "$part"${part == n ? '' : ' in "$n"'} on model ${model.table} (#21)');
+        model = def.factory();
       }
       _withRelations.add(n);
     }
@@ -297,10 +321,14 @@ class ModelQuery<T extends Model> {
     }
     final rows = _query.get();
     final models = rows.map((r) => _factory()..hydrate(r)).toList();
-    if (models.isNotEmpty && _withRelations.isNotEmpty) {
-      _eagerLoad(models);
-    }
+    _eagerLoad(models, _withRelations);
     return models;
+  }
+
+  /// One column of every row.
+  List<dynamic> pluck(String column) {
+    if (_proto.softDeletes && !_includeTrashed) _query.whereNull('deleted_at');
+    return _query.pluck(column);
   }
 
   T? first() {
@@ -317,77 +345,95 @@ class ModelQuery<T extends Model> {
   }
 
   /// N+1-free batched eager loading across hasOne / hasMany / belongsTo / belongsToMany.
-  void _eagerLoad(List<T> models) {
-    for (final relName in _withRelations) {
-      final def = _proto.relations[relName];
-      if (def == null) continue;
-      final keys = models
-          .map((m) => m[def.localKey])
+  static void _eagerLoad(List<Model> models, Iterable<String> names) {
+    if (models.isEmpty) return;
+    final inner = <String, Set<String>>{}; // relation -> the relations to load inside it
+    for (final n in names) {
+      final dot = n.indexOf('.');
+      final below = inner.putIfAbsent(dot < 0 ? n : n.substring(0, dot), () => {});
+      if (dot > 0) below.add(n.substring(dot + 1));
+    }
+    inner.forEach((relName, below) {
+      _loadRelation(models, relName);
+      if (below.isEmpty) return;
+      final found = Set<Model>.identity();
+      for (final m in models) {
+        final r = m._loadedRelations[relName];
+        if (r is Model) found.add(r);
+        if (r is List<Model>) found.addAll(r);
+      }
+      _eagerLoad(found.toList(), below);
+    });
+  }
+
+  static void _loadRelation(List<Model> models, String relName) {
+    final def = models.first.relations[relName]!;
+    final keys = models
+        .map((m) => m[def.localKey])
+        .where((k) => k != null)
+        .toSet()
+        .toList();
+    if (keys.isEmpty) return;
+
+    if (def.kind == RelationKind.hasOne || def.kind == RelationKind.hasMany) {
+      final relatedProto = def.factory();
+      final relRows = Db.table(relatedProto.table)
+          .whereIn(def.foreignKey, keys)
+          .get();
+      final grouped = <dynamic, List<Model>>{};
+      for (final r in relRows) {
+        final m = def.factory()..hydrate(r);
+        grouped.putIfAbsent(m[def.foreignKey], () => []).add(m);
+      }
+      for (final parent in models) {
+        final list = grouped[parent[def.localKey]] ?? <Model>[];
+        parent._loadedRelations[relName] =
+            def.kind == RelationKind.hasOne ? (list.isEmpty ? null : list.first) : list;
+      }
+    } else if (def.kind == RelationKind.belongsTo) {
+      final relatedProto = def.factory();
+      final relRows = Db.table(relatedProto.table)
+          .whereIn(def.foreignKey, keys)
+          .get();
+      final byId = <dynamic, Model>{};
+      for (final r in relRows) {
+        final m = def.factory()..hydrate(r);
+        byId[m[def.foreignKey]] = m;
+      }
+      for (final child in models) {
+        child._loadedRelations[relName] = byId[child[def.localKey]];
+      }
+    } else if (def.kind == RelationKind.belongsToMany &&
+        def.pivotTable != null &&
+        def.relatedPivotKey != null) {
+      final relatedProto = def.factory();
+      final pivotRows = Db.table(def.pivotTable!)
+          .whereIn(def.foreignKey, keys)
+          .get();
+      final relIds = pivotRows
+          .map((p) => p[def.relatedPivotKey!])
           .where((k) => k != null)
           .toSet()
           .toList();
-      if (keys.isEmpty) continue;
-
-      if (def.kind == RelationKind.hasOne || def.kind == RelationKind.hasMany) {
-        final relatedProto = def.factory();
-        final relRows = Db.table(relatedProto.table)
-            .whereIn(def.foreignKey, keys)
-            .get();
-        final grouped = <dynamic, List<Model>>{};
-        for (final r in relRows) {
-          final m = def.factory()..hydrate(r);
-          grouped.putIfAbsent(m[def.foreignKey], () => []).add(m);
+      final relRows = relIds.isEmpty
+          ? <Map<String, dynamic>>[]
+          : Db.table(relatedProto.table)
+              .whereIn(relatedProto.primaryKey, relIds)
+              .get();
+      final byRelId = {
+        for (final r in relRows)
+          r[relatedProto.primaryKey]: def.factory()..hydrate(r),
+      };
+      final grouped = <dynamic, List<Model>>{};
+      for (final p in pivotRows) {
+        final relModel = byRelId[p[def.relatedPivotKey!]];
+        if (relModel != null) {
+          grouped.putIfAbsent(p[def.foreignKey], () => []).add(relModel);
         }
-        for (final parent in models) {
-          final list = grouped[parent[def.localKey]] ?? <Model>[];
-          parent._loadedRelations[relName] =
-              def.kind == RelationKind.hasOne ? (list.isEmpty ? null : list.first) : list;
-        }
-      } else if (def.kind == RelationKind.belongsTo) {
-        final relatedProto = def.factory();
-        final relRows = Db.table(relatedProto.table)
-            .whereIn(def.foreignKey, keys)
-            .get();
-        final byId = <dynamic, Model>{};
-        for (final r in relRows) {
-          final m = def.factory()..hydrate(r);
-          byId[m[def.foreignKey]] = m;
-        }
-        for (final child in models) {
-          child._loadedRelations[relName] = byId[child[def.localKey]];
-        }
-      } else if (def.kind == RelationKind.belongsToMany &&
-          def.pivotTable != null &&
-          def.relatedPivotKey != null) {
-        final relatedProto = def.factory();
-        final pivotRows = Db.table(def.pivotTable!)
-            .whereIn(def.foreignKey, keys)
-            .get();
-        final relIds = pivotRows
-            .map((p) => p[def.relatedPivotKey!])
-            .where((k) => k != null)
-            .toSet()
-            .toList();
-        final relRows = relIds.isEmpty
-            ? <Map<String, dynamic>>[]
-            : Db.table(relatedProto.table)
-                .whereIn(relatedProto.primaryKey, relIds)
-                .get();
-        final byRelId = {
-          for (final r in relRows)
-            r[relatedProto.primaryKey]: def.factory()..hydrate(r),
-        };
-        final grouped = <dynamic, List<Model>>{};
-        for (final p in pivotRows) {
-          final relModel = byRelId[p[def.relatedPivotKey!]];
-          if (relModel != null) {
-            grouped.putIfAbsent(p[def.foreignKey], () => []).add(relModel);
-          }
-        }
-        for (final parent in models) {
-          parent._loadedRelations[relName] =
-              grouped[parent[def.localKey]] ?? <Model>[];
-        }
+      }
+      for (final parent in models) {
+        parent._loadedRelations[relName] =
+            grouped[parent[def.localKey]] ?? <Model>[];
       }
     }
   }
