@@ -35,7 +35,7 @@ Map<String, dynamic> submitApplianceDelivery(int loanId) {
 
 Map<String, dynamic> fetchApplianceRefresh() {
   final m = requireActiveMember();
-  if (m == null) throw StateError('Unauthorized');
+  if (m == null) throw RpcError('Unauthorized', 401);
   return getLoanPageData((m['id'] as num).toInt()) ?? {};
 }
 

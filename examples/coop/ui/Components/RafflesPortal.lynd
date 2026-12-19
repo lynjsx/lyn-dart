@@ -33,7 +33,7 @@ Map<String, dynamic> submitRaffleDraw(int campaignId, int prizeIndex) {
 
 Map<String, dynamic> fetchRafflesRefresh() {
   final m = requireActiveMember();
-  if (m == null) throw StateError('Unauthorized');
+  if (m == null) throw RpcError('Unauthorized', 401);
   return getRafflesData((m['id'] as num).toInt());
 }
 

@@ -32,7 +32,7 @@ Map<String, dynamic> submitStoreOrderStatus(int orderId, String status) {
 
 Map<String, dynamic> fetchStoreRefresh() {
   final m = requireActiveMember();
-  if (m == null) throw StateError('Unauthorized');
+  if (m == null) throw RpcError('Unauthorized', 401);
   return getStoreData((m['id'] as num).toInt());
 }
 
