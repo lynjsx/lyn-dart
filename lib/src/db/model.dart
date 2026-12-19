@@ -366,6 +366,13 @@ class ModelQuery<T extends Model> {
     });
   }
 
+  /// The rows of a relation, without those that are deleted softly.
+  static List<Map<String, dynamic>> _relatedRows(Model proto, String column, List<dynamic> keys) {
+    final q = Db.table(proto.table).whereIn(column, keys);
+    if (proto.softDeletes) q.whereNull('deleted_at');
+    return q.get();
+  }
+
   static void _loadRelation(List<Model> models, String relName) {
     final def = models.first.relations[relName]!;
     final keys = models
@@ -377,9 +384,7 @@ class ModelQuery<T extends Model> {
 
     if (def.kind == RelationKind.hasOne || def.kind == RelationKind.hasMany) {
       final relatedProto = def.factory();
-      final relRows = Db.table(relatedProto.table)
-          .whereIn(def.foreignKey, keys)
-          .get();
+      final relRows = _relatedRows(relatedProto, def.foreignKey, keys);
       final grouped = <dynamic, List<Model>>{};
       for (final r in relRows) {
         final m = def.factory()..hydrate(r);
@@ -392,9 +397,7 @@ class ModelQuery<T extends Model> {
       }
     } else if (def.kind == RelationKind.belongsTo) {
       final relatedProto = def.factory();
-      final relRows = Db.table(relatedProto.table)
-          .whereIn(def.foreignKey, keys)
-          .get();
+      final relRows = _relatedRows(relatedProto, def.foreignKey, keys);
       final byId = <dynamic, Model>{};
       for (final r in relRows) {
         final m = def.factory()..hydrate(r);
@@ -417,9 +420,7 @@ class ModelQuery<T extends Model> {
           .toList();
       final relRows = relIds.isEmpty
           ? <Map<String, dynamic>>[]
-          : Db.table(relatedProto.table)
-              .whereIn(relatedProto.primaryKey, relIds)
-              .get();
+          : _relatedRows(relatedProto, relatedProto.primaryKey, relIds);
       final byRelId = {
         for (final r in relRows)
           r[relatedProto.primaryKey]: def.factory()..hydrate(r),

@@ -214,6 +214,10 @@ class AppTester {
         headers: {'x-lyn-rpc': '1', ...headers},
       );
 
+  /// What happened on these live channels after [since], as a page asks for it. The answer has `cursor` and `events`.
+  Future<TestResponse> live(List<String> channels, {int since = 0}) =>
+      get('/_lyn/live?channels=${Uri.encodeQueryComponent(channels.join(','))}&since=$since', headers: const {'accept': 'application/json'});
+
   Future<TestResponse> postMultipart(
     String uri, {
     Map<String, String> fields = const {},

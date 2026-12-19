@@ -68,6 +68,17 @@ Future<int> _run(LynApp app, List<String> args, {required void Function(String l
         final ran = await LynSchedule.runDue();
         out('Ran ${ran.length} task(s)${ran.isEmpty ? '' : ': ${ran.join(', ')}'}');
         return LynSchedule.lastErrors.isEmpty ? 0 : 1;
+      case 'schedule:work':
+        LynSchedule.stop(); // (the bootstrap file may have started it)
+        out('Running the scheduled tasks at their minutes. Stop with Ctrl+C.');
+        while (true) {
+          final now = DateTime.now();
+          await Future<void>.delayed(Duration(seconds: 60 - now.second, milliseconds: 20 - now.millisecond));
+          // Side by side: a long task doesn't make the next minute late
+          unawaited(LynSchedule.runDue().then((ran) {
+            if (ran.isNotEmpty) out('Ran ${ran.join(', ')}');
+          }));
+        }
       case 'migrate':
         final ran = Migrator(app.migrations).run();
         out(ran.isEmpty ? 'Nothing to migrate.' : ran.map((n) => 'Migrated $n').join('\n'));
@@ -91,6 +102,6 @@ Future<int> _run(LynApp app, List<String> args, {required void Function(String l
 }
 
 const appTasks = {
-  'queue:work', 'queue:status', 'queue:failed', 'queue:retry', 'schedule:list', 'schedule:run', //
+  'queue:work', 'queue:status', 'queue:failed', 'queue:retry', 'schedule:list', 'schedule:run', 'schedule:work', //
   'migrate', 'migrate:status', 'migrate:rollback',
 };
