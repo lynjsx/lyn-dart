@@ -220,6 +220,20 @@ void registerAppToolsTests() {
       }
     });
 
+    test('a function of another file that only live() calls answers the page that asks again', () {
+      final dir = _app({
+        'ui/data.lynd': "List<int> rows(int n) => [n];\nList<int> others() => [2];\nList<int> unused() => [3];",
+        'ui/pages/index.lynd': "LynNode Index() { var a = live('rows', rows(1)); var b = live(others()); final c = unused(); return (<p>{a.length}{b.length}{c.length}</p>); }",
+      });
+      try {
+        final project = LynProject(LynConfig.load(dir.path));
+        expect(project.compileAll(writeToCache: false).diagnostics, []);
+        expect([for (final (_, fn) in project.serverFunctions) fn.name]..sort(), ['others', 'rows']);
+      } finally {
+        dir.deleteSync(recursive: true);
+      }
+    });
+
     test('a token is good once for all processes, and a lock ends with its process', () async {
       final dir = Directory.systemTemp.createTempSync('lyn_once_');
       try {
