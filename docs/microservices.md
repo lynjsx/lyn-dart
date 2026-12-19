@@ -18,7 +18,18 @@ LynNode Invoices() {
 }
 ```
 
-With one process, `charge` runs there. To split, start the same app twice:
+With one process, `charge` runs there. To try it split, let `lynd` start everything:
+
+```bash
+lynd serve --split                    # or --split --replicas 2, two processes of each service
+# Lyn Dart dev server running at http://127.0.0.1:8080
+#   Service billing: http://127.0.0.1:52110
+```
+
+The page now shows `billing`. All processes compile again when a file changes, print their messages with `[billing]` in front, and end with the web
+app. The key between them is made for you.
+
+On servers, start the same app once for each part:
 
 ```bash
 export INTERNAL_SERVICE_KEY=$(openssl rand -hex 32)
@@ -30,7 +41,7 @@ lynd serve --port 9001 --service billing
 LYN_SPLIT_SERVICES='{"billing":["http://127.0.0.1:9001"]}' lynd serve --port 8080
 ```
 
-The page now shows `billing`. The browser still talks to the web app only, which passes the call on.
+The browser still talks to the web app only, which passes the call on.
 
 A [built app](building-and-deploying.md) takes the name from the variable `LYN_SERVICE=billing`, which `lynd serve` reads as well.
 
@@ -70,6 +81,8 @@ print(result);
   caller gets 503 `All replicas for service "billing" failed: …`. Errors such as 403 or 422 are passed back.
 - The node runs the whole app, so both need the same code and their own database connections. Its pages are still served: keep nodes off
   the public network.
+- Changes made on a node reach [live pages](live.md#several-processes) and sessions of the web app only through something they share:
+  `Live.useRedis(…)`, and `Session.use(…)` with the database or Redis.
 - The visitor's address goes along too, so `@RateLimit` on a node counts per visitor.
 
 ## How calls are signed

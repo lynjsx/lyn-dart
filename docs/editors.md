@@ -70,5 +70,5 @@ help from the editor.
 printf 'Content-Length: 58\r\n\r\n{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' | lynd lsp
 # Content-Length: …
 #
-# {"jsonrpc":"2.0","id":1,"result":{"capabilities":{…},"serverInfo":{"name":"lyn-dart-lsp","version":"0.2.1"}}}
+# {"jsonrpc":"2.0","id":1,"result":{"capabilities":{…},"serverInfo":{"name":"lyn-dart-lsp","version":"0.3.0"}}}
 ```

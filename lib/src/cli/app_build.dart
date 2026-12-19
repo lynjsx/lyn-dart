@@ -43,7 +43,8 @@ class AppBuild {
 
     _copy(Directory(dist), '${out.path}/runtime/dist');
     final resources = Directory('${Directory(dist).parent.parent.path}/lib/src/admin/resources');
-    if (cfg.admin && resources.existsSync()) _copy(resources, '${out.path}/lib/src/admin/resources');
+    // Always: the bootstrap file may turn the console on
+    if (resources.existsSync()) _copy(resources, '${out.path}/lib/src/admin/resources');
     if (Directory(cfg.publicDir).existsSync()) {
       _copy(Directory(cfg.publicDir), '${out.path}/${_inside(cfg.root, cfg.publicDir, 'public')}');
     }

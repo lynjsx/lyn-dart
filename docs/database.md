@@ -85,21 +85,40 @@ print([rows, one, title, total, any]);
 | --- | --- |
 | `select(['id', 'title'])` | Columns. Without it, all |
 | `where(column, operator, value)`, `orWhere(…)` | Operators: `=`, `!=`, `<>`, `<`, `<=`, `>`, `>=`, `LIKE`, `NOT LIKE`, `ILIKE` (PostgreSQL). `null` as the value becomes `IS NULL` or `IS NOT NULL` |
-| `whereIn(column, list)`, `whereNull(column)`, `whereNotNull(column)` | An empty list matches nothing |
+| `whereIn(column, list)`, `whereNotIn(column, list)` | An empty list matches nothing, or everything with `whereNotIn` |
+| `whereNull(column)`, `whereNotNull(column)` | |
+| `whereGroup((q) => …)`, `orWhereGroup((q) => …)` | Conditions in [parentheses](#conditions) |
+| `distinct()` | Leaves out equal rows |
 | `join(table, a, b)`, `leftJoin(table, a, b)` | `join('users', 'users.id', 'notes.user_id')` |
 | `orderBy(column, 'DESC')`, `groupBy(column)`, `limit(n)`, `offset(n)` | |
-| `get()`, `first()`, `value(column)` | Read |
+| `get()`, `first()`, `value(column)`, `pluck(column)` | Read: rows, a row, a value, a list with one value of each row |
 | `count()`, `sum(c)`, `avg(c)`, `min(c)`, `max(c)`, `exists()` | `sum` to `max` return a `double` |
 | `paginate(page: 2, perPage: 15)` | `{data, total, per_page, current_page, last_page}` |
 | `insert(map)`, `insertGetId(map)` | Returns the number of rows, or the new id |
 | `update(map)`, `delete()` | Returns the number of rows. **Without a `where` they change every row** |
+| `increment(column, 1)`, `decrement(column, 1)` | Count in the database, so two requests at once both count. A map as third argument sets other columns |
 | `upsert(map, ['email'])` | Insert, or update the row with the same `email` |
 
 `where('email', value)` is short for `where('email', '=', value)`: with two arguments the second is always the value. With `null`, `=` finds rows
 without a value and `!=` those with one; the other operators find nothing.
 
-Conditions are joined with `AND` and `OR` from left to right, without parentheses. For anything the builder can't say, write SQL with
-`?` for values:
+### Conditions
+
+```dart
+final mine = Db.table('orders')
+    .where('status', 'open')
+    .whereGroup((q) => q.where('user_id', 7).orWhere('user_id', null))
+    .whereNotIn('code', ['A1', 'A2'])
+    .get();
+// … WHERE status = ? AND (user_id = ? OR user_id IS NULL) AND code NOT IN (?, ?)
+
+final codes = Db.table('orders').orderBy('code').pluck('code');          // ['A3', 'A4']
+final buyers = Db.table('orders').distinct().pluck('user_id');
+Db.table('products').where('id', 5).decrement('stock', 2, {'sold_at': '2026-12-19'});
+print([mine, codes, buyers]);
+```
+
+For anything the builder can't say, write SQL with `?` for values:
 
 ```dart
 final busy = Db.select(
@@ -129,6 +148,15 @@ Db.transaction(() {
 An exception rolls everything back and is thrown on. A transaction inside another one is a savepoint. `immediate: true` takes the
 write lock at the start, which avoids a failed upgrade when you read first and write later. Events for [live pages](live.md) are sent after the
 commit.
+
+`Db.afterCommit` waits for the commit too, and does nothing after a rollback:
+
+```dart
+Db.transaction(() {
+  final id = Db.table('orders').insertGetId({'code': 'A1', 'user_id': 1});
+  Db.afterCommit(() => LynQueue.dispatch('receipt', {'order': id}));
+});
+```
 
 When something inside has to be awaited, use `transactionAsync`:
 
@@ -173,8 +201,18 @@ Schema.create('orders', (t) {
 | `timestamp(name)` | `TEXT` |
 | `timestamps()`, `softDeletes()` | Nullable `created_at` and `updated_at`; `deleted_at` |
 
-Columns don't allow `null` unless you add `.nullable()`. `Schema.create` does nothing when the table exists. There is no
-`Schema.table` to alter one: use `Db.execute('ALTER TABLE …')`. `Schema.hasTable`, `Schema.tables`, `Schema.columns` and
+Columns don't allow `null` unless you add `.nullable()`. `Schema.create` does nothing when the table exists. `Schema.table` changes one:
+
+```dart
+Schema.table('orders', (t) {
+  t.string('coupon', 20).nullable();          // a new column needs nullable() or defaultValue(…)
+  t.integer('items').defaultValue(1).index();
+  t.renameColumn('note', 'remark');
+  t.dropColumn('lines');
+});
+```
+
+All of it happens, or on an error nothing. `Schema.hasTable`, `Schema.tables`, `Schema.columns` and
 `Schema.dropIfExists` do what they say. There are no foreign key helpers.
 
 ## Migrations
@@ -292,7 +330,17 @@ Setting a column with `post['admin'] = true` is your own code and isn't limited 
 
 `foreignKey` is the column in the other table and `localKey` the one in this table, for `hasOne`, `hasMany` and `belongsTo`. For
 `belongsToMany` add `pivotTable` and `relatedPivotKey`; `foreignKey` is then the column of this model in the pivot table. Related rows
-that are soft deleted are loaded too. Nested names like `posts.comments` are accepted but load nothing.
+that are soft deleted stay away.
+
+A dot loads relations of the related rows, with one query for each name:
+
+```dart
+final writers = Model.query(Author.new).withRelations(['posts.author']).get();
+final post = (writers.first['posts'] as List<Model>).first;
+print((post['author'] as Model)['name']);
+```
+
+A name that isn't in `relations` is an error.
 
 `lynd make:model Post` writes `lib/models/post.dart` to start from. It replaces a file of the same name.
 

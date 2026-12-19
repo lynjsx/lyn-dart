@@ -229,11 +229,31 @@ final notice = Session.getFlash('notice');
 print([filter, notice]);
 ```
 
-A session starts when something is kept in it, or a page is shown. It is in the server's memory. To keep it when the app is restarted, call `Session.useDirectory('/srv/app/sessions')` in the bootstrap
-file: sessions are then written to files as well, as JSON. (`lynd serve` does so in development.) Sessions aren't shared between processes: send a
-visitor's requests to the same one, or use tokens. A session lasts two hours from the sign-in, or from the last time something was stored in it;
-set `Session.maxLifetimeSeconds` for another time. The cookie `lyn_session` is `HttpOnly` and `SameSite=Lax`, and `Secure` over HTTPS and in production. Signing
-in changes the session's id.
+A session starts when something is kept in it, or a page is shown. Values must be JSON. Signing in changes the session's id.
+
+Where sessions are kept:
+
+| | Sessions are in |
+| --- | --- |
+| In production, with a database | Its table `_lyn_sessions`, without a setting |
+| `lynd serve` while developing | Files in `.lyn-cache/` |
+| Without a database | The memory of the process. A restart signs everyone out |
+
+Choose for yourself in the bootstrap file:
+
+```dart
+Session.use(DatabaseSessions());                          // shared by all processes with this database
+Session.use(RedisSessions(RedisRespClient.url('redis://127.0.0.1:6379')));  // shared through Redis
+Session.useDirectory('/srv/app/sessions');                // files, for one process
+Session.use(null);                                        // memory
+```
+
+The store has a hash of the id and not the id itself. With the first two, requests that run at once keep each other's changes, and a session lasts
+two hours from its last use. With files and memory it lasts two hours from the sign-in, or from the last time something was stored.
+`Session.maxLifetimeSeconds` sets another time.
+
+The cookie `lyn_session` is `HttpOnly` and `SameSite=Lax`, and `Secure` over HTTPS and in production. For a store of your own, implement
+`SessionStore` (`load`, `create`, `change`, `delete`).
 
 ## Tokens
 

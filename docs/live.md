@@ -35,7 +35,7 @@ LynNode Index() {
 }
 ```
 
-Open the page in two windows: a message sent in one appears in the other after a moment. The sender's own page doesn't wait for that, as the
+Open the page in two windows: a message sent in one appears in the other after a moment, or at once with [`Live.push()`](#how-fast). The sender's own page doesn't wait for that, as the
 handler fetches the list itself.
 
 How it works: while `listMessages()` runs for the first render, Lyn notes which tables the query builder reads, here `messages`. The page
@@ -100,8 +100,18 @@ Live.channel('user:*', (channel, params, request) => channel == 'user:${Auth.use
 
 ## How fast
 
-The browser asks every 1.5 seconds while events arrive. When nothing happens it slows down, to 10 seconds at most, and tabs in the
-background don't ask at all. So a change may take up to 10 seconds to show. For a page where that is too slow, set a fixed time:
+Without a setting, a page asks every 1.5 seconds while events arrive, and slows down to 10 seconds when nothing happens. Tabs in the
+background don't ask at all. To tell pages at once, push:
+
+```dart
+// in the bootstrap file
+Live.push();                          // or Live.push(maxConnections: 2000), the default is 500
+```
+
+Each page then keeps one connection open. A page that comes when all are taken goes on asking. Before each event the session is read and
+your rules are asked again, so a visitor who signs out hears nothing more. Behind a web server, switch off its buffering for `/_lyn/live`.
+
+To only ask more often, set a fixed time on a page that has a `live()` value:
 
 ```dart
 // ui/components/fast.lynd
@@ -110,14 +120,27 @@ LynNode FastLive() {
 }
 ```
 
-Use it on a page that has a `live()` value.
+## Several processes
 
-## Limits
+Events are kept in the memory of the process, the last 2000. With replicas, [services](microservices.md) or `lynd queue:work`, let Redis carry
+them, so that every page hears of every change:
 
-- Events are kept in the memory of the process, the last 2000. With several processes a page only hears of changes made in the one it
-  asks.
-- `Live.useRedis(...)` and `Live.useMercure(...)` also send each event to Redis or a Mercure hub, for programs of your own. Pages don't
-  listen to them.
+```dart
+// in the bootstrap file of all of them
+Live.useRedis(url: Env.get('REDIS_URL', 'redis://127.0.0.1:6379'), prefix: 'shop:live:');
+Live.push();
+```
+
+| Option | |
+| --- | --- |
+| `url: 'rediss://:password@redis.internal:6379/2'` | `rediss` encrypts. `caFile: '/etc/redis-ca.pem'` for a certificate of your own authority |
+| `host:`, `port:`, `password:` | Instead of `url` |
+| `prefix:` | Another one for each app that shares the Redis |
+
+While Redis can't be reached, pages hear of changes in their own process. A script of yours that publishes and ends right away waits
+first: `await Live.flush()`.
+
+`Live.useMercure(hubUrl: …, publisherJwt: …)` sends each event to a Mercure hub, for programs of your own. Pages don't listen to it.
 
 ## For other programs
 

@@ -45,10 +45,37 @@ LynCache.use(RedisCacheStore(
 | --- | --- |
 | `MemoryCacheStore()` | Keeps the objects themselves. Has no size limit: expired entries are removed only when they are read |
 | `FileCacheStore(folder)` | One JSON file per key. Shared by processes on one machine. `increment` isn't atomic between them |
-| `RedisCacheStore(client, prefix: 'lyn:')` | Values as JSON. `increment` is atomic. Opens a connection for each command, without TLS |
+| `RedisCacheStore(client, prefix: 'lyn:')` | Values as JSON. `increment` is atomic. `flush()` removes the keys with this prefix only |
 
-With files and Redis, values must be JSON: a `DateTime` fails with `JsonUnsupportedObjectError`. `flush()` on Redis is `FLUSHDB`: it
-empties the whole database, not only your prefix. When Redis can't be reached, calls throw a `SocketException`.
+With files and Redis, values must be JSON: a `DateTime` fails with `JsonUnsupportedObjectError`. When Redis can't be reached, calls throw a
+`SocketException`.
+
+## Redis
+
+One client keeps one connection, which the whole app can share. It connects again by itself:
+
+```dart
+final redis = RedisRespClient.url(Env.get('REDIS_URL', 'redis://127.0.0.1:6379')!);
+
+LynCache.use(RedisCacheStore(redis, prefix: 'shop:'));
+Session.use(RedisSessions(redis));
+Live.useRedis(client: redis);
+```
+
+Any command works. An error of Redis is a `RedisException`:
+
+```dart
+// lib/visits.dart
+import 'package:lyn_dart/lyn_dart.dart';
+
+Future<int> countVisit(RedisRespClient redis) async {
+  final n = await redis.command(['INCR', 'shop:visits']) as int;
+  if (n == 1) await redis.command(['EXPIRE', 'shop:visits', '86400']);
+  return n;
+}
+```
+
+`rediss://` encrypts the connection and checks the certificate; `RedisRespClient.url(url, caFile: '/etc/redis-ca.pem')` trusts your own authority.
 
 For your own store, implement `CacheStore` (`get`, `put`, `has`, `forget`, `flush`, `increment`, `decrement`).
 
