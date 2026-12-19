@@ -615,6 +615,7 @@ class LynProject {
       sb.writeln('  app_bootstrap.bootstrap(app);');
     }
 
+    sb.writeln('  if (!cfg.dev) Session.useDefault();');
     sb.writeln('  if (cfg.dev) { app.hot(); if (cfg.studio) app.studio(); }');
     sb.writeln('  if (cfg.admin && app.adminInstance == null) { app.admin(allowLoopbackDev: cfg.dev || !Env.isProduction()); }');
     sb.writeln('  return app;');

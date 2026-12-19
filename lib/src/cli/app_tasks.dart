@@ -6,11 +6,18 @@ import 'dart:async';
 import 'dart:convert';
 import '../db/schema.dart';
 import '../http/app.dart';
+import '../live/live.dart';
 import '../queue/queue.dart';
 import '../schedule/schedule.dart';
 
 /// Runs one command, such as `['queue:work', '--watch']`, and completes with its exit status.
 Future<int> runAppTask(LynApp app, List<String> args, {required void Function(String line) out, required void Function(String line) err}) async {
+  final status = await _run(app, args, out: out, err: err);
+  await Live.flush(); // (the process ends now)
+  return status;
+}
+
+Future<int> _run(LynApp app, List<String> args, {required void Function(String line) out, required void Function(String line) err}) async {
   if (args.isEmpty) {
     err('Name a command: ${appTasks.join(', ')}');
     return 1;

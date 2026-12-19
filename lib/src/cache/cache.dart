@@ -5,6 +5,9 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import '../core/crypto.dart';
+import 'redis.dart';
+
+export 'redis.dart';
 
 abstract class CacheStore {
   FutureOr<dynamic> get(String key);
@@ -138,123 +141,7 @@ class FileCacheStore implements CacheStore {
   int decrement(String key, [int by = 1]) => increment(key, -by);
 }
 
-/// Pure-Dart length-prefixed RESP2 TCP Redis client (zero dependencies, CRLF-safe — H-08).
-class RedisRespClient {
-  final String host;
-  final int port;
-  final String? password;
-  final int dbIndex;
-
-  const RedisRespClient({
-    this.host = '127.0.0.1',
-    this.port = 6379,
-    this.password,
-    this.dbIndex = 0,
-  });
-
-  static List<int> encodeCommand(List<String> args) {
-    final sb = StringBuffer('*${args.length}\r\n');
-    for (final a in args) {
-      final bytes = utf8.encode(a);
-      sb.write('\$${bytes.length}\r\n');
-      sb.write(a);
-      sb.write('\r\n');
-    }
-    return utf8.encode(sb.toString());
-  }
-
-  Future<dynamic> command(List<String> args, {Duration timeout = const Duration(seconds: 5)}) async {
-    final socket = await Socket.connect(host, port, timeout: timeout);
-    try {
-      final reader = _RespReader(socket);
-      if (password != null && password!.isNotEmpty) {
-        socket.add(encodeCommand(['AUTH', password!]));
-        await socket.flush();
-        await reader.readValue().timeout(timeout);
-      }
-      if (dbIndex > 0) {
-        socket.add(encodeCommand(['SELECT', dbIndex.toString()]));
-        await socket.flush();
-        await reader.readValue().timeout(timeout);
-      }
-      socket.add(encodeCommand(args));
-      await socket.flush();
-      return await reader.readValue().timeout(timeout);
-    } finally {
-      await socket.close();
-    }
-  }
-}
-
-class _RespReader {
-  final StreamIterator<List<int>> _it;
-  final List<int> _buf = [];
-  int _pos = 0;
-
-  _RespReader(Stream<List<int>> stream) : _it = StreamIterator(stream);
-
-  Future<int> _readByte() async {
-    while (_pos >= _buf.length) {
-      _buf.clear();
-      _pos = 0;
-      if (!await _it.moveNext()) {
-        throw const SocketException('Unexpected EOF from Redis');
-      }
-      _buf.addAll(_it.current);
-    }
-    return _buf[_pos++];
-  }
-
-  Future<String> _readLine() async {
-    final bytes = <int>[];
-    while (true) {
-      final b = await _readByte();
-      if (b == 13) {
-        final next = await _readByte();
-        if (next == 10) break;
-        bytes.add(b);
-        bytes.add(next);
-      } else {
-        bytes.add(b);
-      }
-    }
-    return utf8.decode(bytes);
-  }
-
-  Future<dynamic> readValue() async {
-    final prefix = String.fromCharCode(await _readByte());
-    final line = await _readLine();
-    switch (prefix) {
-      case '+':
-        return line;
-      case '-':
-        throw StateError('Redis error: $line');
-      case ':':
-        return int.parse(line);
-      case r'$':
-        final len = int.parse(line);
-        if (len < 0) return null;
-        final data = <int>[];
-        for (var i = 0; i < len; i++) {
-          data.add(await _readByte());
-        }
-        await _readByte(); // \r
-        await _readByte(); // \n
-        return utf8.decode(data);
-      case '*':
-        final count = int.parse(line);
-        if (count < 0) return null;
-        final out = <dynamic>[];
-        for (var i = 0; i < count; i++) {
-          out.add(await readValue());
-        }
-        return out;
-      default:
-        throw FormatException('Unexpected RESP prefix "$prefix"');
-    }
-  }
-}
-
+/// Keeps values in Redis, as JSON, for several servers. `flush` removes the keys that start with [prefix], and no others.
 class RedisCacheStore implements CacheStore {
   final RedisRespClient client;
   final String prefix;
@@ -291,7 +178,17 @@ class RedisCacheStore implements CacheStore {
   Future<void> forget(String key) async => await client.command(['DEL', _k(key)]);
 
   @override
-  Future<void> flush() async => await client.command(['FLUSHDB']);
+  Future<void> flush() async {
+    if (prefix.isEmpty) throw StateError('A RedisCacheStore without a prefix would remove everything that is in Redis');
+    final like = '${prefix.replaceAllMapped(RegExp(r'[\\*?\[\]]'), (m) => '\\${m[0]}')}*';
+    var cursor = '0';
+    do {
+      final step = await client.command(['SCAN', cursor, 'MATCH', like, 'COUNT', '500']) as List;
+      cursor = '${step[0]}';
+      final keys = (step[1] as List).cast<String>();
+      if (keys.isNotEmpty) await client.command(['DEL', ...keys]);
+    } while (cursor != '0');
+  }
 
   @override
   Future<int> increment(String key, [int by = 1]) async =>
