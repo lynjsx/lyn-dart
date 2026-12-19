@@ -75,6 +75,7 @@ LynNode Counter() {
         final script = RegExp(r'<script data-lyn-components>(.*?)</script>', dotAll: true).firstMatch(page)![1]!;
         expectContains(script, '(["blocks"], () => {');
         expectContains(script, '.js?v=${BrowserRuntime.version()}');
+        expectContains(script, 'if (Date.now() - last > 60000) window.location.reload()'); // not again and again
       });
     });
 

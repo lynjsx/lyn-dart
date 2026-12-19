@@ -832,7 +832,7 @@ Map<String, dynamic> switch_persona(int employeeId) {
   ensureRosterBoot();
   final emp = Db.table('employees').where('id', employeeId).first();
   if (emp == null) {
-    throw StateError('Employee account not found.');
+    throw RpcError('Employee account not found.', 404);
   }
   Session.put('roster_uid', (emp['id'] as num).toInt());
   Session.put('lyn_auth_id', (emp['id'] as num).toInt());
@@ -852,7 +852,7 @@ Map<String, dynamic> sign_in_employee(String email, String password) {
       .where('email', clean['email'].toString().toLowerCase())
       .first();
   if (emp == null || !Auth.verifyPassword(clean['password'].toString(), emp['password_hash'].toString())) {
-    throw StateError('Invalid email or password (demo password is demo1234).');
+    throw RpcError('Invalid email or password (demo password is demo1234).');
   }
   return switch_persona((emp['id'] as num).toInt());
 }
@@ -874,9 +874,9 @@ int pending_approvals_count() {
 
 Map<String, dynamic> _requireManager() {
   final u = current_persona();
-  if (u == null) throw StateError('Please sign in first.');
+  if (u == null) throw RpcError('Please sign in first.', 401);
   if (!Auth.can('manage_roster')) {
-    throw StateError('Manager or Lead role required for this action.');
+    throw RpcError('Manager or Lead role required for this action.', 403);
   }
   return u;
 }
@@ -1160,7 +1160,7 @@ Map<String, dynamic> save_shift(
     );
     final hard = (check['hard'] as List).cast<String>();
     if (hard.isNotEmpty) {
-      throw StateError(hard.join(' '));
+      throw RpcError(hard.join(' '));
     }
     warnings = (check['warnings'] as List).cast<String>();
   }
@@ -1201,7 +1201,7 @@ bool delete_shift(int id) {
   ensureRosterBoot();
   final actor = _requireManager();
   final shift = Db.table('shifts').where('id', id).first();
-  if (shift == null) throw StateError('Shift not found.');
+  if (shift == null) throw RpcError('Shift not found.', 404);
   Db.transaction(() {
     Db.table('swap_requests').where('shift_id', id).delete();
     Db.table('shifts').where('id', id).delete();
@@ -1218,10 +1218,10 @@ bool delete_shift(int id) {
 Map<String, dynamic> claim_open_shift(int shiftId) {
   ensureRosterBoot();
   final user = current_persona();
-  if (user == null) throw StateError('Sign in to claim open shifts.');
+  if (user == null) throw RpcError('Sign in to claim open shifts.', 401);
   final shift = Db.table('shifts').where('id', shiftId).first();
   if (shift == null || shift['employee_id'] != null) {
-    throw StateError('This open shift is no longer available.');
+    throw RpcError('This open shift is no longer available.');
   }
   final check = rosterCheckConflicts(
     (user['id'] as num).toInt(),
@@ -1232,7 +1232,7 @@ Map<String, dynamic> claim_open_shift(int shiftId) {
   );
   final hard = (check['hard'] as List).cast<String>();
   if (hard.isNotEmpty) {
-    throw StateError(hard.join(' '));
+    throw RpcError(hard.join(' '));
   }
   final prevNotes = shift['notes']?.toString() ?? '';
   Db.table('shifts').where('id', shiftId).update({
@@ -1413,13 +1413,13 @@ Map<String, dynamic> list_requests() {
 int create_swap_request(int shiftId, int targetEmployeeId, String reason) {
   ensureRosterBoot();
   final user = current_persona();
-  if (user == null) throw StateError('Sign in to request a swap.');
+  if (user == null) throw RpcError('Sign in to request a swap.', 401);
   final clean = Validator.validate(
     {'shift_id': shiftId, 'reason': reason.trim()},
     {'shift_id': 'required|integer|min:1', 'reason': 'required|min:3|max:240'},
   );
   final shift = Db.table('shifts').where('id', (clean['shift_id'] as num).toInt()).first();
-  if (shift == null) throw StateError('Selected shift does not exist.');
+  if (shift == null) throw RpcError('Selected shift does not exist.', 404);
   final id = Db.table('swap_requests').insertGetId({
     'shift_id': (clean['shift_id'] as num).toInt(),
     'requester_id': (user['id'] as num).toInt(),
@@ -1441,7 +1441,7 @@ int create_swap_request(int shiftId, int targetEmployeeId, String reason) {
 int create_time_off(String startDate, String endDate, String type, String reason) {
   ensureRosterBoot();
   final user = current_persona();
-  if (user == null) throw StateError('Sign in to submit time-off.');
+  if (user == null) throw RpcError('Sign in to submit time-off.', 401);
   final clean = Validator.validate(
     {
       'start_date': startDate.trim(),
@@ -1457,7 +1457,7 @@ int create_time_off(String startDate, String endDate, String type, String reason
     },
   );
   if (clean['end_date'].toString().compareTo(clean['start_date'].toString()) < 0) {
-    throw StateError('End date must be on or after start date.');
+    throw RpcError('End date must be on or after start date.');
   }
   final id = Db.table('time_off').insertGetId({
     'employee_id': (user['id'] as num).toInt(),
@@ -1482,11 +1482,11 @@ bool review_swap(int id, String decision) {
   ensureRosterBoot();
   final actor = _requireManager();
   if (decision != 'approved' && decision != 'rejected') {
-    throw StateError('Invalid decision.');
+    throw RpcError('Invalid decision.');
   }
   final req = Db.table('swap_requests').where('id', id).first();
   if (req == null || req['status'] != 'pending') {
-    throw StateError('Swap request is no longer pending.');
+    throw RpcError('Swap request is no longer pending.');
   }
   final shift = Db.table('shifts').where('id', (req['shift_id'] as num).toInt()).first();
   if (decision == 'approved' && shift != null) {
@@ -1502,7 +1502,7 @@ bool review_swap(int id, String decision) {
       );
       final hard = (check['hard'] as List).cast<String>();
       if (hard.isNotEmpty) {
-        throw StateError('Cannot approve swap: ${hard.join(' ')}');
+        throw RpcError('Cannot approve swap: ${hard.join(' ')}');
       }
     }
     Db.transaction(() {
@@ -1534,11 +1534,11 @@ bool review_time_off(int id, String decision) {
   ensureRosterBoot();
   final actor = _requireManager();
   if (decision != 'approved' && decision != 'rejected') {
-    throw StateError('Invalid decision.');
+    throw RpcError('Invalid decision.');
   }
   final off = Db.table('time_off').where('id', id).first();
   if (off == null || off['status'] != 'pending') {
-    throw StateError('Time-off request is no longer pending.');
+    throw RpcError('Time-off request is no longer pending.');
   }
   Db.table('time_off').where('id', id).update({
     'status': decision,
@@ -1654,7 +1654,7 @@ int save_employee(
 
   final existing = Db.table('employees').where('email', clean['email']).first();
   if (existing != null && (existing['id'] as num).toInt() != id) {
-    throw StateError('Email ${clean['email']} is already assigned to another employee.');
+    throw RpcError('Email ${clean['email']} is already assigned to another employee.');
   }
 
   final data = <String, dynamic>{
@@ -1687,7 +1687,7 @@ bool toggle_employee_active(int id) {
   ensureRosterBoot();
   final actor = _requireManager();
   final emp = Db.table('employees').where('id', id).first();
-  if (emp == null) throw StateError('Employee not found.');
+  if (emp == null) throw RpcError('Employee not found.', 404);
   final next = ((emp['active'] as num?)?.toInt() ?? 0) == 1 ? 0 : 1;
   Db.table('employees').where('id', id).update({'active': next});
   rosterAudit(

@@ -55,7 +55,7 @@ String roleLabel(Map<String, dynamic> m) {
 String signIn(String email, String password) {
   final res = authenticateUser(email, password);
   if (res['ok'] != true) {
-    throw StateError(res['error']?.toString() ?? 'Sign in failed.');
+    throw RpcError(res['error']?.toString() ?? 'Sign in failed.');
   }
   rememberSid(res['sid'].toString());
   final mem = res['member'] as Map<String, dynamic>;
@@ -65,7 +65,7 @@ String signIn(String email, String password) {
 String signUp(Map<String, dynamic> input) {
   final res = signupMember(input);
   if (res['ok'] != true) {
-    throw StateError(res['error']?.toString() ?? 'Unable to register.');
+    throw RpcError(res['error']?.toString() ?? 'Unable to register.');
   }
   rememberSid(res['sid'].toString());
   return '/pending';
