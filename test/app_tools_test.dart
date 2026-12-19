@@ -306,6 +306,24 @@ void registerAppToolsTests() {
     });
   });
 
+  test('the browser scripts of another Lyn in the current folder are not taken for ours', () async {
+    final here = Directory.current;
+    final other = Directory.systemTemp.createTempSync('lyn_other_');
+    try {
+      File('${other.path}/runtime/dist/lyn.js')
+        ..createSync(recursive: true)
+        ..writeAsStringSync('// of lyn-php');
+      Directory.current = other;
+      BrowserRuntime.setDistDir(null);
+      final dist = BrowserRuntime.resolveDistDir();
+      expectTrue(dist != null && File('$dist/dart.json').existsSync(), '$dist');
+    } finally {
+      Directory.current = here;
+      BrowserRuntime.setDistDir(null);
+      other.deleteSync(recursive: true);
+    }
+  });
+
   test('related rows that are deleted softly stay away, and AppTester reads live channels', () async {
     Db.connect('sqlite::memory:');
     Live.reset();

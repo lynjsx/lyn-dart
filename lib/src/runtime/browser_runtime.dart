@@ -65,7 +65,8 @@ class BrowserRuntime {
       }
     }
     for (final c in candidates) {
-      if (File('$c${Platform.pathSeparator}lyn.js').existsSync()) {
+      // (another language's Lyn has a lyn.js of its own)
+      if (['lyn.js', 'dart.json'].every((f) => File('$c${Platform.pathSeparator}$f').existsSync())) {
         _distDir = c;
         return c;
       }
