@@ -18,6 +18,10 @@ LynResponse kanbanHealth(LynRequest req) {
 }
 
 @Admin(group: 'Dashboard', label: 'Project Metrics & WIP', view: 'stats', description: 'Story-point completion, overdue counts, and per-column WIP status', order: 2)
+@Route('/api/admin/metrics')
+LynResponse adminMetrics(LynRequest req) => projectMetrics(req);
+
+/// The board shows these numbers to every visitor, so it has an address outside the admin console.
 @Route('/api/projects/metrics')
 LynResponse projectMetrics(LynRequest req) {
   ensureKanbanBoot();
