@@ -54,6 +54,36 @@ void registerFlowTests() {
       });
     }
 
+    test('a state() variable that the body assigns compiles to what a plain local does, with its type', () {
+      const pairs = {
+        "String x = state('low'); if (n > 2) { x = 'high'; } else { x = 'low'; }": "String x = 'low'; if (n > 2) { x = 'high'; } else { x = 'low'; }",
+        "var x = state('a'); if (admin) x = 'b';": "var x = 'a'; if (admin) x = 'b';",
+        "var x = state<double>(1); if (n > 2) x = 2.5;": "double x = 1; if (n > 2) x = 2.5;",
+        "final x = state<String>(); if (n > 2) x = 'a';": "String? x = null; if (n > 2) x = 'a';",
+        "var x = state(null); if (n > 2) x = 'a';": "dynamic x = null; if (n > 2) x = 'a';",
+        "var x = state<Map<String, List<int>>>({'a': [1]}); if (n > 2) x = {};": "Map<String, List<int>> x = {'a': [1]}; if (n > 2) x = {};",
+        "int x = state(0); rows.forEach((r) { x += 1; });": "int x = 0; rows.forEach((r) { x += 1; });",
+      };
+      pairs.forEach((state, plain) {
+        final (a, b) = (_compile('$state return VIEW<{x}>VIEW;'), _compile('$plain return VIEW<{x}>VIEW;'));
+        String code(CompiledFile f) => f.dartCode.replaceAll(f.className, 'X');
+        expect(code(a), code(b));
+        expect(a.jsComponents['Box'], b.jsComponents['Box']);
+      });
+    });
+
+    test('a state() variable that only handlers change stays state, also when a name in the body hides it', () {
+      final js = _compile("var x = state('a'); if (admin) { var x = 'q'; x = 'b'; } "
+              "return <p><button onClick={() { x = 'c'; }}>{x}</button></p>;")
+          .jsComponents['Box']!;
+      expectContains(js, 's.x = "c"');
+    });
+
+    test('the lines after a state() variable over several lines that the body assigns stay', () {
+      final e = expectThrows<CompileError>(() => _compile("var x = state(\n  'a', // first\n);\nif (n > 0) x = 'b';\nif (n > 0) m = true;\nreturn VIEW<{x}>VIEW;"));
+      expect(e.line, 10);
+    });
+
     test('Page.redirect() in an if follows the state, and gives its target only to who can get there', () {
       final js = _compile("if (n > 1 && admin) Page.redirect('/to/\$secret'); return VIEW<{n}>VIEW;").jsComponents['Box']!;
       expectContains(js, 'kind: "redirect", fn: (s, p) => { if (((s.n > 1) && p.admin)) { return ("/to/" + String(p.secret)); } return null; return null; }');

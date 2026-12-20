@@ -158,7 +158,7 @@ LynNode Todo() {
 
 - State holds what JSON can hold: strings, numbers, booleans, `null`, lists, and maps with string keys.
 - **Derived values**: a variable computed from state (`open` above) is computed again in the browser when the state changes. It may be
-  set in [`if` and `else`](#conditions-if) too.
+  set in [`if` and `else`](#conditions-if) too, and may be declared with [`state()`](#state-the-body-computes).
 - Lists and maps can be changed in place (`items.add(x)`, `row['done'] = true`) or replaced. Both update the page.
 - `var rows = state([{'id': 1}])` has the type that Dart infers, here `List<Map<String, int>>`. Write the type on the left when the
   list will hold other things: `List<dynamic> rows = state([...])`. `state<List<dynamic>>([...])` doesn't change it.
@@ -197,6 +197,33 @@ LynNode Inbox(String user) {
 This goes for `if`, `else if` and `else`, `switch` with constants (`case 1 || 2:`, `> 3`, `when …`, `_`), `? :`, `&&`, `||`, `+=`, `++`, and
 `return null;`. When state chooses the `return`, the browser puts it in a `<div style="display:contents">`, which adds no box to the layout.
 `Page.title()`, `Page.head()` and `Page.redirect()` follow the same paths.
+
+### State the body computes
+
+You may declare a computed value with `state()`, to show readers that it changes on the page:
+
+```dart
+// ui/pages/level.lynd
+LynNode Level() {
+  var count = state(0);
+  String level = state('low');
+  if (count > 2) {
+    level = 'high';
+  } else {
+    level = 'low';
+  }
+  return (<button onClick={() { count++; }}>{level} {count}</button>);
+}
+```
+
+`level` starts at `'low'` and follows `count`. Because the body assigns it, it is a computed value and works exactly like
+`String level = 'low';`. If nothing it reads is state, it is computed once, on the server.
+
+Change a `state()` variable in one place: in the body, or in event handlers. The next state change would overwrite what a handler set, so
+both is a compile error. Let handlers change one variable, and compute a second one from it. That also goes for a first value that depends
+on the visitor: write it into `state()`, as in `var tab = state(isAdmin ? 'all' : 'mine');`.
+
+`context()`, `live()` and `call()` variables can't be computed from state. Change them in handlers.
 
 ### Branches for some visitors only
 
@@ -484,5 +511,6 @@ both have a `Card`. The line is not copied to the generated Dart.
 | `twice() runs on the server, and this is computed in the browser when the state changes` | The same |
 | `[Lyn] <Index> click handler failed: ReferenceError: twise is not defined` in the browser's console | A misspelled name. Names and types in handlers [aren't checked](browser-stdlib.md#names-and-types-in-handlers) |
 | `A value of type 'List<dynamic>' can't be assigned to a variable of type 'List<Map<String, int>>'` | Give the state variable a type: `List<dynamic> rows = state([...])` |
+| `state variable "x" is computed in the component body and also changed in an event handler` | [Change it in one place](#state-the-body-computes) |
 | `Unknown component <X />` | Misspelled, or its file is outside `ui/` |
 | A child component doesn't follow the parent's state | [Props are fixed](#props) |

@@ -18,6 +18,8 @@ import 'dart_parser.dart';
 import 'dart_to_js.dart';
 import 'jsx_ast.dart';
 
+part 'computed_state.dart';
+
 enum VK {
   /// A parameter of the component, a variable of the file, or what the server computed: sent when browser code reads it.
   server,
@@ -250,8 +252,8 @@ class Flow {
   /// The components with @Auth or @Permission.
   final Set<String> guarded;
   final Bdd bdd = Bdd();
-  late final Src src = Src(comp.body, comp.bodyLine);
-  late final List<Stmt> body;
+  late Src src = Src(comp.body, comp.bodyLine);
+  late List<Stmt> body;
 
   final Map<Stmt, Info> info = Map.identity();
   final List<Returned> returns = [];
@@ -274,6 +276,11 @@ class Flow {
 
   Flow(this.comp, this.jsx, this.file, this.serverFns, Iterable<String> fileVars, {this.guarded = const {}}) {
     body = _parsed(src.line, () => DartParser.statements(src));
+    final locals = _computedAsLocals({...fileVars, ...comp.params.map((p) => p.name)});
+    if (locals != null) {
+      src = Src(locals, comp.bodyLine);
+      body = _parsed(src.line, () => DartParser.statements(src));
+    }
     _findMutated();
     final env = <String, Bind>{};
     for (final name in fileVars) {

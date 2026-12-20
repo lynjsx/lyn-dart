@@ -160,7 +160,7 @@ class LspServer {
     if (word.isEmpty) return null;
 
     const docs = {
-      'state': '`state(initial)` — Reactive component state variable (synced to browser island).',
+      'state': '`state(initial)` — Reactive component state variable (synced to browser island). Changed in event handlers, or computed by the component body: not both.',
       'context': '`context(key, default)` — Shared reactive state across all islands on the page.',
       'live': '`live(channel, initial)` or `live(loader())` — Realtime SSE/Redis/Mercure subscription.',
       'call': '`call(urlOrFn, ...)` — Reactive async/upload wrapper exposing data, status, error, loading, progress, run.',
