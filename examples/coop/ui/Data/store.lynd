@@ -1153,7 +1153,9 @@ Map<String, dynamic> signupMember(Map<String, dynamic> input) {
     'memberCode': memberCode,
     'name': name,
     'email': email,
-    'passwordHash': Auth.hashPassword(password, iterations: 10000),
+    // V-25: a real member-chosen password uses the secure default cost
+    // (600k), not the low seed-only iteration count.
+    'passwordHash': Auth.hashPassword(password),
     'phone': phone.isNotEmpty ? phone : '0917-000-0000',
     'department': dept.isNotEmpty ? dept : 'General Member',
     'address': addr.isNotEmpty ? addr : 'Metro Manila',

@@ -127,7 +127,13 @@ void ensureKanbanBoot() {
     LocalDisk(
       '$dir/storage',
       baseUrl: '/storage',
-      signingSecret: Env.get('APP_KEY') ?? 'sprintflow-dev-signing-key-32bytes!!',
+      // V-25: no hardcoded signing secret in production — a guessable fallback
+      // would let anyone forge signed storage URLs. Require APP_KEY when live;
+      // the dev convenience value is used only outside production.
+      signingSecret: Env.get('APP_KEY') ??
+          (Env.isProduction()
+              ? (throw StateError('APP_KEY is required in production for signed storage URLs'))
+              : 'sprintflow-dev-signing-key-32bytes!!'),
     ),
   );
   Mailer.use(LogMailTransport('$dir/mail.log'));
