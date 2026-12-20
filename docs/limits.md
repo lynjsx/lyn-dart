@@ -9,7 +9,7 @@ What version 0.3.1 doesn't do, or does differently than you may expect.
 - A part of Dart can't run in the browser. It is a compile error: [Dart in the Browser](browser-stdlib.md).
 - Names and types in handlers aren't checked before they run:
   [Names and types](browser-stdlib.md#names-and-types-in-handlers).
-- Generated JavaScript has no source maps.
+- Breakpoints work in browser code only, not in server code: [Debug in VS Code](editors.md#debug-in-vs-code).
 
 ## Streams
 

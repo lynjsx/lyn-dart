@@ -40,8 +40,11 @@ class CompiledComponent {
 
   /// Components with markup in them that this one keeps alive: (the component, the line of that markup)
   final List<(String, int)> aliveIn;
+
+  /// The functions of which [js] has marks: DartToJs.marks.
+  final List<Node> marked;
   const CompiledComponent(this.before, this.body,
-      {this.js = '', this.meta = const CompMeta(interactive: false), this.aliveIn = const []});
+      {this.js = '', this.meta = const CompMeta(interactive: false), this.aliveIn = const [], this.marked = const []});
 }
 
 /// A return the server chooses, or all those state chooses between: one island, with its own JavaScript.
@@ -120,7 +123,7 @@ class ComponentCompiler {
     } on TooManyWays {
       throw _tooMany();
     }
-    _js = DartToJs(_flow);
+    _js = DartToJs(_flow, marks: _dart.marks);
     comp.isInteractive = _flow.hasEvents || _flow.info.keys.any((s) => _flow.hookOf(s) != null) || _readsPath();
     if (!comp.isInteractive) {
       for (final r in _flow.returns) {
@@ -214,6 +217,7 @@ class ComponentCompiler {
       before,
       body,
       js: code,
+      marked: _js.marked,
       aliveIn: _aliveIn,
       meta: CompMeta(
         interactive: true,

@@ -40,8 +40,11 @@ class DartEmitter {
   /// The components of the project with @Auth or @Permission.
   final Set<String> guarded;
 
+  /// Whether the JavaScript gets marks for a source map: [JsSourceMap].
+  final bool marks;
+
   /// [serverFns]: the functions of other files, which handlers can call too. [guarded]: the guarded components there.
-  DartEmitter(this._analysis, this._className, {Set<String> serverFns = const {}, Set<String> guarded = const {}})
+  DartEmitter(this._analysis, this._className, {Set<String> serverFns = const {}, Set<String> guarded = const {}, this.marks = false})
       : _serverFns = {..._analysis.functions.map((f) => f.name), ...serverFns},
         guarded = {...guarded, ..._analysis.components.where((c) => c.isGuarded).map((c) => c.name)};
 

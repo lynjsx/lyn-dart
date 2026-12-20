@@ -64,6 +64,10 @@ class LynProject {
 
   LynConfig config;
   final Map<String, CompiledFile> compiledFiles = {};
+
+  /// Whether the app also gets its browser code with source maps, for a browser on this computer. Only `lynd serve` asks for it.
+  bool sourceMaps = false;
+  final Map<String, String> _debugJs = {}; // compName -> its code with a source map
   final List<DiscoveredPage> pages = [];
   final Map<String, (String, CompDef)> components = {}; // compName -> (className, CompDef)
   final Map<String, (String, CompDef)> layouts = {}; // layoutKey -> (className, CompDef)
@@ -111,6 +115,7 @@ class LynProject {
   CheckReport compileAll({bool writeToCache = true}) {
     if (_running.isEmpty) _running = _sources();
     compiledFiles.clear();
+    _debugJs.clear();
     pages.clear();
     components.clear();
     layouts.clear();
@@ -159,6 +164,9 @@ class LynProject {
           guardedComponents: guardedComponents,
         );
         compiledFiles[absPath] = cf;
+        if (sourceMaps && config.dev) {
+          _debugJs.addAll(FileCompiler.withSourceMaps(cf, allRawSources[absPath]!, extraServerFns: projectServerFns, guardedComponents: guardedComponents));
+        }
         hashes.add(cf.hash);
         LynSourceMap.register('$cls.dart', absPath, _relPath(absPath), cf.lineMap);
         for (final js in cf.jsComponents.values) {
@@ -580,8 +588,9 @@ class LynProject {
     for (final cf in compiledFiles.values) {
       for (final comp in cf.analysis.components) {
         final js = cf.jsComponents[comp.name] ?? '';
+        final debugJs = _debugJs[comp.name];
         sb.writeln(
-          '  app.registerComponent(${LynJson.dartQuote(comp.name)}, (props, req) => m_${cf.className}.${comp.name}(props), js: ${LynJson.dartQuote(js)}, auth: ${_authCode(comp.auth)}, permissions: ${_permissionsCode(comp.permissions)});',
+          '  app.registerComponent(${LynJson.dartQuote(comp.name)}, (props, req) => m_${cf.className}.${comp.name}(props), js: ${LynJson.dartQuote(js)}, ${debugJs == null ? '' : 'debugJs: ${LynJson.dartQuote(debugJs)}, '}auth: ${_authCode(comp.auth)}, permissions: ${_permissionsCode(comp.permissions)});',
         );
       }
     }
@@ -863,12 +872,23 @@ Future<void> main(List<String> args, SendPort replyTo) => runLynWorker(args, rep
 
   HmrManager? _hmr;
 
+  /// Which project this is, for `lynd serve --reuse`: a hash, so that it doesn't say where it is on disk.
+  static String projectId(String root) {
+    var path = Directory(root).absolute.path;
+    try {
+      path = Directory(root).resolveSymbolicLinksSync();
+    } on FileSystemException {
+      // a folder that isn't there
+    }
+    return sha1Hex('lyn-project:$path').substring(0, 16);
+  }
+
   /// Answers a request as `lynd serve` does: hot reloading's own URL and the error of the last change here, all else in the app.
   Future<LynResponse> handle(LynRequest req) async {
     if (config.dev && req.path == '/_lyn/hmr') {
       final tools = LynStudio(config: config, router: LynRouter(), rpcRegistry: ServerRegistry(), profiler: Profiler());
       final hmr = _hmr ??= HmrManager(uiDir: config.uiDir, publicDir: config.publicDir, codeVersion: _codeVersion);
-      return tools.refuseRequest(req) ?? hmr.handleRequest(req);
+      return tools.refuseRequest(req) ?? hmr.handleRequest(req).withHeader('X-Lyn-Project', projectId(config.root));
     }
     if (failure != null && req.method == 'GET' && (req.header('accept') ?? '').contains('text/html') && !req.path.startsWith('/_lyn/')) {
       return DevErrorPage.render(failure!, StackTrace.empty, dev: config.dev);

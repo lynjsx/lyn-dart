@@ -9,6 +9,7 @@ import '../core/json_util.dart';
 import 'bdd.dart';
 import 'dart_ast.dart';
 import 'flow.dart';
+import 'js_source_map.dart';
 import 'jsx_ast.dart';
 
 /// How much of a value is read.
@@ -186,7 +187,11 @@ class DartToJs {
   final List<String> _definitions = [];
   final Set<String> _names = {};
 
-  DartToJs(this.flow) : _bdd = flow.bdd;
+  /// Whether the statements of what handlers run are marked, for a source map, and the functions with marks.
+  final bool marks;
+  final List<Node> marked = [];
+
+  DartToJs(this.flow, {this.marks = false}) : _bdd = flow.bdd;
 
   /// The functions and values that several places share.
   String get definitions => _definitions.join();
@@ -772,10 +777,11 @@ class DartToJs {
       needs = d.needs;
       final b = At._(Scope(v.env, before: v.scope.before).inHandler(flow.newMoment()), Bdd.yes, _Fn(false, _assignedIn(fn)), {});
       try {
-        final (params, body) = _function(fn, b, from: {
+        var (params, body) = _function(fn, b, from: {
           for (final (i, x) in fn.params.indexed)
             if (!b._fn.assigned.contains(x.name)) x.name: [From(_Param(i), const [], Bdd.yes)],
         });
+        if (fn.expr != null) body = _onLine(body, fn, fn.expr!);
         d.js = '${b._fn.awaits ? 'async ' : ''}(${['s', 'p', ...params].join(', ')}) => $body';
       } finally {
         needs = outer;
@@ -1267,7 +1273,17 @@ class DartToJs {
       final e = fn.expr!;
       return (params, b._fn.render || e is! Assign ? '(${expr(e, b)})' : '{ ${expr(e, b)}; }');
     }
-    return (params, '{ ${statements(fn.body!, b, returnLast: returnLast)} }');
+    final js = statements(fn.body!, b, returnLast: returnLast);
+    if (!marks || b._fn.render) return (params, '{ $js }');
+    marked.add(fn);
+    return (params, '{ $js${JsSourceMap.end} }');
+  }
+
+  /// [js], a `{ ... }` or `(...)`, with what is in it on the line of [at], in the code of [fn].
+  String _onLine(String js, Node fn, Node at) {
+    if (!marks) return js;
+    marked.add(fn);
+    return '${js[0]}${JsSourceMap.mark(at.line)}${js.substring(1, js.length - 1)}${JsSourceMap.end}${js[js.length - 1]}';
   }
 
   String lambda(Lambda fn, At a, {bool now = false, Map<String, List<From>> from = const {}}) {
@@ -1295,7 +1311,8 @@ class DartToJs {
     if (e is Lambda) {
       final own = e.params.isEmpty ? param : _local(e.params.first.name);
       final (_, body) = _function(e, b, returnLast: mount);
-      final js = body.startsWith('{') ? body : mount ? '{ return $body; }' : '{ $body; }';
+      var js = body.startsWith('{') ? body : mount ? '{ return $body; }' : '{ $body; }';
+      if (e.expr != null) js = _onLine(js, e, e.expr!);
       return '${b._fn.awaits ? 'async ' : ''}(s, p, $own) => $js';
     }
     if (e is Ident && !b.scope.bound.containsKey(e.name)) {
@@ -1304,17 +1321,17 @@ class DartToJs {
         final takes = v.kind == VK.fn && (v.expr as Lambda).params.isNotEmpty;
         final call = v.kind == VK.run ? 's.__call(${v.index})' : _callFn(v, takes ? param : '', null, e, b);
         if (v.kind == VK.run) usedModules.add('call');
-        return '${b._fn.awaits ? 'async ' : ''}(s, p, $param) => { ${mount ? 'return ' : ''}$call; }';
+        return '${b._fn.awaits ? 'async ' : ''}(s, p, $param) => ${_onLine('{ ${mount ? 'return ' : ''}$call; }', e, e)}';
       }
-      if (v == null && flow.serverFns.contains(e.name)) return 'async (s, p, $param) => { ${_rpc(e, '', b)}; }';
+      if (v == null && flow.serverFns.contains(e.name)) return 'async (s, p, $param) => ${_onLine('{ ${_rpc(e, '', b)}; }', e, e)}';
     }
     if (e is Prop && e.name == 'run' && e.target is Ident && b.scope.env[(e.target as Ident).name]?.val.kind == VK.call) {
       usedModules.add('call');
-      return '(s, p, $param) => { s.__call(${b.scope.env[(e.target as Ident).name]!.val.index}); }';
+      return '(s, p, $param) => ${_onLine('{ s.__call(${b.scope.env[(e.target as Ident).name]!.val.index}); }', e, e)}';
     }
     b.bind({param: null});
     final js = expr(code, b);
-    return '${b._fn.awaits ? 'async ' : ''}(s, p, $param) => { ${mount ? 'return ' : ''}$js; }';
+    return '${b._fn.awaits ? 'async ' : ''}(s, p, $param) => ${_onLine('{ ${mount ? 'return ' : ''}$js; }', e, e)}';
   }
 
   /// The function of a call(): `async (s, p, ...args) => ...`
@@ -1322,7 +1339,8 @@ class DartToJs {
     final b = At._(a.scope.inHandler(flow.newMoment()), _bdd.server(a.reach), _Fn(false, _assignedIn(code)), {});
     final e = Flow.bare(code);
     if (e is Lambda) {
-      final (params, body) = _function(e, b);
+      var (params, body) = _function(e, b);
+      if (e.expr != null) body = _onLine(body, e, e.expr!);
       return 'async (${['s', 'p', ...params].join(', ')}) => $body';
     }
     if (e is Ident) {
@@ -1338,7 +1356,7 @@ class DartToJs {
     final out = <String>[];
     for (var i = 0; i < list.length; i++) {
       final js = _statement(list[i], a, returnLast && i == list.length - 1);
-      if (js.isNotEmpty) out.add(js);
+      if (js.isNotEmpty) out.add(marks && !a._fn.render ? '${JsSourceMap.mark(list[i].line)}$js' : js);
     }
     return out.join(' ');
   }

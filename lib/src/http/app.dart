@@ -50,6 +50,7 @@ class LynApp {
   final Map<String, PageHandler> _components = {};
   final Map<String, LayoutRenderer> _layouts = {};
   final Map<String, String> _componentJs = {};
+  final Map<String, String> _componentDebugJs = {};
   final Map<String, (AuthAnn?, List<PermissionAnn>)> _componentGuards = {};
 
   bool _securityHeadersEnabled = true;
@@ -145,10 +146,11 @@ class LynApp {
     return this;
   }
 
-  void registerComponent(String name, PageHandler handler, {String js = '', AuthAnn? auth, List<PermissionAnn> permissions = const []}) {
+  void registerComponent(String name, PageHandler handler, {String js = '', String debugJs = '', AuthAnn? auth, List<PermissionAnn> permissions = const []}) {
     _components[name] = handler;
     if (auth != null || permissions.isNotEmpty) _componentGuards[name] = (auth, permissions);
     if (js.isNotEmpty) _componentJs[name] = js;
+    if (debugJs.isNotEmpty) _componentDebugJs[name] = debugJs;
   }
 
   void registerLayout(String name, LayoutRenderer renderer) {
@@ -452,6 +454,8 @@ class LynApp {
             final ctx = ComponentContext(
               defaultTitle: config.title,
               componentJsMap: _componentJs,
+              // Source maps name files of this computer, so they go to no other
+              componentDebugJsMap: config.dev && !Env.isProduction() && r.isLocal() ? _componentDebugJs : const {},
               mayRender: (name) {
                 final (auth, permissions) = _componentGuards[name] ?? (null, const <PermissionAnn>[]);
                 return (auth == null || _authorized(auth)) && permissions.every((p) => !p.enforce || Permissions.allowed(p.key));

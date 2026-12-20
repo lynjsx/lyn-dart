@@ -8,6 +8,7 @@ import 'cli_test.dart';
 import 'compiler_test.dart';
 import 'docs_test.dart';
 import 'dart_in_browser_test.dart';
+import 'debug_test.dart';
 import 'flow_test.dart';
 import 'hardening_test.dart';
 import 'page_test.dart';
@@ -26,6 +27,7 @@ Future<void> main() async {
   registerServerFixesTests();
   registerAlignmentTests();
   registerAppToolsTests();
+  registerDebugTests();
   registerDocsTests();
 
   final sw = Stopwatch()..start();

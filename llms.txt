@@ -67,6 +67,7 @@ LynNode Index() {                               // the page is the component nam
 - **Several processes**: `final redis = RedisRespClient.url('redis://…')`, then `Session.use(RedisSessions(redis))` (or `DatabaseSessions()`, the default in production with a database), `Live.useRedis(client: redis)`, `LynCache.use(RedisCacheStore(redis))`. `Live.push()` tells pages at once instead of when they ask.
 - **Mail**: `Mailer.send(MailMessage()..from(…)..to(…)..subject(…)..text(…)..attach('a.pdf', bytes))`.
 
+- **Debug in VS Code**: `lynd new` writes `.vscode/` with "Lyn: browser only" (`lynd serve --reuse`, port 8080): breakpoints in handlers, local functions and `call()` callbacks of `.lynd` files. Server code has none: use `print()`. Pages of `lynd serve` have source maps for a browser on the same computer; production has none.
 - **Error log**: exceptions are written to stderr with their `.lynd` line; `ErrorLog.handler` sends them elsewhere. `RpcError` and failed validation are answers, not errors.
 
 ## Security

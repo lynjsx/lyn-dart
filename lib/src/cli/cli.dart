@@ -217,10 +217,61 @@ LynNode HomePage() {
 ''');
     }
 
+    _writeVsCode(Directory('${root.path}/.vscode'));
+
     final displayDir = name.startsWith('/') || name.startsWith('.') ? name : './$name';
     out.writeln('Created Lyn Dart ($preset) app in $displayDir');
     out.writeln('  cd $name && lynd serve');
     return 0;
+  }
+
+  /// Debugging in VS Code: docs/editors.md has the same files.
+  static void _writeVsCode(Directory dir) {
+    dir.createSync(recursive: true);
+    File('${dir.path}/launch.json').writeAsStringSync(r'''
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Lyn: browser only",
+      "type": "chrome",
+      "request": "launch",
+      "url": "http://127.0.0.1:8080",
+      "webRoot": "${workspaceFolder}",
+      "preLaunchTask": "lynd serve",
+      "skipFiles": ["**/_lyn/**"]
+    }
+  ]
+}
+''');
+    File('${dir.path}/tasks.json').writeAsStringSync(r'''
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "lynd serve",
+      "type": "shell",
+      "command": "lynd serve --reuse",
+      "options": { "cwd": "${workspaceFolder}" },
+      "isBackground": true,
+      "problemMatcher": {
+        "owner": "lyn",
+        "pattern": { "regexp": "^(__lyn_none__)(\\d+)(.*)$", "file": 1, "line": 2, "message": 3 },
+        "background": {
+          "activeOnStart": true,
+          "beginsPattern": "^__lyn_none__$",
+          "endsPattern": "^Lyn Dart dev server (already )?running at "
+        }
+      }
+    }
+  ]
+}
+''');
+    File('${dir.path}/settings.json').writeAsStringSync('''
+{
+  "debug.allowBreakpointsEverywhere": true
+}
+''');
   }
 
   static int _cmdCheck(List<String> args, StringSink out, StringSink err) {
@@ -323,13 +374,52 @@ LynNode HomePage() {
       }
     }
 
+    // Before the app is compiled and its services start: they would do so for nothing
+    final HttpServer server;
+    try {
+      server = await HttpServer.bind(host, port);
+    } on SocketException catch (e) {
+      final url = 'http://${host == '0.0.0.0' ? '127.0.0.1' : host}:$port';
+      if (args.contains('--reuse') && await _servesProject(url, dir)) {
+        out.writeln('Lyn Dart dev server already running at $url');
+        return 0;
+      }
+      err.writeln("Can't listen on $host:$port: ${e.osError?.message ?? e.message}. Choose another port with --port.");
+      return 1;
+    }
+    try {
+      return await _serve(server, dir, args, out, err, host: host, enableAdmin: enableAdmin, svc: svc, node: node);
+    } finally {
+      await server.close(force: true);
+    }
+  }
+
+  /// Whether the server at [url] is the dev server of the project in [dir].
+  static Future<bool> _servesProject(String url, String dir) async {
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 5)
+      ..findProxy = (_) => 'DIRECT';
+    try {
+      final res = await (await client.getUrl(Uri.parse('$url/_lyn/hmr'))).close().timeout(const Duration(seconds: 5));
+      return res.headers.value('X-Lyn-Project') == LynProject.projectId(dir);
+    } on Exception {
+      return false;
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  static Future<int> _serve(HttpServer server, String dir, List<String> args, StringSink out, StringSink err,
+      {required String host, required bool enableAdmin, String? svc, String? node}) async {
     var cfg = LynConfig.load(dir, dev: !Env.isProduction(), admin: enableAdmin ? true : null, studio: !Env.isProduction());
     final shared = cfg.cacheDir;
     if (node != null) {
       SplitServices.endWithParent();
       cfg = cfg.copyWith(cacheDir: '$shared/split/$node'); // each compiles on its own
     }
-    final project = LynProject(cfg)..serviceName = svc != null && svc.isNotEmpty ? svc : null;
+    final project = LynProject(cfg)
+      ..serviceName = svc != null && svc.isNotEmpty ? svc : null
+      ..sourceMaps = cfg.dev;
     if (node != null) project.replayDir = '$shared/split/replay';
     final report = project.compileAll(writeToCache: true);
     if (!report.ok) {
@@ -368,15 +458,6 @@ LynNode HomePage() {
     } on WorkerStartException catch (e) {
       split?.stop();
       err.writeln('The app failed while starting: $e\n${e.stack}');
-      return 1;
-    }
-    final HttpServer server;
-    try {
-      server = await HttpServer.bind(host, port);
-    } on SocketException catch (e) {
-      err.writeln("Can't listen on $host:$port: ${e.osError?.message ?? e.message}. Choose another port with --port.");
-      project.dispose(); // its worker would keep the command alive
-      split?.stop();
       return 1;
     }
     out.writeln('Lyn Dart dev server running at http://$host:${server.port}');
@@ -661,6 +742,7 @@ Usage: lynd <command> [options]
 Commands:
   new <name> [--minimal|--api|--saas]  Scaffold a new Lyn Dart project
   serve [dir] [--port 8080]            Start dev server with Isolate HMR & Studio
+                                       (--reuse: fine if this project's already runs there)
         [--host 127.0.0.1] [--admin] [--service NAME]
         [--split [--replicas N]]       The same, with each @Service in processes of its own
   check [dir]                          Compile & type-check all .lynd files
