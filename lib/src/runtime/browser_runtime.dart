@@ -198,13 +198,14 @@ class BrowserRuntime {
     Iterable<String>? modules,
     Iterable<String>? usedDart,
     String compJs = '',
+    List<String> mappedJs = const [],
     String assetBase = '/_lyn/assets',
     bool dev = false,
     bool spa = false,
     bool hasIslands = false,
     String? nonce,
   }) {
-    if (!hasIslands && !spa && !dev && compJs.isEmpty) return '';
+    if (!hasIslands && !spa && !dev && compJs.isEmpty && mappedJs.isEmpty) return '';
 
     final baseUrl = assetBase.endsWith('/')
         ? assetBase.substring(0, assetBase.length - 1)
@@ -229,11 +230,20 @@ class BrowserRuntime {
 
     final dartBundle = emitDartHelpers(usedDart);
     final needed = [for (final m in moduleOrder) if (mods.contains(m) && m != 'nav' && m != 'hmr') m];
-    final combined = '$dartBundle${spa && needed.isNotEmpty ? _whenLoaded(needed, baseUrl, v, compJs) : compJs}';
+    final wait = spa && needed.isNotEmpty;
+    final combined = '$dartBundle${wait && (compJs.isNotEmpty || mappedJs.isEmpty) ? _whenLoaded(needed, baseUrl, v, compJs) : compJs}';
     if (combined.trim().isNotEmpty) {
       sb.writeln(
         '<script data-lyn-components$nonceAttr>\n${escapeScriptBody(combined)}</script>',
       );
+    }
+    // Components with a source map are scripts of their own, whose lines count from the tag on
+    for (final js in mappedJs) {
+      final end = js.lastIndexOf('\n//# sourceURL=');
+      final script = wait && end > 0
+          ? '${_whenLoaded(needed, baseUrl, v, '').replaceFirst(RegExp(r'\n\}\);\n$'), '')}${js.substring(0, end)}\n});${js.substring(end)}'
+          : js;
+      sb.writeln('<script data-lyn-components$nonceAttr>${escapeScriptBody(script)}</script>');
     }
     return sb.toString();
   }

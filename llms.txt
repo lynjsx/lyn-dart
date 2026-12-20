@@ -56,7 +56,7 @@ LynNode Index() {                               // the page is the component nam
 
 ## Rules
 
-- **State**: `state(x)`, `context('key', x)`, `live(fn())` or `live('channel', x)`, `final (data, status, error, loading, run, progress) = call('/url', method: 'POST', lazy: true)`. Values are JSON. Props are fixed at render: use `context()` for a child that must follow its parent. `if`, `switch`, early returns and `? :` in the body follow state. A condition without state (`if (!isAdmin) return …`) is decided by the server, and what only the other side reads isn't in the page.
+- **State**: `state(x)`, `context('key', x)`, `live(fn())` or `live('channel', x)`, `final (data, status, error, loading, run, progress) = call('/url', method: 'POST', lazy: true)`. Values are JSON. Props are fixed at render: use `context()` for a child that must follow its parent. `if`, `switch`, early returns and `? :` in the body follow state. A `state()` variable that the body assigns (`String level = state('low'); if (count > 2) level = 'high';`) is a computed value; changing it in a handler too is a compile error. A condition without state (`if (!isAdmin) return …`) is decided by the server, and what only the other side reads isn't in the page.
 - **Compile errors**: a component in markup that state re-renders (keep it there in an element with `hidden={...}`), a server function in a derived value or in markup, `state()` inside an `if`, locals that state changes in a loop or with `.add()`, markup with state or handlers inside a component that has state itself.
 - **Dart in the browser** means what it means on the server: text, lists, maps, records, `switch`, collection `if`/`for`, spreads, cascades, `is`, `RegExp`, local functions, top-level constants. A compile error: `DateTime.now()` (use `Date.now()`), `Timer` (use `setTimeout`), your own classes, `hashCode`, `replaceAllMapped`. Not checked before it runs: misspelled names and wrong types in handlers; `on X catch` catches everything. Null-safe helpers on both sides: `get(map, key, fallback)`, `find`, `sortBy`, `withKey`, `without`, `slice`, `range`, `toInt`, `str`, `clamp`, `formatNumber`.
 - **Server functions**: called from handlers and from local functions that handlers use, with arguments by position.
@@ -67,6 +67,7 @@ LynNode Index() {                               // the page is the component nam
 - **Several processes**: `final redis = RedisRespClient.url('redis://…')`, then `Session.use(RedisSessions(redis))` (or `DatabaseSessions()`, the default in production with a database), `Live.useRedis(client: redis)`, `LynCache.use(RedisCacheStore(redis))`. `Live.push()` tells pages at once instead of when they ask.
 - **Mail**: `Mailer.send(MailMessage()..from(…)..to(…)..subject(…)..text(…)..attach('a.pdf', bytes))`.
 
+- **Debug in VS Code**: `lynd new` writes `.vscode/` with "Lyn: browser only" (`lynd serve --reuse`, port 8080): breakpoints in handlers, local functions and `call()` callbacks of `.lynd` files. Server code has none: use `print()`. Pages of `lynd serve` have source maps for a browser on the same computer; production has none.
 - **Error log**: exceptions are written to stderr with their `.lynd` line; `ErrorLog.handler` sends them elsewhere. `RpcError` and failed validation are answers, not errors.
 
 ## Security

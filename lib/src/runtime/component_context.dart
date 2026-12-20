@@ -54,6 +54,9 @@ class ComponentContext {
   /// Whether the visitor passes the guards of a component.
   final bool Function(String name)? mayRender;
   final Map<String, String> componentJsMap;
+
+  /// The code of components with a source map, which then is sent instead.
+  final Map<String, String> componentDebugJsMap;
   final List<IslandRecord> islands = [];
   int _islandSeq = 0;
 
@@ -65,6 +68,7 @@ class ComponentContext {
     this.componentLookup,
     this.mayRender,
     this.componentJsMap = const {},
+    this.componentDebugJsMap = const {},
   });
 
   static ComponentContext? get current =>
@@ -187,7 +191,8 @@ class ComponentContext {
     return BrowserRuntime.runtimeTags(
       modules: SplayTreeSet.of(shown.expand((i) => i.modules)),
       usedDart: SplayTreeSet.of(shown.expand((i) => i.dartHelpers)),
-      compJs: _componentJs({for (final i in shown) i.component}),
+      compJs: _componentJs({for (final i in shown) if (!componentDebugJsMap.containsKey(i.component)) i.component}),
+      mappedJs: [for (final name in {for (final i in shown) i.component}) if (componentDebugJsMap[name] case final js?) js],
       assetBase: assetBase,
       dev: dev,
       spa: spa,

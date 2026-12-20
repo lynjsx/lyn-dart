@@ -22,6 +22,78 @@ ln -s "$PWD/editors/vscode" ~/.vscode/extensions/lyn-dart-vscode
 
 It doesn't start the language server. An extension for generic language servers can do that: command `lynd`, argument `lsp`, language `lynd`.
 
+## Debug in VS Code
+
+`lynd new` writes `.vscode/launch.json`, `tasks.json` and `settings.json`. Open the app's folder in VS Code, click left of a line number in a
+`.lynd` file to set a breakpoint, open **Run and Debug**, choose an option and press F5:
+
+| Option | Stops in | Port | Starts |
+| --- | --- | --- | --- |
+| **Lyn: browser only** | Event handlers, the local functions they call, and `call()` callbacks | 8080 | `lynd serve --reuse` (or the one that already runs), then Chrome |
+
+You need Chrome, and `lynd` on your `PATH`; otherwise write its full path in `tasks.json`.
+
+- **Set the breakpoint on a statement** such as `count = count + 1;` in `onClick={() { … }}`. Expressions in markup don't stop.
+- **Server code can't have breakpoints in `.lynd` files.** The Dart debugger knows only the `.dart` files that Lyn generates, and Dart has no
+  way to connect their lines to another file. Use `print()`, which writes to the terminal of `lynd serve`.
+- **One debugger at a time**: if Chrome's DevTools are open too, both VS Code and DevTools stop. Close one of them.
+- **`lynd serve` keeps running** after you stop the debugger, so the next start is quick. Close its terminal to stop it.
+- **Source maps are for you only**: `lynd serve` sends them only to a browser on the same computer. They name the `.lynd` file on disk and
+  contain the code of handlers and local functions, which the browser has anyway. Pages in production have none.
+
+An app without a `.vscode` folder needs these three files. `.vscode/launch.json`:
+
+```json
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Lyn: browser only",
+      "type": "chrome",
+      "request": "launch",
+      "url": "http://127.0.0.1:8080",
+      "webRoot": "${workspaceFolder}",
+      "preLaunchTask": "lynd serve",
+      "skipFiles": ["**/_lyn/**"]
+    }
+  ]
+}
+```
+
+`.vscode/tasks.json`:
+
+```json
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "lynd serve",
+      "type": "shell",
+      "command": "lynd serve --reuse",
+      "options": { "cwd": "${workspaceFolder}" },
+      "isBackground": true,
+      "problemMatcher": {
+        "owner": "lyn",
+        "pattern": { "regexp": "^(__lyn_none__)(\\d+)(.*)$", "file": 1, "line": 2, "message": 3 },
+        "background": {
+          "activeOnStart": true,
+          "beginsPattern": "^__lyn_none__$",
+          "endsPattern": "^Lyn Dart dev server (already )?running at "
+        }
+      }
+    }
+  ]
+}
+```
+
+`.vscode/settings.json` (VS Code otherwise refuses breakpoints in `.lynd` files):
+
+```json
+{
+  "debug.allowBreakpointsEverywhere": true
+}
+```
+
 ## Neovim
 
 Neovim 0.11 or newer, in `init.lua`:

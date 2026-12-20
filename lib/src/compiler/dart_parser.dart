@@ -51,6 +51,10 @@ class DartParser {
     return e;
   }
 
+  /// Where the tokens of [src] stand. (Comments aren't any.)
+  static Iterable<(int, int)> tokens(Src src) =>
+      DartParser._(src, 0, src.text.length)._tokens.where((t) => t.type != _T.end).map((t) => (t.start, t.end));
+
   // --- tokens --------------------------------------------------------------------------------------------------------
 
   static const _ops = [

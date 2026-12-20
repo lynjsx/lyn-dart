@@ -25,6 +25,16 @@ const flowCases = <String, String>{
       "<button id=\"tog\" onClick={() { m = !m; }}>tog</button><p>{label}</p></section>;",
   'Function': "String word(int k) { if (k == 0) return 'none'; return k > 1 ? 'many' : 'one'; } final label = word(n) + word(m ? 2 : 0); $_end",
 
+  // state() variables that the body computes
+  'StateIfElse': "String label = state('zero'); if (n > 1) { label = 'two'; } else if (n == 1) label = 'one'; else { label = 'zero \$m'; } $_end",
+  'StateOnServer': "var label = state('guest'); if (admin) { label = 'admin'; } $_end",
+  'StateChain': "int twice = state(0); twice = n * 2; twice += 1; String label = state('-'); if (twice > 2) label = 'over \$twice'; $_end",
+  'StateTyped': "var half = state<double>(1); if (n > 0) half = n / 2; final word = state<String>(); if (m) word = 'm'; final label = '\$half \$word'; $_end",
+  'StateSwitch': "var label = state(''); switch (n) { case 0: label = 'zero'; case 1: label = m ? 'one m' : 'one'; default: label = other; } $_end",
+  'StateLoop': "int sum = state(0); for (final r in rows) { sum += r as int; } final label = n > 0 ? sum : 0; $_end",
+  'StateSecret': "String label = state('no'); if (admin) { label = secret; } return VIEW<{n > 0 ? label : '-'}>VIEW;",
+  'StateAfterReturn': "var label = state('few'); if (n > 1) return VIEW<many>VIEW; if (!admin) return VIEW<{label}>VIEW; label = '\$secret \$n'; $_end",
+
   // Returns
   'EarlyReturn': "if (n > 1) return VIEW<many>VIEW; return VIEW<{n}>VIEW;",
   'BothReturn': "if (m) { return VIEW<on {n}>VIEW; } else { return VIEW<off <b>{n}</b>>VIEW; }",
@@ -146,7 +156,21 @@ const flowErrors = <String, (String, String)>{
   'the server in markup': ("return VIEW<{loadIt() + n.toString()}>VIEW;", 'loadIt() runs on the server'),
   'state after a return': ("if (n > 0) return VIEW<x>VIEW; var k = state(0); return VIEW<{k}>VIEW;", 'Move it above that return'),
   'state in an if': ("if (admin) { var k = state(0); } return VIEW<x>VIEW;", 'top of a component'),
-  'state set by state': ("if (n > 0) { m = true; } return VIEW<x>VIEW;", '"m" is state'),
+  'state set by state': ("if (n > 0) { m = true; } return VIEW<x>VIEW;", 'state variable "m" is computed in the component body and also changed'),
+  'a computed state changed in a local function of a handler': (
+    "String label = state('a'); void set() { label = 'c'; } if (n > 0) label = 'b'; return <p><button onClick={() => set()}>{label}</button></p>;",
+    'state variable "label" is computed in the component body and also changed in an event handler. Change it in one place'
+  ),
+  'a computed state changed in place in a handler': (
+    "List<int> list = state([]); list = [n]; return <p>{[1].map((i) => <button onClick={() { list.add(i); }}>{list.length}</button>)}</p>;",
+    'state variable "list" is computed'
+  ),
+  'a computed state changed when a call ends': (
+    "var label = state('a'); final c = call('/x', onSuccess: (d) { label = 'c'; }); if (admin) label = 'b'; return VIEW<{label}{c.status}>VIEW;",
+    'state variable "label" is computed'
+  ),
+  'context set by state': ("var theme = context('theme', 'a'); if (n > 0) { theme = 'b'; } return VIEW<{theme}>VIEW;", '"theme" is state'),
+  'live data set by state': ("var found = live('found', 0); if (n > 0) { found = 1; } return VIEW<{found}>VIEW;", '"found" is state'),
   'a computed value set in a handler': (
     "var label = 'a'; if (n > 0) label = 'b'; return <p><button onClick={() { label = 'c'; }}>{label}</button></p>;",
     'is computed from state'

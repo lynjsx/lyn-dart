@@ -9,6 +9,7 @@ another one as an argument, or with `--dir`; the others with `--dir`.
 | --- | --- |
 | `lynd new <name> [--minimal\|--api\|--saas]` | Makes an app. See [below](#new-apps) |
 | `lynd serve [dir] [--port 8080] [--host 127.0.0.1] [--admin] [--service NAME]` | Runs the app and [compiles it again](hot-reloading.md) when a file changes |
+| `lynd serve --reuse` | The same, but ends with status 0 when this app's `lynd serve` already runs on the port. VS Code [uses it](editors.md#debug-in-vs-code) |
 | `lynd serve --split [--replicas N]` | The same, with each [service](microservices.md) in a process of its own |
 | `lynd check [dir]` | Finds mistakes in markup, and code that the browser can't run |
 | `lynd build [dir]` | Writes the app as Dart code, for [a binary](building-and-deploying.md) and [tests](testing.md). `lynd compile` is the same |
@@ -43,7 +44,7 @@ lynd serve examples/kanban --port 8764
 
 - A folder without `lyn.json` is refused: `There is no lyn.json in /srv, so this is not the folder of a Lyn app.`
 - `--port 0` takes a free port and prints it.
-- When the port is taken, the command ends with `Can't listen on 127.0.0.1:8080`.
+- When the port is taken, the command ends with `Can't listen on 127.0.0.1:8080`. With `--reuse` that is no error if this app's own `lynd serve` has it.
 - `--host 0.0.0.0` lets other devices in your network open the app. Studio still answers this computer only.
 - An unknown option is ignored. Values can be written `--port 9000` or `--port=9000`.
 - The app runs with the folder you are in as its working directory, also when it is another app's.
@@ -74,7 +75,8 @@ can change the rows.** Existing files are kept unless you add `--force`.
 
 ## New apps
 
-`lynd new shop` writes `shop/` with `lyn.json`, `.env` (with a fresh `APP_KEY`), `.env.example`, and `ui/pages/index.lynd`.
+`lynd new shop` writes `shop/` with `lyn.json`, `.env` (with a fresh `APP_KEY`), `.env.example`, `ui/pages/index.lynd`, and `.vscode/` with an option
+to [debug in VS Code](editors.md#debug-in-vs-code).
 
 | Option | Difference |
 | --- | --- |

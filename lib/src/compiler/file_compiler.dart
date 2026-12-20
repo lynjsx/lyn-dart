@@ -7,6 +7,7 @@ import '../core/json_util.dart';
 import 'analyzer.dart';
 import 'component_compiler.dart';
 import 'dart_emitter.dart';
+import 'js_source_map.dart';
 
 class CompiledFile {
   final String file;
@@ -89,6 +90,25 @@ class FileCompiler {
       className: className,
       extraServerFns: extraServerFns,
     );
+  }
+
+  /// The JavaScript of the components of [cf] that have handlers, with source maps, for `lynd serve`: [JsSourceMap].
+  static Map<String, String> withSourceMaps(
+    CompiledFile cf,
+    String source, {
+    Set<String> extraServerFns = const {},
+    Set<String> guardedComponents = const {},
+  }) {
+    if (!JsSourceMap.usable(source) || cf.jsComponents.values.every((js) => js.isEmpty)) return const {};
+    final emitted =
+        DartEmitter(Analyzer(source, cf.file).analyze(), cf.className, serverFns: extraServerFns, guarded: guardedComponents, marks: true)
+            .emit();
+    return {
+      for (final MapEntry(key: name, value: c) in emitted.components.entries)
+        if (JsSourceMap.finish(c.js, cf.jsComponents[name]!, component: name, file: cf.file, source: source, functions: c.marked)
+            case final js?)
+          name: js,
+    };
   }
 
   static List<int> buildLineMap(List<LineMark> marks, String dartCode) {
