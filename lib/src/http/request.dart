@@ -107,11 +107,18 @@ class LynRequest {
     req.headers.forEach((name, values) {
       hdrs[name.toLowerCase()] = values.join(', ');
     });
+    // V-08: only multipart uploads may use the full 50 MB budget. Every other
+    // request (JSON, form, GET/HEAD, 404s) is capped at maxRpcBodyBytes so an
+    // unauthenticated flood cannot buffer 50 MB of RAM per connection before
+    // routing. The RPC handler still enforces its own 1 MB limit downstream.
+    final ct = (hdrs['content-type'] ?? '').toLowerCase();
+    final effectiveMax =
+        ct.contains('multipart/form-data') ? maxUploadBytes : maxRpcBodyBytes;
     final builder = BytesBuilder(copy: false);
     var total = 0;
     await for (final chunk in req.cast<List<int>>()) {
       total += chunk.length;
-      if (total > maxUploadBytes) {
+      if (total > effectiveMax) {
         throw const HttpException(413, 'Payload Too Large');
       }
       builder.add(chunk);
@@ -336,7 +343,10 @@ class LynRequest {
     if (boundary.isEmpty) return;
 
     final delim = utf8.encode('--$boundary');
-    final positions = _findAllBytes(bodyBytes, delim);
+    // V-08: stop scanning once we have more boundaries than we will ever parse,
+    // so a body packed with millions of tiny `--a` boundaries cannot allocate a
+    // huge offset list (and stall) before the maxMultipartParts cap below.
+    final positions = _findAllBytes(bodyBytes, delim, maxMatches: maxMultipartParts + 2);
     var partCount = 0;
 
     for (var i = 0; i + 1 < positions.length; i++) {
@@ -472,13 +482,15 @@ class LynRequest {
     return -1;
   }
 
-  static List<int> _findAllBytes(Uint8List haystack, List<int> needle) {
+  static List<int> _findAllBytes(Uint8List haystack, List<int> needle,
+      {int? maxMatches}) {
     final out = <int>[];
     var p = 0;
     while (p <= haystack.length - needle.length) {
       final idx = _findBytes(haystack, needle, p);
       if (idx < 0) break;
       out.add(idx);
+      if (maxMatches != null && out.length >= maxMatches) break;
       p = idx + needle.length;
     }
     return out;

@@ -42,6 +42,41 @@ class Session {
   static final Map<String, SessionData> _store = {};
   static int maxLifetimeSeconds = 7200; // 2 hours
   static Directory? _directory;
+
+  /// V-09: hard cap on resident sessions. Every anonymous SSR page load mints a
+  /// CSRF-only session, so a flood of cookie-less `GET /` requests would
+  /// otherwise grow `_store` (and the session directory) without bound. We
+  /// sweep expired sessions at runtime (not only at startup) and evict the
+  /// oldest-inserted once over the cap (disk-persisted ones remain reloadable).
+  static int maxSessions = 50000;
+  static int _lastSweepMs = 0;
+
+  static void _sweepAndCap() {
+    final cutoff =
+        DateTime.now().toUtc().subtract(Duration(seconds: maxLifetimeSeconds));
+    // Cheap, every call (as the old _pruneExpired did).
+    _store.removeWhere((_, s) => s.lastAccess.isBefore(cutoff));
+    // Disk scan is throttled to at most once per 30s.
+    final nowMs = DateTime.now().toUtc().millisecondsSinceEpoch;
+    if (nowMs - _lastSweepMs >= 30000) {
+      _lastSweepMs = nowMs;
+      final dir = _directory;
+      if (dir != null && dir.existsSync()) {
+        for (final f in dir.listSync().whereType<File>()) {
+          if (f.path.endsWith('.session') &&
+              f.lastModifiedSync().isBefore(cutoff)) {
+            try {
+              f.deleteSync();
+            } catch (_) {}
+          }
+        }
+      }
+    }
+    // Hard cap: evict oldest-inserted once over the limit.
+    while (_store.length > maxSessions && _store.isNotEmpty) {
+      _store.remove(_store.keys.first);
+    }
+  }
   static SessionStore? _shared;
   static const String _atKey = '_lyn_at';
 
@@ -141,7 +176,7 @@ class Session {
   ) async {
     final shared = _shared;
     if (shared != null) return _runShared(shared, request, fn);
-    _pruneExpired();
+    _sweepAndCap();
     final rawId = request.cookie(cookieName);
     SessionData? existing;
     if (rawId != null && _validId(rawId)) {
@@ -164,7 +199,8 @@ class Session {
 
     // A new session with nothing but the token of the page in it isn't worth one in an answer that caches may share: they
     // would hand out its cookie to everybody
-    final cacheable = RegExp(r'\bpublic\b|\bs-maxage\b').hasMatch(response.header('cache-control') ?? '');
+    final cacheable = RegExp(r'\bpublic\b|\bs-maxage\b', caseSensitive: false)
+        .hasMatch(response.header('cache-control') ?? '');
     if (isNew && cacheable && sess.data.keys.every((k) => k == _csrfKey)) {
       _store.remove(sess.id);
       return response;
@@ -212,7 +248,8 @@ class Session {
 
     final response = await runZoned(fn, zoneValues: {_zoneKey: sess});
 
-    final cacheable = RegExp(r'\bpublic\b|\bs-maxage\b').hasMatch(response.header('cache-control') ?? '');
+    final cacheable = RegExp(r'\bpublic\b|\bs-maxage\b', caseSensitive: false)
+        .hasMatch(response.header('cache-control') ?? '');
     try {
       for (final old in sess._ended) {
         await store.delete(sha256Hex(old));
@@ -281,13 +318,6 @@ class Session {
 
   static bool _validId(String id) =>
       id.length >= 32 && id.length <= 128 && RegExp(r'^[a-fA-F0-9]+$').hasMatch(id);
-
-  static void _pruneExpired() {
-    final cutoff = DateTime.now()
-        .toUtc()
-        .subtract(Duration(seconds: maxLifetimeSeconds));
-    _store.removeWhere((_, s) => s.lastAccess.isBefore(cutoff));
-  }
 
   static String get id => current.id;
 

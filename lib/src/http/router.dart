@@ -222,13 +222,28 @@ class LynRouter {
     ));
   }
 
+  /// V-15: malformed percent-encoding (e.g. `%FF`) makes `Uri.decodeComponent`
+  /// throw `ArgumentError`. Decoding must never throw out of route matching —
+  /// it runs again inside the error handler's `_routeOf`, which would raise a
+  /// second, uncaught exception (leaking raw errors and bypassing
+  /// SecurityHeaders). Fall back to the raw segment instead.
+  static String _decodeParam(String raw) {
+    try {
+      return Uri.decodeComponent(raw);
+    } catch (_) {
+      // ArgumentError (malformed `%`) or FormatException (e.g. `%FF` is not
+      // valid UTF-8) — fall back to the raw segment rather than throw.
+      return raw;
+    }
+  }
+
   RouteMatch<PageRoute>? matchPage(String path) {
     for (final r in pages) {
       final m = r.regex.firstMatch(path);
       if (m == null) continue;
       final params = <String, String>{};
       for (var i = 0; i < r.paramNames.length; i++) {
-        params[r.paramNames[i]] = Uri.decodeComponent(m.group(i + 1) ?? '');
+        params[r.paramNames[i]] = _decodeParam(m.group(i + 1) ?? '');
       }
       return RouteMatch(r, params);
     }
@@ -245,7 +260,7 @@ class LynRouter {
       if (r.methods.contains(upper) || (upper == 'HEAD' && r.methods.contains('GET'))) {
         final params = <String, String>{};
         for (var i = 0; i < r.paramNames.length; i++) {
-          params[r.paramNames[i]] = Uri.decodeComponent(m.group(i + 1) ?? '');
+          params[r.paramNames[i]] = _decodeParam(m.group(i + 1) ?? '');
         }
         return (RouteMatch(r, params), allowed.toList());
       }

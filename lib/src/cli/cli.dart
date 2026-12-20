@@ -373,6 +373,7 @@ LynNode HomePage() {
     final HttpServer server;
     try {
       server = await HttpServer.bind(host, port);
+      server.idleTimeout = const Duration(seconds: 30); // V-08
     } on SocketException catch (e) {
       err.writeln("Can't listen on $host:$port: ${e.osError?.message ?? e.message}. Choose another port with --port.");
       project.dispose(); // its worker would keep the command alive

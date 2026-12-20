@@ -159,7 +159,10 @@ class Page {
   static bool _hasControlChars(String s) {
     for (var i = 0; i < s.length; i++) {
       final c = s.codeUnitAt(i);
-      if (c == 0 || c == 10 || c == 13 || (c < 32 && c != 9)) return true;
+      // Reject ALL C0 control chars (incl. TAB) and DEL (V-04): browsers strip
+      // TAB/CR/LF while parsing URLs, so `/\t/evil` would become `//evil` and
+      // `java\tscript:` would slip past the scheme check.
+      if (c < 0x20 || c == 0x7f) return true;
     }
     return false;
   }
