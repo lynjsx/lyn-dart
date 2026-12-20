@@ -29,6 +29,8 @@ class JsxParser {
   final String _file;
   final List<JsxNode> _nodes = [];
   int _pos = 0;
+  int _depth = 0;
+  static const int _maxDepth = 256; // V-24: bound nesting to avoid StackOverflow
 
   JsxParser(this._src, [this._file = '<eval>']);
 
@@ -213,6 +215,17 @@ class JsxParser {
   JsxElement _parseElement() {
     final startPos = _pos;
     final loc = _locAt(startPos);
+    if (++_depth > _maxDepth) {
+      throw CompileError('JSX nesting too deep (max $_maxDepth)', _file, loc.$1, loc.$2);
+    }
+    try {
+      return _parseElementInner(startPos, loc);
+    } finally {
+      _depth--;
+    }
+  }
+
+  JsxElement _parseElementInner(int startPos, (int, int) loc) {
     _expect('<');
 
     // Fragment <>...</>

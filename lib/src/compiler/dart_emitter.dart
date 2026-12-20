@@ -172,7 +172,7 @@ class DartEmitter {
     for (final pa in comp.permissions) {
       if (pa.enforce) {
         sb.writeln(
-          '    if (!isAllowed(${LynJson.quote(pa.key)})) return ${pa.fallback.isEmpty ? 'LynNode.empty' : 'LynNode(${LynJson.quote(pa.fallback)})'};',
+          '    if (!isAllowed(${LynJson.dartQuote(pa.key)})) return ${pa.fallback.isEmpty ? 'LynNode.empty' : 'LynNode(${LynJson.dartQuote(pa.fallback)})'};',
         );
       }
     }
@@ -186,7 +186,7 @@ class DartEmitter {
         continue;
       }
       final defExpr = p.defaultExpr ?? _defaultForType(p.type);
-      sb.writeln('    final ${p.type} ${p.name} = prop<${p.type}>(__p, ${LynJson.quote(p.name)}, $defExpr);');
+      sb.writeln('    final ${p.type} ${p.name} = prop<${p.type}>(__p, ${LynJson.dartQuote(p.name)}, $defExpr);');
     }
     for (final line in compiled.before) {
       sb.writeln('    $line');
@@ -239,7 +239,7 @@ class DartEmitter {
         if (a.name != 'permission' && !a.isEvent) attrEntry(a),
     ];
     return ifAllowed(
-        el, 'Html.element(${LynJson.quote(el.tag)}, <String, dynamic>{${attrs.join(', ')}}, [${el.children.map(staticNode).join(', ')}])');
+        el, 'Html.element(${LynJson.dartQuote(el.tag)}, <String, dynamic>{${attrs.join(', ')}}, [${el.children.map(staticNode).join(', ')}])');
   }
 
   String textNode(JsxText node) => 'LynNode(${LynJson.dartQuote(HtmlEscape.escapeText(decodeEntities(node.text)))})';
@@ -249,17 +249,17 @@ class DartEmitter {
     for (final a in el.attrs) {
       if (a.name == 'permission' || a.name == 'key') continue;
       if (a.isBoolShorthand) {
-        propsParts.add('${LynJson.quote(a.name)}: true');
+        propsParts.add('${LynJson.dartQuote(a.name)}: true');
       } else if (a.isExpr) {
-        propsParts.add('${LynJson.quote(a.name)}: ${attrCode(a)}');
+        propsParts.add('${LynJson.dartQuote(a.name)}: ${attrCode(a)}');
       } else {
-        propsParts.add('${LynJson.quote(a.name)}: ${LynJson.dartQuote(a.value ?? '')}');
+        propsParts.add('${LynJson.dartQuote(a.name)}: ${LynJson.dartQuote(a.value ?? '')}');
       }
     }
     if (el.children.isNotEmpty) {
       propsParts.add("'children': Html.fragment([${el.children.map(child).join(', ')}])");
     }
-    return ifAllowed(el, 'renderComponent(${LynJson.quote(el.tag)}, <String, dynamic>{${propsParts.join(', ')}})');
+    return ifAllowed(el, 'renderComponent(${LynJson.dartQuote(el.tag)}, <String, dynamic>{${propsParts.join(', ')}})');
   }
 
   /// The Dart of an attribute's `{...}`.
@@ -267,8 +267,8 @@ class DartEmitter {
 
   /// `"class": "card"`: an attribute as the server writes it.
   String attrEntry(JsxAttr a) {
-    if (a.isBoolShorthand) return '${LynJson.quote(a.name)}: true';
-    if (a.isExpr) return '${LynJson.quote(a.name)}: ${attrCode(a)}';
+    if (a.isBoolShorthand) return '${LynJson.dartQuote(a.name)}: true';
+    if (a.isExpr) return '${LynJson.dartQuote(a.name)}: ${attrCode(a)}';
     return '${LynJson.dartQuote(a.name)}: ${LynJson.dartQuote(decodeEntities(a.value ?? ''))}';
   }
 
@@ -280,7 +280,7 @@ class DartEmitter {
       call = "(mayRender('${el.tag}') ? $call : renderComponent('${el.tag}'))";
     }
     if (permission == null || permission.value == null) return call;
-    final key = permission.isExpr ? attrCode(permission) : LynJson.quote(permission.value!);
+    final key = permission.isExpr ? attrCode(permission) : LynJson.dartQuote(permission.value!);
     return '(isAllowed($key) ? $call : LynNode.empty)';
   }
 

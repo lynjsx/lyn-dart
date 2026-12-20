@@ -22,8 +22,14 @@ class Cors implements LynMiddleware {
 
   String? _matchOrigin(String? reqOrigin) {
     if (reqOrigin == null || reqOrigin.isEmpty) return null;
+    // V-05: never reflect the opaque `Origin: null` (sandboxed iframe, data:,
+    // file:) — it is not a trustworthy origin.
+    if (reqOrigin.toLowerCase() == 'null') return null;
     if (origins.contains('*')) {
-      return credentials ? reqOrigin : '*';
+      // V-05: a wildcard with credentials must NOT reflect arbitrary origins
+      // alongside Access-Control-Allow-Credentials: true. Fail closed.
+      if (credentials) return null;
+      return '*';
     }
     for (final o in origins) {
       if (o == reqOrigin) return reqOrigin;
@@ -33,6 +39,13 @@ class Cors implements LynMiddleware {
 
   @override
   Future<LynResponse> handle(LynRequest request, NextHandler next) async {
+    // V-05: never attach CORS headers to internal framework endpoints — the
+    // Admin Console and Live stream must not be reachable cross-origin via a
+    // global Cors() an app happens to add.
+    final p = request.path;
+    if (p == '/_lyn/live' || p.startsWith('/_lyn/admin')) {
+      return next(request);
+    }
     final reqOrigin = request.header('origin');
     final allowed = _matchOrigin(reqOrigin);
 

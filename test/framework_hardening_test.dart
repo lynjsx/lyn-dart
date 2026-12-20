@@ -1,6 +1,10 @@
-/// Regression tests for the framework hardening fixes V-04, V-07, V-13, V-16
-/// (from the feedback1.md white-box audit verification).
+/// Regression tests for the framework hardening fixes from the feedback1.md
+/// white-box audit verification: V-04/V-07/V-13/V-15/V-16 (round 1) and
+/// V-02/V-11/V-12/V-20 (round 2).
 library;
+
+import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:lyn_dart/lyn_dart.dart';
 import 'harness.dart';
@@ -73,6 +77,105 @@ void registerFrameworkHardeningTests() {
       // A well-formed param still decodes normally.
       final m3 = router.matchPage('/products/a%20b');
       expect(m3!.params['sku'], 'a b');
+    });
+  });
+
+  group('Framework hardening round 2 (feedback1 V-02/V-11/V-12/V-20)', () {
+    test('V-02: Html.attribute drops tag-breaking / smuggled attribute names', () {
+      // Leading-space smuggling past the on*/srcdoc checks.
+      expect(Html.attribute(' onclick', 'x'), '');
+      expect(Html.attribute(' srcdoc', '<x>'), '');
+      // Tag breakout via '>' or quotes.
+      expect(Html.attribute('x><svg', '1'), '');
+      expect(Html.attribute('a"b', '1'), '');
+      expect(Html.attribute('a b', '1'), '');
+      // A clean name still renders.
+      expect(Html.attribute('data-id', '7'), ' data-id="7"');
+      expect(Html.attribute('class', 'card'), ' class="card"');
+    });
+
+    test('V-02: safeUrl blocks scriptable data: URLs and <object data>', () {
+      // data:image/svg+xml is scriptable -> blocked even on an image attr.
+      expect(Html.safeUrl('data:image/svg+xml,<svg onload=alert(1)>', 'src'),
+          'about:blank');
+      // data:text/html on any attr -> blocked.
+      expect(Html.safeUrl('data:text/html,<script>alert(1)</script>', 'src'),
+          'about:blank');
+      // Raster data: on an image attr is still allowed.
+      final png = 'data:image/png;base64,iVBORw0KGgo=';
+      expect(Html.safeUrl(png, 'src'), png);
+      // <object data={...}> now runs through safeUrl (data is a URL attr).
+      expect(Html.attribute('data', 'javascript:alert(1)'),
+          ' data="about:blank"');
+      // A normal https URL is untouched.
+      expect(Html.safeUrl('https://example.com/a.png', 'src'),
+          'https://example.com/a.png');
+    });
+
+    test('V-11: isPublicAddress rejects loopback/private/metadata/mapped', () {
+      bool pub(String s) => Outbound.isPublicAddress(InternetAddress(s));
+      expectFalse(pub('127.0.0.1'), 'loopback');
+      expectFalse(pub('169.254.169.254'), 'cloud metadata');
+      expectFalse(pub('10.0.0.5'), 'RFC1918 10/8');
+      expectFalse(pub('172.16.4.4'), 'RFC1918 172.16/12');
+      expectFalse(pub('192.168.1.1'), 'RFC1918 192.168/16');
+      expectFalse(pub('100.100.0.1'), 'CGNAT 100.64/10');
+      expectFalse(pub('::1'), 'IPv6 loopback');
+      expectFalse(pub('::ffff:127.0.0.1'), 'IPv4-mapped loopback');
+      expectFalse(pub('fd00::1'), 'IPv6 ULA');
+      expectTrue(pub('8.8.8.8'), 'public IPv4');
+      expectTrue(pub('2606:4700:4700::1111'), 'public IPv6');
+    });
+
+    test('V-11: Outbound.send refuses blocked destinations before connecting',
+        () async {
+      await expectThrowsAsync<OutboundBlocked>(
+          () => Outbound.send('GET', 'http://127.0.0.1/'));
+      await expectThrowsAsync<OutboundBlocked>(
+          () => Outbound.send('GET', 'http://169.254.169.254/latest/meta-data/'));
+      await expectThrowsAsync<OutboundBlocked>(
+          () => Outbound.send('GET', 'http://[::ffff:127.0.0.1]/'));
+    });
+
+    test('V-12: runWithMeshUser binds the user via zone, not the session', () async {
+      final user = {'id': 'svc-caller', 'name': 'Mesh'};
+      await Auth.runWithMeshUser(user, () async {
+        expect(Auth.user(), user);
+        expectTrue(Auth.check());
+      });
+      // The forwarded user must NOT have been written into the session store.
+      expectFalse(Session.has('_lyn_auth_user'),
+          'mesh user must not persist into the session (V-12)');
+    });
+
+    test('V-12: ServiceAuth.allowedCallers parses the env allow-list', () {
+      // Env.get prefers Platform.environment; this var is unset there in tests,
+      // so Env.set takes effect.
+      Env.set('LYN_SERVICE_ALLOWED_CALLERS', '');
+      expect(ServiceAuth.allowedCallers(), null);
+      Env.set('LYN_SERVICE_ALLOWED_CALLERS', ' billing , orders ,');
+      final set = ServiceAuth.allowedCallers();
+      expectTrue(set != null && set.contains('billing') && set.contains('orders'),
+          'allow-list should be trimmed and split');
+      expectFalse(set!.contains(''), 'empty entries dropped');
+      // Neutralise so the allow-list does not leak into later tests.
+      Env.set('LYN_SERVICE_ALLOWED_CALLERS', '');
+    });
+
+    test('V-20: sniffMime catches comment-padded / BOM-prefixed active markup', () {
+      Uint8List b(String s) => Uint8List.fromList(s.codeUnits);
+      // Comment before an SVG.
+      expect(UploadedFile.sniffMime(b('<!-- x --><svg onload=1>')), 'image/svg+xml');
+      // BOM before an HTML body tag.
+      expect(UploadedFile.sniffMime(b('\uFEFF<body onload=1>')), 'text/html');
+      // <html> must not be accepted as client-claimed text/csv.
+      expect(UploadedFile.sniffMime(b('<html><body>x'), fallback: 'text/csv'),
+          'text/html');
+      // A genuine CSV is still text/csv.
+      expect(UploadedFile.sniffMime(b('a,b,c\n1,2,3\n'), fallback: 'text/csv'),
+          'text/csv');
+      // PHP still detected.
+      expect(UploadedFile.sniffMime(b('<?php echo 1;')), 'application/x-httpd-php');
     });
   });
 }

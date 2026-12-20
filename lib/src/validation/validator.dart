@@ -224,14 +224,22 @@ class Validator {
             final parts = param.split(',');
             final table = parts[0].trim();
             final col = parts.length > 1 ? parts[1].trim() : field;
-            if (Db.hasConnection && Db.table(table).where(col, value).exists()) {
+            // V-24: fail closed — a DB rule must never silently pass when no
+            // database is connected.
+            if (!Db.hasConnection) {
+              throw StateError('Validator rule "unique" requires an active database connection');
+            }
+            if (Db.table(table).where(col, value).exists()) {
               fieldErrors.add('The $field has already been taken.');
             }
           case 'exists':
             final parts = param.split(',');
             final table = parts[0].trim();
             final col = parts.length > 1 ? parts[1].trim() : field;
-            if (Db.hasConnection && !Db.table(table).where(col, value).exists()) {
+            if (!Db.hasConnection) {
+              throw StateError('Validator rule "exists" requires an active database connection');
+            }
+            if (!Db.table(table).where(col, value).exists()) {
               fieldErrors.add('The selected $field does not exist.');
             }
         }

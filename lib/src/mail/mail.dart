@@ -310,14 +310,20 @@ class LogMailTransport implements MailTransport {
   @override
   Future<void> send(MailMessage message) async {
     final f = File(filePath);
+    // V-20: lock the file to 0600 the moment it is created (before any mail body
+    // is written), and never spawn chmod again on subsequent appends.
+    final isNew = !f.existsSync();
+    if (isNew) {
+      f.createSync();
+      if (!Platform.isWindows) {
+        try {
+          Process.runSync('chmod', ['600', f.path]);
+        } catch (_) {}
+      }
+    }
     final entry = '=== MAIL ${DateTime.now().toUtc().toIso8601String()} ===\n'
         '${message.toMime()}\n';
     await f.writeAsString(entry, mode: FileMode.append, flush: true);
-    if (!Platform.isWindows) {
-      try {
-        Process.runSync('chmod', ['600', f.path]);
-      } catch (_) {}
-    }
   }
 }
 
@@ -517,6 +523,7 @@ class HttpApiMailTransport implements MailTransport {
       final res = await OutboundHttp.send(
         method: 'POST',
         url: endpointOverride ?? 'https://api.resend.com/emails',
+        allowPrivateNetwork: true, // operator-configured mail endpoint may be internal (V-11)
         headers: {
           'Authorization': 'Bearer $apiKey',
           'Content-Type': 'application/json',
@@ -543,6 +550,7 @@ class HttpApiMailTransport implements MailTransport {
       final res = await OutboundHttp.send(
         method: 'POST',
         url: endpointOverride ?? 'https://api.postmarkapp.com/email',
+        allowPrivateNetwork: true, // operator-configured mail endpoint may be internal (V-11)
         headers: {
           'X-Postmark-Server-Token': apiKey,
           'Content-Type': 'application/json',
@@ -586,6 +594,7 @@ class HttpApiMailTransport implements MailTransport {
       final res = await OutboundHttp.send(
         method: 'POST',
         url: endpointOverride ?? 'https://api.mailgun.net/v3/$dom/messages',
+        allowPrivateNetwork: true, // operator-configured mail endpoint may be internal (V-11)
         headers: {
           'Authorization': 'Basic $basic',
           'Content-Type': type,

@@ -122,19 +122,42 @@ class UploadedFile {
     if (data.length >= 12 && String.fromCharCodes(data.sublist(4, 8)) == 'ftyp') {
       return 'video/mp4';
     }
-    // Check text-based active types (HTML/SVG/PHP) so they can never masquerade as safe text/images
-    final sampleLen = data.length < 512 ? data.length : 512;
+    // Check text-based active types (HTML/SVG/PHP) so they can never masquerade as safe text/images.
+    // V-20: scan a larger prefix (4 KB), strip a UTF-8/UTF-16 BOM and leading HTML
+    // comments, and look for active markup anywhere in it (not just at offset 0),
+    // so `<!-- x --><svg onload>`, `\uFEFF<body onload>` and comment-padded SVG are caught.
+    final sampleLen = data.length < 4096 ? data.length : 4096;
     if (sampleLen > 0) {
-      final head = utf8.decode(data.sublist(0, sampleLen), allowMalformed: true).trimLeft().toLowerCase();
+      var raw = utf8.decode(data.sublist(0, sampleLen), allowMalformed: true);
+      // Strip a leading BOM (U+FEFF survives malformed UTF-16 decodes too).
+      if (raw.isNotEmpty && raw.codeUnitAt(0) == 0xFEFF) raw = raw.substring(1);
+      var head = raw.trimLeft().toLowerCase();
+      // Strip leading HTML comments so `<!-- ... --><svg>` is not read as plain text.
+      var guard = 0;
+      while (head.startsWith('<!--') && guard++ < 64) {
+        final end = head.indexOf('-->');
+        if (end < 0) break;
+        head = head.substring(end + 3).trimLeft();
+      }
       if (head.startsWith('<?php') || head.startsWith('<?=')) {
         return 'application/x-httpd-php';
       }
-      if (head.startsWith('<svg') || (head.startsWith('<?xml') && head.contains('<svg'))) {
+      // SVG anywhere in the sample (covers `<?xml ...?>` and comment padding before it).
+      if (head.startsWith('<svg') || head.contains('<svg')) {
         return 'image/svg+xml';
       }
-      if (head.startsWith('<!doctype html') ||
+      // Any active HTML markup in the sample → treat as HTML, never as text/csv/plain.
+      const htmlSignatures = [
+        '<!doctype html', '<html', '<head', '<body', '<script', '<iframe',
+        '<object', '<embed', '<img', '<svg', '<a ', '<base', '<link', '<meta',
+      ];
+      final looksHtml = head.startsWith('<!doctype html') ||
           head.startsWith('<html') ||
-          head.startsWith('<script')) {
+          head.startsWith('<head') ||
+          head.startsWith('<body') ||
+          head.startsWith('<script') ||
+          htmlSignatures.any(head.contains);
+      if (looksHtml) {
         return 'text/html';
       }
       // Check if mostly printable UTF-8 text
@@ -150,7 +173,9 @@ class UploadedFile {
         if ((head.startsWith('{') || head.startsWith('[')) && fallback.contains('json')) {
           return 'application/json';
         }
-        if (fallback == 'text/csv') return 'text/csv';
+        // V-20: never honour a client-supplied text/csv when markup is present
+        // (handled above — reaching here means no `<tag` was found).
+        if (fallback == 'text/csv' && !head.contains('<')) return 'text/csv';
         return 'text/plain';
       }
     }

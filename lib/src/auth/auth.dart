@@ -80,6 +80,10 @@ class Auth {
     try {
       final salt = base64UrlDecodeNoPad(parts[3]);
       final expected = base64UrlDecodeNoPad(parts[4]);
+      // V-21: a corrupted hash like `pbkdf2$sha256$1000$$` would decode to an
+      // empty salt+key, and timingSafeEqualsBytes([], []) is true for ANY
+      // password. Require sane lengths.
+      if (salt.length < 8 || expected.length < 16) return false;
       final actual = pbkdf2HmacSha256(utf8.encode(password), salt, iter, expected.length);
       return timingSafeEqualsBytes(actual, expected);
     } catch (_) {
@@ -173,8 +177,13 @@ class Auth {
     final claims = _decodeUnverified(token);
     if (claims == null) return;
     final jti = claims['jti']?.toString();
-    final exp = (claims['exp'] as num?)?.toInt() ??
-        (DateTime.now().toUtc().millisecondsSinceEpoch ~/ 1000 + 3600);
+    final nowSec = DateTime.now().toUtc().millisecondsSinceEpoch ~/ 1000;
+    var exp = (claims['exp'] as num?)?.toInt() ?? (nowSec + 3600);
+    // V-06: clamp the stored expiry so a forged far-future `exp` can't keep a
+    // revocation entry alive for decades (it is pruned once past expiry).
+    final maxExp = nowSec + 30 * 24 * 3600; // 30 days
+    if (exp > maxExp) exp = maxExp;
+    if (exp < nowSec) exp = nowSec + 60;
     if (jti != null && jti.isNotEmpty) {
       _revocations.revokeJti(jti, exp);
     }
@@ -216,6 +225,11 @@ class Auth {
 
     // The user a test acts as: see AppTester.actingAs. (Only code can set an attribute, never a request from outside.)
     dynamic resolvedUser = request.attributes[actingAsAttribute];
+    // V-06: only the token that actually verified may be bound into the zone.
+    // Otherwise logout() would feed an unverified/forged Bearer string to
+    // revokeToken(), letting an unauthenticated caller flood the revocation
+    // store with forged jti/exp or revoke a victim's jti.
+    String? verifiedToken;
     if (resolvedUser == null && rawToken != null && rawToken.isNotEmpty) {
       try {
         final claims = verifyToken(
@@ -224,6 +238,7 @@ class Auth {
           expectedAudience: audience,
         );
         if (claims != null) {
+          verifiedToken = rawToken;
           resolvedUser = _userResolver != null && claims['sub'] != null
               ? _userResolver!(claims['sub'])
               : claims;
@@ -235,7 +250,7 @@ class Auth {
       fn,
       zoneValues: {
         _statelessUserZoneKey: resolvedUser,
-        _statelessTokenZoneKey: rawToken,
+        _statelessTokenZoneKey: verifiedToken,
       },
     );
   }
@@ -258,7 +273,14 @@ class Auth {
     final hash = candidate is Map
         ? (candidate['password_hash'] ?? candidate['password'] ?? '').toString()
         : '';
-    if (hash.isEmpty || !verifyPassword(password, hash)) {
+    if (hash.isEmpty) {
+      // V-21: an OAuth-only / passwordless account would otherwise return in
+      // microseconds, revealing (by timing) which emails are SSO-only. Burn
+      // the same PBKDF2 time as a normal failed verify.
+      verifyDummyPassword(password);
+      return false;
+    }
+    if (!verifyPassword(password, hash)) {
       return false;
     }
     if (needsRehash(hash) && onRehash != null) {
@@ -278,6 +300,13 @@ class Auth {
     Session.put(_sessionUserKey, user);
     Permissions.clearCache();
   }
+
+  /// Runs [fn] with [user] as the authenticated user for the duration of the
+  /// call, via a request-scoped zone — without touching the session store or
+  /// emitting a Set-Cookie. Used for forwarded service-mesh RPCs so a mesh call
+  /// does not leak a persistent session entry per request (V-12).
+  static Future<R> runWithMeshUser<R>(dynamic user, Future<R> Function() fn) =>
+      runZoned(fn, zoneValues: {_statelessUserZoneKey: user});
 
   static void actingAs(dynamic user) {
     if (user == null) {

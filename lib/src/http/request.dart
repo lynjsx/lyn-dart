@@ -105,15 +105,19 @@ class LynRequest {
   static Future<LynRequest> fromHttpRequest(HttpRequest req) async {
     final hdrs = <String, String>{};
     req.headers.forEach((name, values) {
-      hdrs[name.toLowerCase()] = values.join(', ');
+      final lower = name.toLowerCase();
+      // V-17: multiple Cookie header fields (HTTP/2) must rejoin with '; ',
+      // not ', ', or the boundary cookie value is corrupted.
+      hdrs[lower] = values.join(lower == 'cookie' ? '; ' : ', ');
     });
     // V-08: only multipart uploads may use the full 50 MB budget. Every other
     // request (JSON, form, GET/HEAD, 404s) is capped at maxRpcBodyBytes so an
     // unauthenticated flood cannot buffer 50 MB of RAM per connection before
     // routing. The RPC handler still enforces its own 1 MB limit downstream.
-    final ct = (hdrs['content-type'] ?? '').toLowerCase();
+    final ctEssence =
+        (hdrs['content-type'] ?? '').toLowerCase().split(';').first.trim();
     final effectiveMax =
-        ct.contains('multipart/form-data') ? maxUploadBytes : maxRpcBodyBytes;
+        ctEssence == 'multipart/form-data' ? maxUploadBytes : maxRpcBodyBytes;
     final builder = BytesBuilder(copy: false);
     var total = 0;
     await for (final chunk in req.cast<List<int>>()) {
@@ -275,10 +279,17 @@ class LynRequest {
 
   String get contentType => (header('content-type') ?? '').toLowerCase();
 
-  bool get isJson =>
-      contentType.contains('application/json') || contentType.contains('+json');
+  /// The MIME essence only (before any `;` parameters), per WHATWG Fetch.
+  /// V-03: CORS-safelisted types are judged on the essence, so matching the
+  /// full header with `contains` let `text/plain; x=application/json` pass the
+  /// JSON check with no preflight and bypass the endpoint CSRF guard.
+  String get mediaType => contentType.split(';').first.trim();
 
-  bool get isMultipart => contentType.contains('multipart/form-data');
+  bool get isJson =>
+      mediaType == 'application/json' ||
+      (mediaType.contains('/') && mediaType.endsWith('+json'));
+
+  bool get isMultipart => mediaType == 'multipart/form-data';
 
   dynamic json({int maxDepth = 64}) {
     if (bodyBytes.isEmpty) return null;
@@ -315,6 +326,9 @@ class LynRequest {
       final originUri = Uri.tryParse(origin);
       final host = (header('host') ?? '').trim().toLowerCase();
       if (originUri == null || host.isEmpty) return true;
+      // V-17: a scheme mismatch (http Origin against an https server) is
+      // cross-site, not same-origin.
+      if ((originUri.scheme == 'https') != isHttps) return true;
       final originHost = _hostWithPort(originUri);
       final normHost = _normalizeHost(host, originUri.scheme);
       if (originHost != normHost) return true;
@@ -328,7 +342,7 @@ class LynRequest {
     _formFields = <String, String>{};
     _files = <String, UploadedFile>{};
 
-    if (contentType.contains('application/x-www-form-urlencoded')) {
+    if (mediaType == 'application/x-www-form-urlencoded') {
       try {
         _formFields!.addAll(Uri.splitQueryString(body));
       } catch (_) {}
@@ -424,7 +438,10 @@ class LynRequest {
       if (eq <= 0) continue;
       final k = part.substring(0, eq).trim();
       final v = part.substring(eq + 1).trim();
-      if (k.isNotEmpty) {
+      // V-17: first-wins. Browsers list more-specific-Path cookies first, so a
+      // less-specific parent-domain cookie set by a sibling subdomain must not
+      // override a host-only cookie (cookie tossing / session fixation).
+      if (k.isNotEmpty && !out.containsKey(k)) {
         try {
           out[k] = Uri.decodeComponent(v);
         } catch (_) {

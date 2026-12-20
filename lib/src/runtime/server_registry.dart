@@ -154,6 +154,9 @@ class ServerRegistry {
     // Isolated microservice node verification (H-18, findings #7, #10, #16)
     var effectiveReq = request;
     final selfSvc = Mesh.selfName();
+    // V-12: the forwarded mesh user is bound into a request-scoped zone around
+    // the invocation (see below) instead of mutating the session store.
+    dynamic meshUser;
     if (selfSvc != null) {
       final authHdr = request.header('authorization') ?? '';
       if (!authHdr.toLowerCase().startsWith('bearer ')) {
@@ -167,6 +170,9 @@ class ServerRegistry {
           token: authHdr.substring(7).trim(),
           expectedTargetService: selfSvc,
           rawBody: request.bodyText,
+          // V-12: honour LYN_SERVICE_ALLOWED_CALLERS so one shared key cannot
+          // let an unlisted peer reach this node.
+          allowedCallers: ServiceAuth.allowedCallers(),
         );
         if (claims.clientIp != null && claims.clientIp!.isNotEmpty) {
           effectiveReq = LynRequest(
@@ -185,9 +191,7 @@ class ServerRegistry {
             verifiedMeshClientIp: claims.clientIp,
           );
         }
-        if (claims.user != null) {
-          Auth.actingAs(claims.user);
-        }
+        meshUser = claims.user;
       } on RpcError catch (e) {
         return LynResponse.json({'ok': false, 'error': e.message}, status: e.status);
       }
@@ -200,47 +204,54 @@ class ServerRegistry {
       return LynResponse.json({'ok': false, 'error': 'Invalid JSON payload: ${e.message}'}, status: 400);
     }
 
-    // Batched call `{batch: [...]}`
-    if (body['batch'] is List) {
-      final batch = body['batch'] as List;
-      if (batch.length > maxBatch) {
-        return LynResponse.json(
-          {'ok': false, 'error': 'RPC batch exceeds maximum of $maxBatch calls'},
-          status: 400,
-        );
-      }
-      final results = <Map<String, dynamic>>[];
-      for (final item in batch) {
-        if (item is! Map) {
-          results.add({'ok': false, 'status': 400, 'error': 'Invalid batch item'});
-          continue;
+    // The actual dispatch, run below under the forwarded mesh user's zone (V-12)
+    // when this is an isolated node, so the function's own guards and any
+    // @Admin(ability) check see that user without persisting a session.
+    Future<LynResponse> runInvoke() async {
+      // Batched call `{batch: [...]}`
+      if (body['batch'] is List) {
+        final batch = body['batch'] as List;
+        if (batch.length > maxBatch) {
+          return LynResponse.json(
+            {'ok': false, 'error': 'RPC batch exceeds maximum of $maxBatch calls'},
+            status: 400,
+          );
         }
-        final fnName = item['fn']?.toString() ?? '';
-        final rawArgs = item['args'];
-        final single = await _invokeSingle(fnName, rawArgs, effectiveReq, signed: selfSvc != null);
-        results.add({...single}..remove('_response'));
+        final results = <Map<String, dynamic>>[];
+        for (final item in batch) {
+          if (item is! Map) {
+            results.add({'ok': false, 'status': 400, 'error': 'Invalid batch item'});
+            continue;
+          }
+          final fnName = item['fn']?.toString() ?? '';
+          final rawArgs = item['args'];
+          final single = await _invokeSingle(fnName, rawArgs, effectiveReq, signed: selfSvc != null);
+          results.add({...single}..remove('_response'));
+        }
+        return LynResponse.json({'ok': true, 'results': results});
       }
-      return LynResponse.json({'ok': true, 'results': results});
+
+      final fnName = body['fn']?.toString() ?? '';
+      final rawArgs = body['args'];
+      final res = await _invokeSingle(fnName, rawArgs, effectiveReq, signed: selfSvc != null);
+      final status = (res['status'] as int?) ?? (res['ok'] == true ? 200 : 400);
+      final inner = res['_response'] as LynResponse?;
+      final payload = Map<String, dynamic>.from(res)..remove('status')..remove('_response');
+      var response = LynResponse(
+        status: status,
+        headers: const {'Content-Type': 'application/json; charset=utf-8'},
+        body: LynJson.encode(payload),
+        cookies: inner?.cookies,
+      );
+      // Headers that @Middleware set, except those that describe its body
+      inner?.headers.forEach((name, value) {
+        if (!name.toLowerCase().startsWith('content-')) response = response.withHeader(name, value);
+      });
+      final retry = RpcError('', status, res['data']).responseHeaders;
+      return retry.isEmpty ? response : response.withHeaders(retry);
     }
 
-    final fnName = body['fn']?.toString() ?? '';
-    final rawArgs = body['args'];
-    final res = await _invokeSingle(fnName, rawArgs, effectiveReq, signed: selfSvc != null);
-    final status = (res['status'] as int?) ?? (res['ok'] == true ? 200 : 400);
-    final inner = res['_response'] as LynResponse?;
-    final payload = Map<String, dynamic>.from(res)..remove('status')..remove('_response');
-    var response = LynResponse(
-      status: status,
-      headers: const {'Content-Type': 'application/json; charset=utf-8'},
-      body: LynJson.encode(payload),
-      cookies: inner?.cookies,
-    );
-    // Headers that @Middleware set, except those that describe its body
-    inner?.headers.forEach((name, value) {
-      if (!name.toLowerCase().startsWith('content-')) response = response.withHeader(name, value);
-    });
-    final retry = RpcError('', status, res['data']).responseHeaders;
-    return retry.isEmpty ? response : response.withHeaders(retry);
+    return meshUser != null ? Auth.runWithMeshUser(meshUser, runInvoke) : runInvoke();
   }
 
   /// Runs a function for the admin console: like a call from the browser, with guards that ask for the console's user.
@@ -267,11 +278,25 @@ class ServerRegistry {
 
     // The console is the web app's: its rule is asked here, also for a function that runs on another node, which trusts the
     // signed call of this one
-    if (entry.admin != null && console == null && Mesh.selfName() == null) {
-      try {
-        AdminAccess.check(adminAccess, request, entry.admin!, auth: entry.auth, permissions: entry.permissions);
-      } on RpcError catch (e) {
-        return {'ok': false, 'status': e.status, 'error': e.message};
+    if (entry.admin != null && console == null) {
+      if (Mesh.selfName() == null) {
+        try {
+          AdminAccess.check(adminAccess, request, entry.admin!, auth: entry.auth, permissions: entry.permissions);
+        } on RpcError catch (e) {
+          return {'ok': false, 'status': e.status, 'error': e.message};
+        }
+      } else if (entry.admin!.ability.isNotEmpty) {
+        // V-12: an isolated mesh node has no console to check membership against,
+        // but an @Admin(ability: ...) function must still be satisfied by the
+        // forwarded mesh user's own permissions — it is no longer skipped.
+        final has = Auth.can(entry.admin!.ability) || Permissions.allowed(entry.admin!.ability);
+        if (!has) {
+          return {
+            'ok': false,
+            'status': Auth.check() ? 403 : 401,
+            'error': Auth.check() ? 'Forbidden' : 'Authentication required',
+          };
+        }
       }
     }
 

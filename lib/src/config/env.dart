@@ -92,9 +92,14 @@ class Env {
   }
 
   static final RegExp _secretKeyRe = RegExp(
-    r'(KEY|SECRET|PASS|TOKEN|AUTH|PRIVATE|DSN|CREDENTIAL|COOKIE|CERT|SIGN)',
+    r'(KEY|SECRET|PASS|PWD|TOKEN|AUTH|PRIVATE|DSN|CRED|CREDENTIAL|COOKIE|CERT|SIGN|JWT|HMAC|WEBHOOK)',
     caseSensitive: false,
   );
+
+  // V-19: strip inline credentials from any connection-string value
+  // (`scheme://user:secret@host` -> `scheme://***@host`) before display/logging.
+  static final RegExp _urlCredRe = RegExp(r'://[^/\s@]+@');
+  static String _scrubUrlCreds(String v) => v.replaceAll(_urlCredRe, '://***@');
 
   /// Whether a value by this name is one to keep out of sight.
   static bool isSecretName(String name) => _secretKeyRe.hasMatch(name);
@@ -126,7 +131,7 @@ class Env {
       final v = get(k) ?? '';
       out[k] = _secretKeyRe.hasMatch(k)
           ? (v.isEmpty ? '(empty)' : '•••••• (${v.length} chars)')
-          : v;
+          : _scrubUrlCreds(v);
     }
     return out;
   }

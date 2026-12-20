@@ -167,6 +167,12 @@ class AdminPanel {
     if (sub == '/api/login' || sub == '/api/dev-login' || sub == '/api/logout') {
       final callErr = _requireAdminCall(request);
       if (callErr != null) return _withAdminSecurityHeaders(callErr);
+      // V-10: these all change server state — never on a safe method.
+      if (request.method != 'POST') {
+        return _withAdminSecurityHeaders(LynResponse.json(
+                {'ok': false, 'error': 'Method Not Allowed'}, status: 405)
+            .withHeader('Allow', 'POST'));
+      }
       if (sub == '/api/login') return _withAdminSecurityHeaders(await _apiLogin(request));
       if (sub == '/api/dev-login') return _withAdminSecurityHeaders(_apiDevLogin(request));
       return _withAdminSecurityHeaders(_apiLogout());
@@ -283,15 +289,21 @@ class AdminPanel {
 
     final envHash = Env.get('LYN_ADMIN_PASSWORD_HASH')?.trim();
     final envPlain = Env.get('LYN_ADMIN_PASSWORD')?.trim();
-    final envUser = Env.get('LYN_ADMIN_USER')?.trim() ?? 'admin';
+    final customUser = Env.get('LYN_ADMIN_USER')?.trim();
+    final envUser = customUser ?? 'admin';
+    // V-10: when an operator sets a non-guessable LYN_ADMIN_USER, an empty
+    // username must NOT bypass the username check. (With the default 'admin'
+    // user — already guessable — an empty username stays allowed for
+    // back-compat.)
+    final userOk = (customUser == null || customUser.isEmpty)
+        ? (username.isEmpty || timingSafeEquals(username, envUser))
+        : timingSafeEquals(username, envUser);
 
     bool ok = false;
     if (envHash != null && envHash.isNotEmpty) {
-      final userOk = username.isEmpty || timingSafeEquals(username, envUser);
       final passOk = Auth.verifyPassword(password, envHash);
       ok = userOk && passOk;
     } else if (envPlain != null && envPlain.isNotEmpty) {
-      final userOk = username.isEmpty || timingSafeEquals(username, envUser);
       final passOk = timingSafeEquals(password, envPlain);
       ok = userOk && passOk;
     } else {
@@ -740,7 +752,10 @@ class AdminPanel {
       ...(Env.get(hostsEnv) ?? '').split(',').map((e) => e.trim().toLowerCase()).where((e) => e.isNotEmpty),
     };
     final raw = request.header('host')?.trim().toLowerCase() ?? '';
-    if (raw.isEmpty) return null;
+    // V-10: when hosts are restricted, a missing/empty Host must fail closed.
+    if (raw.isEmpty) {
+      return LynResponse.json({'ok': false, 'error': 'Admin requires a Host header'}, status: 400);
+    }
     final colon = raw.indexOf(':');
     final host = colon > 0 && !raw.startsWith('[') ? raw.substring(0, colon) : raw;
     if (!allowed.contains(host)) {
@@ -810,8 +825,13 @@ class AdminPanel {
     String esc(dynamic v) {
       var s = (v ?? '').toString();
       // A cell that starts like a formula would be run by a spreadsheet
-      if (RegExp(r'^\s*[=+\-@]').hasMatch(s) && num.tryParse(s) == null) s = "'$s";
-      if (s.contains(',') || s.contains('"') || s.contains('\n')) {
+      // V-22: also neutralize a formula after a leading TAB/CR/LF, and quote
+      // cells containing a bare CR — some spreadsheets treat \r as a row break,
+      // starting an unquoted `=HYPERLINK(...)` formula row.
+      if (RegExp(r'^[\t\r\n ]*[=+\-@]').hasMatch(s) && num.tryParse(s.trim()) == null) {
+        s = "'$s";
+      }
+      if (s.contains(',') || s.contains('"') || s.contains('\n') || s.contains('\r')) {
         return '"${s.replaceAll('"', '""')}"';
       }
       return s;

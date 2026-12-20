@@ -195,8 +195,26 @@ class S3Disk implements StorageDisk {
     this.pathStyle = true,
   });
 
-  String _encodeKey(String key) =>
-      key.split('/').where((s) => s.isNotEmpty).map(Uri.encodeComponent).join('/');
+  String _encodeKey(String key) {
+    // V-01: Uri.encodeComponent leaves `.` untouched, so `..` segments survive
+    // and (with pathStyle) RFC-3986 dot-segment normalization would escape the
+    // bucket/prefix. Reject traversal, backslashes, NUL and control bytes —
+    // mirroring LocalDisk.resolveSafePath.
+    if (key.isEmpty || key.contains('\x00') || key.contains('\\')) {
+      throw ArgumentError('Invalid storage key: $key');
+    }
+    for (final c in key.codeUnits) {
+      if (c < 0x20 || c == 0x7f) throw ArgumentError('Invalid storage key');
+    }
+    final segments = key.split('/').where((s) => s.isNotEmpty).toList();
+    if (segments.isEmpty) throw ArgumentError('Empty storage key');
+    for (final seg in segments) {
+      if (seg == '.' || seg == '..') {
+        throw ArgumentError('Path traversal segment forbidden in S3 key: $key');
+      }
+    }
+    return segments.map(Uri.encodeComponent).join('/');
+  }
 
   Uri _objectUri(String key) {
     final cleanEnd = endpoint.replaceAll(RegExp(r'/$'), '');
@@ -295,6 +313,7 @@ class S3Disk implements StorageDisk {
       method: 'PUT',
       url: uri.toString(),
       headers: headers,
+      allowPrivateNetwork: true, // operator-configured S3 endpoint may be internal (V-11)
       body: bytes,
     );
     if (!res.isOk) {
@@ -310,6 +329,7 @@ class S3Disk implements StorageDisk {
       method: 'GET',
       url: uri.toString(),
       headers: headers,
+      allowPrivateNetwork: true, // operator-configured S3 endpoint may be internal (V-11)
     );
     if (res.status == 404) return null;
     if (!res.isOk) {
@@ -326,6 +346,7 @@ class S3Disk implements StorageDisk {
       method: 'HEAD',
       url: uri.toString(),
       headers: headers,
+      allowPrivateNetwork: true, // operator-configured S3 endpoint may be internal (V-11)
     );
     return res.isOk;
   }
@@ -338,6 +359,7 @@ class S3Disk implements StorageDisk {
       method: 'DELETE',
       url: uri.toString(),
       headers: headers,
+      allowPrivateNetwork: true, // operator-configured S3 endpoint may be internal (V-11)
     );
     return res.isOk || res.status == 204;
   }
@@ -353,6 +375,7 @@ class S3Disk implements StorageDisk {
       method: 'GET',
       url: uri.toString(),
       headers: headers,
+      allowPrivateNetwork: true, // operator-configured S3 endpoint may be internal (V-11)
     );
     if (!res.isOk) return const [];
     return RegExp(r'<Key>([^<]+)</Key>')
