@@ -930,7 +930,7 @@ Map<String, dynamic> _createSeedData() {
       'txn': 8,
       'audit': 4,
     },
-    'treasury': {
+    'treasury': <String, dynamic>{
       'cashOnHand': 420000,
       'interestEarned': 18450,
       'feesEarned': 3250,
@@ -1415,8 +1415,8 @@ Map<String, dynamic> depositSavings(int actorId, int targetMemberId, String acco
   if (target == null || target['status'] != 'active') {
     return {'ok': false, 'error': 'Target active member not found.'};
   }
-  if (_toInt(actor['id']) != _toInt(target['id']) && actor['isEmployee'] != true && actor['isDirector'] != true) {
-    return {'ok': false, 'error': 'Only staff or directors can deposit to another member.'};
+  if (actor['isEmployee'] != true && actor['isDirector'] != true) {
+    return {'ok': false, 'error': 'Only staff or directors can post a savings deposit.'};
   }
   if (amt <= 0) {
     return {'ok': false, 'error': 'Amount must be greater than zero.'};
@@ -2399,6 +2399,7 @@ Map<String, dynamic>? getEmployeesPortalData(int actorId) {
   final db = loadCoopDb();
   final actor = _memberById(db, actorId);
   if (actor == null) return null;
+  if (actor['isEmployee'] != true && actor['isDirector'] != true) return null;
   final members = db['members'] as List;
   return _deepClone({
     'actor': sanitizeMember(actor),

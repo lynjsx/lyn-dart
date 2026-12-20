@@ -33,7 +33,8 @@ Map<String, dynamic> savingsPostDividends(double savingsPct, double cbuPct) {
 
 LynNode SavingsManager({Map<String, dynamic> initial = const {}}) {
   var data = state(<String, dynamic>{...initial});
-  var tab = state('deposit');
+  final canAdmin = truthy(get(get(initial, 'member', {}), 'isEmployee', false)) || truthy(get(get(initial, 'member', {}), 'isDirector', false));
+  var tab = state(canAdmin ? 'deposit' : 'withdraw');
   var targetMemberId = state(toInt(get(get(initial, 'member', {}), 'id', 1)));
   var depAccount = state('regular_savings');
   var depAmount = state('2000');
@@ -50,8 +51,6 @@ LynNode SavingsManager({Map<String, dynamic> initial = const {}}) {
   var feedback = state('');
   var feedbackTone = state('info');
 
-  final initMem = get(initial, 'member', {});
-  final canAdmin = truthy(get(initMem, 'isEmployee', false)) || truthy(get(initMem, 'isDirector', false));
   final mem = get(data, 'member', {});
 
   return (
@@ -78,13 +77,13 @@ LynNode SavingsManager({Map<String, dynamic> initial = const {}}) {
 
       <div class="card">
         <div class="tabs" style="margin-bottom:16px;">
-          <button type="button" class={tab == 'deposit' ? 'tab-btn active' : 'tab-btn'} onClick={() { tab = 'deposit'; }}>Deposit Funds</button>
+          {canAdmin ? <button type="button" class={tab == 'deposit' ? 'tab-btn active' : 'tab-btn'} onClick={() { tab = 'deposit'; }}>Deposit Funds</button> : null}
           <button type="button" class={tab == 'withdraw' ? 'tab-btn active' : 'tab-btn'} onClick={() { tab = 'withdraw'; }}>Withdraw Funds</button>
           <button type="button" class={tab == 'transfer' ? 'tab-btn active' : 'tab-btn'} onClick={() { tab = 'transfer'; }}>Transfer Accounts</button>
           {canAdmin ? <button type="button" class={tab == 'dividends' ? 'tab-btn active' : 'tab-btn'} onClick={() { tab = 'dividends'; }}>Post Interest &amp; Dividends</button> : null}
         </div>
 
-        {tab == 'deposit' ? (
+        {tab == 'deposit' && canAdmin ? (
           <form
             class="form-grid"
             onSubmit={(e) {

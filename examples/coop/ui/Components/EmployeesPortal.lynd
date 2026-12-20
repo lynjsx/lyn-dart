@@ -89,7 +89,10 @@ Map<String, dynamic> employeesSaveRoles(
 
 Map<String, dynamic> employeesRefresh() {
   final m = requireActiveMember();
-  if (m == null) throw StateError('Unauthorized');
+  if (m == null) throw const RpcError('Sign in required.', 401);
+  if (m['isEmployee'] != true && m['isDirector'] != true) {
+    throw const RpcError('Only staff or directors can view the employees portal.', 403);
+  }
   return getEmployeesPortalData((m['id'] as num).toInt()) ?? {};
 }
 

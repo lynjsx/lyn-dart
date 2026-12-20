@@ -50,6 +50,8 @@ String roleLabel(Map<String, dynamic> m) {
   return parts.join(' · ');
 }
 
+@RateLimit(max: 20, perSeconds: 60)
+@RateLimit(max: 5, perSeconds: 60, by: 'email')
 String signIn(String email, String password) {
   final res = authenticateUser(email, password);
   if (res['ok'] != true) {
@@ -79,6 +81,9 @@ String signOut() {
 }
 
 String switchDemo(String email) {
+  if (Env.isProduction()) {
+    throw const RpcError('Demo role switching is disabled in production.', 403);
+  }
   final res = quickDemoLogin(email);
   if (res['ok'] == true) {
     rememberSid(res['sid'].toString());
