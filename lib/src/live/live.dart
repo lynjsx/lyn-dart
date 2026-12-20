@@ -56,8 +56,10 @@ class RedisLiveTransport implements LiveTransport {
   final String prefix;
   RedisSubscription? _subscription;
 
-  RedisLiveTransport({String host = '127.0.0.1', int port = 6379, String? password, RedisRespClient? client, this.prefix = 'lyn:live:'})
-      : client = client ?? RedisRespClient(host: host, port: port, password: password);
+  RedisLiveTransport({String host = '127.0.0.1', int port = 6379, String? password, bool tls = false, String? caFile, RedisRespClient? client, this.prefix = 'lyn:live:'})
+      // V-23: let the convenience constructor open an encrypted (TLS) connection,
+      // so live events are not forced onto a plaintext socket when Redis is remote.
+      : client = client ?? RedisRespClient(host: host, port: port, password: password, tls: tls, caFile: caFile);
 
   @override
   String? get hubUrl => null;
@@ -142,6 +144,8 @@ class MercureLiveTransport implements LiveTransport {
         'Content-Type': 'application/x-www-form-urlencoded',
       },
       body: utf8.encode(form),
+      // Operator-configured live hub may be an internal host (V-11).
+      allowPrivateNetwork: true,
     );
   }
 }
@@ -376,6 +380,16 @@ class Live {
       return LynResponse.json(
         {'error': 'At most $maxChannelsPerRequest live channels allowed per request'},
         status: 400,
+      );
+    }
+
+    // V-14: /_lyn/live must refuse cross-site callers like /_lyn/rpc does, so a
+    // cross-origin page can't open an EventSource to private channels with the
+    // user's cookies.
+    if (request.isCrossSite()) {
+      return LynResponse.json(
+        {'error': 'Cross-site live requests are forbidden'},
+        status: 403,
       );
     }
 

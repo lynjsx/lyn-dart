@@ -286,6 +286,8 @@ class OAuth {
         'Accept': 'application/json',
       },
       body: tokenForm,
+      // Operator-configured IdP endpoint, which may be an internal host (V-11).
+      allowPrivateNetwork: true,
     );
     if (!tokenRes.ok) {
       throw StateError('OAuth token exchange failed (HTTP ${tokenRes.status})');
@@ -304,6 +306,8 @@ class OAuth {
         'Accept': 'application/json',
         'User-Agent': 'lyn-dart-oauth',
       },
+      // Operator-configured IdP endpoint, which may be an internal host (V-11).
+      allowPrivateNetwork: true,
     );
     if (!userRes.ok) {
       throw StateError('OAuth user profile fetch failed (HTTP ${userRes.status})');

@@ -158,6 +158,22 @@ class ServiceAuth {
     return (s != null && s.isNotEmpty) ? s : null;
   }
 
+  /// Caller services this node will accept, from `LYN_SERVICE_ALLOWED_CALLERS`
+  /// (comma-separated). Null means "no allow-list configured" — every
+  /// authenticated caller is accepted, preserving existing single-key meshes.
+  /// When set, [ServiceAuth.verify] rejects any `svc` claim not in the list,
+  /// so one shared key cannot let a low-privilege peer impersonate another (V-12).
+  static Set<String>? allowedCallers() {
+    final raw = Env.get('LYN_SERVICE_ALLOWED_CALLERS')?.trim() ?? '';
+    if (raw.isEmpty) return null;
+    final out = raw
+        .split(',')
+        .map((s) => s.trim())
+        .where((s) => s.isNotEmpty)
+        .toSet();
+    return out.isEmpty ? null : out;
+  }
+
   /// Issues a single-use signed service token bound to [targetService], [rawBody], and [clientIp].
   static String issue({
     required String callerService,
@@ -234,7 +250,14 @@ class ServiceAuth {
       if (pub == null) {
         throw RpcError('Unknown caller service "$caller"', 403);
       }
-      final sigBytes = base64UrlDecodeNoPad(parts[2]);
+      // V-12: a malformed base64url signature must be a 401, not an uncaught
+      // FormatException surfacing as a 500.
+      Uint8List sigBytes;
+      try {
+        sigBytes = base64UrlDecodeNoPad(parts[2]);
+      } catch (_) {
+        throw const RpcError('Invalid Ed25519 service signature', 401);
+      }
       if (!Ed25519.verify(pub, utf8.encode(signingInput), sigBytes)) {
         throw const RpcError('Invalid Ed25519 service signature', 401);
       }
@@ -396,6 +419,8 @@ class Mesh {
             'Authorization': 'Bearer $token',
           },
           body: utf8.encode(bodyStr),
+          // Internal mesh peers are expected to be on a private network (V-11).
+          allowPrivateNetwork: true,
         );
         final decoded = res.body.isNotEmpty ? jsonDecode(res.body) : null;
         if (res.isOk && decoded is Map && decoded['ok'] == true) {

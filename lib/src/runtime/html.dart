@@ -17,9 +17,22 @@ class Html {
   static const Set<String> urlAttrs = {
     'href', 'xlink:href', 'src', 'action', 'formaction',
     'poster', 'cite', 'srcset',
+    // V-02: URL-bearing attributes that were previously unguarded.
+    'data', 'background', 'ping', 'dynsrc', 'lowsrc',
   };
 
   static const Set<String> imageAttrs = {'src', 'poster', 'srcset'};
+
+  // V-02: only genuine raster image data URLs are active-markup-free. SVG is
+  // excluded because it can carry <script>/event handlers.
+  static final RegExp _rasterDataUrl = RegExp(
+    r'^data:image/(png|jpe?g|gif|webp|avif|bmp|x-icon|vnd\.microsoft\.icon)[;,]',
+    caseSensitive: false,
+  );
+
+  // V-02: an HTML attribute name must look like one. Anything with whitespace,
+  // '>', quotes, '=' or other tag-breaking characters is dropped entirely.
+  static final RegExp _attrNameOk = RegExp(r'^[a-zA-Z_:][a-zA-Z0-9_.:-]*$');
 
   static const Set<String> safeSchemes = {
     'http', 'https', 'mailto', 'tel', 'sms', 'blob',
@@ -164,6 +177,12 @@ class Html {
     final name = normalizeAttrName(rawName);
     final lower = name.toLowerCase();
 
+    // V-02: reject any attribute name that is not a well-formed HTML name. This
+    // blocks tag-breakout keys (`x><svg>`, quotes, `=`) and leading-whitespace
+    // smuggling (` onclick`, ` srcdoc`) that would otherwise slip past the
+    // startsWith('on') / == 'srcdoc' checks below.
+    if (!_attrNameOk.hasMatch(name)) return '';
+
     // Never emit inline on* handlers, srcdoc, key, or RBAC permission attributes (H-25)
     if (lower == 'key' ||
         lower == 'permission' ||
@@ -222,10 +241,13 @@ class Html {
     if (m == null) return url;
     final scheme = m.group(1)!.toLowerCase();
     if (safeSchemes.contains(scheme)) return url;
+    // V-02: a data: URL is only safe when it is a raster image on an image
+    // attribute. data:image/svg+xml (scriptable) and data:text/html are blocked,
+    // as is any data: URL on a non-image attribute such as <object data>.
     if (scheme == 'data' &&
         lowerAttr != null &&
         imageAttrs.contains(lowerAttr) &&
-        RegExp(r'^data:image/', caseSensitive: false).hasMatch(bare)) {
+        _rasterDataUrl.hasMatch(bare)) {
       return url;
     }
     return 'about:blank';

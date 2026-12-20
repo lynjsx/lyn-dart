@@ -73,7 +73,15 @@ class FileCacheStore implements CacheStore {
 
   FileCacheStore(this.directory) {
     final d = Directory(directory);
-    if (!d.existsSync()) d.createSync(recursive: true);
+    if (!d.existsSync()) {
+      d.createSync(recursive: true);
+      // V-20: cached entries may hold session/app data; keep the directory private.
+      if (!Platform.isWindows) {
+        try {
+          Process.runSync('chmod', ['700', directory]);
+        } catch (_) {}
+      }
+    }
   }
 
   File _fileFor(String key) =>

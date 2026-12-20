@@ -590,7 +590,7 @@ class LynProject {
     layouts.forEach((relKey, pair) {
       final layName = relKey.isEmpty ? 'RootLayout' : 'Layout_${relKey.replaceAll('/', '_')}';
       sb.writeln(
-        "  app.registerLayout(${LynJson.quote(layName)}, (children) => m_${pair.$1}.${pair.$2.name}({'children': children}));",
+        "  app.registerLayout(${LynJson.dartQuote(layName)}, (children) => m_${pair.$1}.${pair.$2.name}({'children': children}));",
       );
     });
 
@@ -608,18 +608,18 @@ class LynProject {
         'middlewares: ${middlewares([for (final (cls, c) in p.layoutComps) '$cls.${c.name}', '${p.className}.${p.componentName}'])}',
       ].join(', ');
       sb.writeln(p.isNotFound
-          ? '  app.registerNotFoundPage(${LynJson.quote(p.componentName)}, (props, req) => m_${p.className}.${p.componentName}(props), layouts: const [$layList], $guards);'
-          : '  app.registerPage(${LynJson.dartQuote(p.pattern)}, ${LynJson.quote(p.componentName)}, (props, req) => m_${p.className}.${p.componentName}(props), layouts: const [$layList], $guards);');
+          ? '  app.registerNotFoundPage(${LynJson.dartQuote(p.componentName)}, (props, req) => m_${p.className}.${p.componentName}(props), layouts: const [$layList], $guards);'
+          : '  app.registerPage(${LynJson.dartQuote(p.pattern)}, ${LynJson.dartQuote(p.componentName)}, (props, req) => m_${p.className}.${p.componentName}(props), layouts: const [$layList], $guards);');
     }
 
     // Register RPC functions
     for (final (cls, fn) in serverFunctions) {
       final serviceOnly = fn.service != null && fn.admin == null && !_calledByBrowser.contains(fn);
       final callArgs = _emitCallDispatchArgs(fn.params);
-      final svcCode = fn.service != null ? 'ServiceAnn(${LynJson.quote(fn.service!.name)})' : 'null';
+      final svcCode = fn.service != null ? 'ServiceAnn(${LynJson.dartQuote(fn.service!.name)})' : 'null';
       final admCode = fn.admin != null ? _emitAdminAnn(fn.admin!) : 'null';
       sb.writeln(
-        '  app.rpc.registerFn(${LynJson.quote(fn.name)}, (args, named, req) => m_$cls.${fn.name}($callArgs), params: ${_paramsCode(fn.params)}, auth: ${_authCode(fn.auth)}, permissions: ${_permissionsCode(fn.permissions)}, rateLimits: ${_rateLimitsCode(fn.rateLimits)}, middlewares: ${middlewares(['$cls.${fn.name}'])}, service: $svcCode, ${serviceOnly ? 'serviceOnly: true, ' : ''}admin: $admCode, docSummary: ${LynJson.quote(fn.docSummary)});',
+        '  app.rpc.registerFn(${LynJson.dartQuote(fn.name)}, (args, named, req) => m_$cls.${fn.name}($callArgs), params: ${_paramsCode(fn.params)}, auth: ${_authCode(fn.auth)}, permissions: ${_permissionsCode(fn.permissions)}, rateLimits: ${_rateLimitsCode(fn.rateLimits)}, middlewares: ${middlewares(['$cls.${fn.name}'])}, service: $svcCode, ${serviceOnly ? 'serviceOnly: true, ' : ''}admin: $admCode, docSummary: ${LynJson.dartQuote(fn.docSummary)});',
       );
     }
 
@@ -633,7 +633,7 @@ class LynProject {
               ? 'm_$cls.${fn.name}(req)'
               : '(() { final a = EndpointArgs.bind(req, ${_paramsCode(fn.params)}); return m_$cls.${fn.name}(${_emitEndpointCallArgs(fn.params)}); })()');
       sb.writeln(
-        '  app.registerEndpoint(${LynJson.quote(fn.route!.path)}, ${LynJson.quote(fn.name)}, (req) => $epCall, methods: const [$methods], params: ${_paramsCode(fn.params)}, auth: ${_authCode(fn.auth)}, permissions: ${_permissionsCode(fn.permissions)}, rateLimits: ${_rateLimitsCode(fn.rateLimits)}, middlewares: ${middlewares(['$cls.${fn.name}'])}, admin: $admCode, docSummary: ${LynJson.quote(fn.docSummary)});',
+        '  app.registerEndpoint(${LynJson.dartQuote(fn.route!.path)}, ${LynJson.dartQuote(fn.name)}, (req) => $epCall, methods: const [$methods], params: ${_paramsCode(fn.params)}, auth: ${_authCode(fn.auth)}, permissions: ${_permissionsCode(fn.permissions)}, rateLimits: ${_rateLimitsCode(fn.rateLimits)}, middlewares: ${middlewares(['$cls.${fn.name}'])}, admin: $admCode, docSummary: ${LynJson.dartQuote(fn.docSummary)});',
       );
     }
 
@@ -669,7 +669,7 @@ Future<void> main(List<String> args, SendPort replyTo) => runLynWorker(args, rep
     for (final p in params) {
       if (p.isNamed) {
         parts.add(
-          "${p.name}: named.containsKey(${LynJson.quote(p.name)}) ? named[${LynJson.quote(p.name)}] : ${p.defaultExpr ?? 'null'}",
+          "${p.name}: named.containsKey(${LynJson.dartQuote(p.name)}) ? named[${LynJson.dartQuote(p.name)}] : ${p.defaultExpr ?? 'null'}",
         );
       } else {
         final expr = 'args.length > $posIdx ? args[$posIdx] : ${p.defaultExpr ?? 'null'}';

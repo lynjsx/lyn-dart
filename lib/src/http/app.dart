@@ -545,12 +545,21 @@ class LynApp {
     final resolved = candidate.resolveSymbolicLinksSync();
     if (!resolved.startsWith('$realPub${Platform.pathSeparator}')) return null;
 
+    final mime = _mimeFromExt(candidate.path);
+    final headers = <String, String>{
+      'Content-Type': mime,
+      'Cache-Control': config.dev ? 'no-cache' : 'public, max-age=3600',
+    };
+    // V-20: an SVG (or XML) can carry inline <script>/event handlers. Served from
+    // the app origin under the default 'unsafe-inline' CSP it would run script, so
+    // pin a sandbox CSP that neutralises scripting for these responses.
+    if (mime == 'image/svg+xml' || mime.startsWith('application/xml') || mime.startsWith('text/xml')) {
+      headers['Content-Security-Policy'] = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
+      headers['X-Content-Type-Options'] = 'nosniff';
+    }
     return LynResponse(
       status: 200,
-      headers: {
-        'Content-Type': _mimeFromExt(candidate.path),
-        'Cache-Control': config.dev ? 'no-cache' : 'public, max-age=3600',
-      },
+      headers: headers,
       bodyBytes: headOnly ? null : candidate.readAsBytesSync(),
       body: headOnly ? '' : null,
     );

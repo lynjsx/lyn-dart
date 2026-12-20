@@ -83,7 +83,9 @@ class LynStudio {
     }
 
     final sfs = request.header('sec-fetch-site')?.trim().toLowerCase();
-    if (sfs == 'cross-site') {
+    // V-19: reject any Sec-Fetch-Site other than same-origin/none (not only
+    // 'cross-site') — a sibling subdomain ('same-site') must not reach Studio.
+    if (sfs != null && sfs.isNotEmpty && sfs != 'same-origin' && sfs != 'none') {
       return LynResponse.json(
         {'error': 'Lyn dev tools do not answer cross-site requests. Open the URL directly.'},
         status: 403,
@@ -97,7 +99,12 @@ class LynStudio {
     if (guard != null && allowed.isEmpty) return null;
 
     final raw = request.header('host');
-    if (raw == null || raw.trim().isEmpty) return null;
+    if (raw == null || raw.trim().isEmpty) {
+      // V-10: with an explicit host allow-list, a missing Host fails closed.
+      return allowed.isEmpty
+          ? null
+          : LynResponse.json({'error': 'Lyn Studio requires a Host header'}, status: 400);
+    }
 
     final name = _hostName(raw);
     if (name != null && allowed.contains(name)) return null;
@@ -645,7 +652,14 @@ class LynStudio {
     final sql = (body['sql']?.toString() ?? '').trim();
     final allowWrite = body['allowWrite'] == true;
     if (sql.isEmpty) return LynResponse.json({'error': 'SQL is required'}, status: 400);
-    final isRead = RegExp(r'^(SELECT|PRAGMA|EXPLAIN|WITH)\b', caseSensitive: false).hasMatch(sql);
+    // V-19: a read must start SELECT/PRAGMA/EXPLAIN/WITH *and* not be a
+    // mutating PRAGMA assignment (`PRAGMA ... = ...`) or a data-modifying CTE
+    // (`WITH x AS (DELETE ...) ...`). Fail closed toward "write".
+    final isRead = RegExp(r'^(SELECT|PRAGMA|EXPLAIN|WITH)\b', caseSensitive: false).hasMatch(sql) &&
+        !RegExp(r'^\s*PRAGMA\b[^;]*=', caseSensitive: false).hasMatch(sql) &&
+        !RegExp(r'\b(INSERT|UPDATE|DELETE|REPLACE|DROP|ALTER|CREATE|ATTACH|DETACH|VACUUM|REINDEX)\b',
+                caseSensitive: false)
+            .hasMatch(sql);
     if (!isRead && !allowWrite) {
       return LynResponse.json(
         {'error': 'Write SQL requires allowWrite: true'},

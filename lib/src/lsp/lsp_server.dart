@@ -256,14 +256,24 @@ class LspServer {
       buffer.addAll(chunk);
       while (true) {
         final headerEnd = _findHeaderEnd(buffer);
-        if (headerEnd < 0) break;
+        if (headerEnd < 0) {
+          // V-24: drop a runaway header with no terminator instead of buffering
+          // without bound.
+          if (buffer.length > 16 * 1024) buffer.clear();
+          break;
+        }
         final headerStr = ascii.decode(buffer.sublist(0, headerEnd));
         final lenMatch = RegExp(r'Content-Length:\s*(\d+)', caseSensitive: false).firstMatch(headerStr);
         if (lenMatch == null) {
           buffer.removeRange(0, headerEnd + 4);
           continue;
         }
-        final contentLen = int.parse(lenMatch.group(1)!);
+        // V-24: reject an absent/oversized/overflowing Content-Length (cap 16 MB).
+        final contentLen = int.tryParse(lenMatch.group(1)!) ?? -1;
+        if (contentLen < 0 || contentLen > 16 * 1024 * 1024) {
+          buffer.removeRange(0, headerEnd + 4);
+          continue;
+        }
         final totalNeeded = headerEnd + 4 + contentLen;
         if (buffer.length < totalNeeded) break;
         final bodyBytes = buffer.sublist(headerEnd + 4, totalNeeded);

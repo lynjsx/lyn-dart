@@ -21,10 +21,15 @@
     'multiple', 'hidden', 'open', 'autofocus', 'novalidate'
   ]);
   // As Lyn\Runtime\Html: attributes holding a URL (see safeUrl), and those whose values are "true" and "false"
-  const URL_ATTRS = new Set(['href', 'xlink:href', 'src', 'action', 'formaction', 'poster', 'cite', 'srcset']);
+  // V-02: 'data'/'background'/'ping'/'dynsrc'/'lowsrc' also carry URLs and were previously unguarded.
+  const URL_ATTRS = new Set(['href', 'xlink:href', 'src', 'action', 'formaction', 'poster', 'cite', 'srcset', 'data', 'background', 'ping', 'dynsrc', 'lowsrc']);
   // Where data:image/ URLs are kept: attributes that load an image, never ones the browser goes to (href, action)
   const IMAGE_ATTRS = new Set(['src', 'poster', 'srcset']);
   const SAFE_SCHEMES = new Set(['http', 'https', 'mailto', 'tel', 'sms', 'blob']);
+  // V-02: only raster image data: URLs are script-free. SVG and text/html are blocked.
+  const RASTER_DATA_URL = /^data:image\/(png|jpe?g|gif|webp|avif|bmp|x-icon|vnd\.microsoft\.icon)[;,]/i;
+  // V-02: a valid HTML attribute name; anything else is tag-breaking and dropped.
+  const ATTR_NAME_OK = /^[a-zA-Z_:][a-zA-Z0-9_.:-]*$/;
   const STRING_BOOLEANS = new Set(['draggable', 'spellcheck', 'contenteditable']);
 
   const registry = new Map();
@@ -117,7 +122,7 @@
     const m = /^([a-z][a-z0-9+.-]*):/i.exec(bare);
     if (!m) return url;
     const scheme = m[1].toLowerCase();
-    return SAFE_SCHEMES.has(scheme) || (scheme === 'data' && IMAGE_ATTRS.has(attr) && /^data:image\//i.test(bare)) ? url : 'about:blank';
+    return SAFE_SCHEMES.has(scheme) || (scheme === 'data' && IMAGE_ATTRS.has(attr) && RASTER_DATA_URL.test(bare)) ? url : 'about:blank';
   }
 
   /** A ; { or } in a style value stays part of it (as Lyn\Runtime\Html::cssEscape()). */
@@ -135,6 +140,12 @@
   function applyAttr(el, name, val) {
     const attrName = name === 'className' ? 'class' : (name === 'htmlFor' ? 'for' : name);
     const lower = attrName.toLowerCase();
+
+    // V-02: drop any attribute whose name is not a well-formed HTML name. 'class',
+    // 'value', 'checked' and 'html' below are literal and always valid; a dynamic
+    // key carrying whitespace, quotes or '>' (tag breakout, ' onclick' smuggling)
+    // is rejected before it can reach setAttribute.
+    if (attrName !== 'html' && attrName !== 'value' && attrName !== 'checked' && !ATTR_NAME_OK.test(attrName)) return;
 
     // html={...}: trusted HTML as the element's content. data-pe-html marks it, so that island markers inside it
     // are never taken for the page's own (see hydrateIsland)

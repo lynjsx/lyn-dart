@@ -32,6 +32,16 @@ class LynCookie {
 
   String toHeaderValue() {
     LynResponse.assertCleanHeader(name, value);
+    // V-17: the cookie name must be an RFC 6265 token, and attributes must not
+    // smuggle extra directives via ';' / CR / LF / NUL.
+    if (!RegExp(r"^[!#$%&'*+\-.^_`|~0-9a-zA-Z]+$").hasMatch(name)) {
+      throw ArgumentError('Invalid cookie name: "$name"');
+    }
+    for (final attr in <String>[path, domain ?? '', sameSite]) {
+      if (RegExp('[;\r\n\x00]').hasMatch(attr)) {
+        throw ArgumentError('Invalid cookie attribute value: "$attr"');
+      }
+    }
     final parts = <String>['$name=${Uri.encodeComponent(value)}', 'Path=$path'];
     if (domain != null && domain!.isNotEmpty) parts.add('Domain=$domain');
     if (maxAge != null) parts.add('Max-Age=$maxAge');

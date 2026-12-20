@@ -67,7 +67,44 @@ class Permissions {
   /// Runs a request: what it grants with [grant] ends with it.
   static R runScoped<R>(R Function() fn) => runZoned(fn, zoneValues: {_requestKey: _Grants()});
   static final Map<String, List<String>> _cache = {};
+  // V-23: bound the permission cache and expire entries, so revoking a role on
+  // one worker cannot serve stale elevated permissions on another indefinitely,
+  // and high user cardinality cannot grow the map without limit.
+  static final Map<String, int> _cacheAt = {};
+  static const int _cacheTtlMs = 30000;
+  static const int _cacheMax = 5000;
   static bool _tablesEnsured = false;
+
+  static List<String>? _cacheGet(String uid) {
+    final at = _cacheAt[uid];
+    if (at == null) return null;
+    if (DateTime.now().millisecondsSinceEpoch - at > _cacheTtlMs) {
+      _cache.remove(uid);
+      _cacheAt.remove(uid);
+      return null;
+    }
+    return _cache[uid];
+  }
+
+  static void _cachePut(String uid, List<String> perms) {
+    if (!_cache.containsKey(uid) && _cache.length >= _cacheMax) {
+      // Evict the oldest entry to stay under the cap.
+      String? oldestKey;
+      int oldest = 1 << 62;
+      _cacheAt.forEach((k, v) {
+        if (v < oldest) {
+          oldest = v;
+          oldestKey = k;
+        }
+      });
+      if (oldestKey != null) {
+        _cache.remove(oldestKey);
+        _cacheAt.remove(oldestKey);
+      }
+    }
+    _cache[uid] = perms;
+    _cacheAt[uid] = DateTime.now().millisecondsSinceEpoch;
+  }
 
   // In-memory RBAC fallback store (when no SQLite/DB connection is open)
   static int _memSeq = 1;
@@ -168,7 +205,10 @@ class Permissions {
     clearCache();
   }
 
-  static void clearCache() => _cache.clear();
+  static void clearCache() {
+    _cache.clear();
+    _cacheAt.clear();
+  }
 
   static void reset() {
     _defined.clear();
@@ -227,7 +267,10 @@ class Permissions {
     final uid = _userIdOf(target);
     // A list that a user map brings along holds for that map only: another one may have the same id
     final cached = target is! Map || target['permissions'] is! List;
-    if (cached && _cache.containsKey(uid)) return _cache[uid]!;
+    if (cached && uid != null) {
+      final hit = _cacheGet(uid);
+      if (hit != null) return hit;
+    }
 
     final perms = <String>[];
     if (target is Map && target['permissions'] is List) {
@@ -256,7 +299,7 @@ class Permissions {
     }
 
     final result = normalizeList(perms);
-    if (cached && uid != null) _cache[uid] = result;
+    if (cached && uid != null) _cachePut(uid, result);
     return result;
   }
 
