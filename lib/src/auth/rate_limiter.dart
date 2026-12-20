@@ -22,7 +22,9 @@ class RateLimitResult {
 class _Bucket {
   int count;
   int resetAtMs;
-  _Bucket(this.count, this.resetAtMs);
+  int maxAttempts;
+  _Bucket(this.count, this.resetAtMs, this.maxAttempts);
+  bool blockedAt(int nowMs) => resetAtMs > nowMs && count >= maxAttempts;
 }
 
 class RateLimiter {
@@ -109,7 +111,7 @@ class RateLimiter {
       );
     }
 
-    // Evict expired first, then oldest if at capacity (H-14)
+    // Evict expired first, then oldest UNBLOCKED if at capacity (H-14, V-13).
     if (_memory.length >= maxMemoryBuckets) {
       final expired = <String>[];
       _memory.forEach((k, b) {
@@ -118,12 +120,28 @@ class RateLimiter {
       for (final k in expired) {
         _memory.remove(k);
       }
-      while (_memory.length >= maxMemoryBuckets && _memory.isNotEmpty) {
-        _memory.remove(_memory.keys.first);
+      // V-13: never evict a currently-blocked bucket — otherwise an attacker
+      // could spray maxMemoryBuckets distinct keys to evict a victim's lockout
+      // and reset its counter. Evict oldest-inserted UNBLOCKED buckets only.
+      while (_memory.length >= maxMemoryBuckets) {
+        String? victim;
+        for (final e in _memory.entries) {
+          if (!e.value.blockedAt(nowMs)) {
+            victim = e.key;
+            break;
+          }
+        }
+        if (victim == null) break; // table is all-blocked; fall through
+        _memory.remove(victim);
+      }
+      // If the table is still full (every bucket is actively blocked), fail
+      // closed rather than evicting a block to admit this new request.
+      if (_memory.length >= maxMemoryBuckets) {
+        return RateLimitResult(allowed: false, remaining: 0, retryAfterSeconds: 1);
       }
     }
 
-    _memory[key] = _Bucket(1, nowMs + windowMs);
+    _memory[key] = _Bucket(1, nowMs + windowMs, maxAttempts);
     return RateLimitResult(
       allowed: true,
       remaining: (maxAttempts - 1).clamp(0, maxAttempts),

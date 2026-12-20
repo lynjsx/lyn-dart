@@ -29,9 +29,43 @@ class LynJson {
   static String dartQuote(String s) => encodeEmbedded(s).replaceAll(r'$', r'\$');
 
   static dynamic decode(String text, {int maxDepth = 64}) {
+    // V-16: reject over-deep nesting with an O(1)-memory linear pre-scan BEFORE
+    // jsonDecode allocates the whole tree (a 1 MB body of `[[[...` would
+    // otherwise build hundreds of thousands of nested lists first).
+    _precheckDepth(text, maxDepth);
     final decoded = jsonDecode(text);
     _checkDepth(decoded, 0, maxDepth);
     return decoded;
+  }
+
+  static void _precheckDepth(String text, int maxDepth) {
+    var depth = 0;
+    var inStr = false;
+    var escaped = false;
+    for (var i = 0; i < text.length; i++) {
+      final c = text.codeUnitAt(i);
+      if (inStr) {
+        if (escaped) {
+          escaped = false;
+        } else if (c == 0x5c) {
+          escaped = true; // backslash
+        } else if (c == 0x22) {
+          inStr = false; // closing quote
+        }
+        continue;
+      }
+      if (c == 0x22) {
+        inStr = true;
+      } else if (c == 0x5b || c == 0x7b) {
+        // '[' or '{'
+        if (++depth > maxDepth) {
+          throw FormatException('JSON exceeds maximum nesting depth of $maxDepth');
+        }
+      } else if (c == 0x5d || c == 0x7d) {
+        // ']' or '}'
+        if (depth > 0) depth--;
+      }
+    }
   }
 
   static Map<String, dynamic> decodeObject(String text, {int maxDepth = 64}) {

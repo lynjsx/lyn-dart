@@ -305,8 +305,13 @@ class LynApp {
 
   /// `GET /orders/{id}`: the route and not the URL, which may hold a token.
   String _routeOf(LynRequest request) {
-    final route = router.matchEndpoint(request.path, request.method).$1?.route.pattern ?? router.matchPage(request.path)?.route.pattern;
-    return '${request.method} ${route ?? ErrorLog.clean(request.path)}';
+    // V-15: never throw from the error handler's own route lookup.
+    try {
+      final route = router.matchEndpoint(request.path, request.method).$1?.route.pattern ?? router.matchPage(request.path)?.route.pattern;
+      return '${request.method} ${route ?? ErrorLog.clean(request.path)}';
+    } catch (_) {
+      return '${request.method} ${ErrorLog.clean(request.path)}';
+    }
   }
 
   Future<LynResponse> _dispatchCore(LynRequest request) async {
@@ -570,6 +575,9 @@ class LynApp {
   /// Starts a live `dart:io` [HttpServer] listening on [host]:[port].
   Future<HttpServer> listen({String host = '127.0.0.1', int port = 8080}) async {
     final server = await HttpServer.bind(host, port);
+    // V-08: bound idle keep-alive connections so slow/half-open clients cannot
+    // tie up connections indefinitely (dart:io defaults to 120s).
+    server.idleTimeout = const Duration(seconds: 30);
     _server = server;
     server.listen((httpReq) async {
       try {

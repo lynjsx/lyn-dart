@@ -102,7 +102,15 @@ class BrowserRuntime {
   static String assetJs(String name) {
     final clean = name.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '');
     if (clean.isEmpty) return '';
-    return _assetCache.putIfAbsent(clean, () => _loadDistFile('$clean.js') ?? '');
+    final cached = _assetCache[clean];
+    if (cached != null) return cached;
+    final loaded = _loadDistFile('$clean.js');
+    // V-07: never cache misses (an unauthenticated flood of distinct bogus
+    // `/_lyn/assets/<random>.js` names must not grow this map without bound),
+    // and cap the number of cached bundles.
+    if (loaded == null) return '';
+    if (_assetCache.length < 64) _assetCache[clean] = loaded;
+    return loaded;
   }
 
   /// Tree-shakes `__pe.dart.*` helpers from `runtime/dist/dart.json` to ship only
