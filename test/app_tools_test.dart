@@ -234,6 +234,84 @@ void registerAppToolsTests() {
       }
     });
 
+    test('the component graph: props, what renders what, layouts, contexts, and files that cannot be read', () {
+      final dir = _app({
+        'bootstrap.dart': "import 'package:lyn_dart/lyn_dart.dart';\nvoid bootstrap(LynApp app) {\n  Context.set('theme', 'dark');\n}\n",
+        'ui/pages/layout.lynd': "LynNode Layout(LynNode children) {\n  return (<div class=\"shell\">{children}</div>);\n}\n",
+        'ui/pages/index.lynd': '''
+LynNode Index() {
+  final user = Context.get('user');
+  final items = ['a', 'b'];
+  return (
+    <main>
+      <Card title="Hello" count={2}><p>Hi</p></Card>
+      {items.map((i) => <Badge label={i} />).toList()}
+      <Missing />
+    </main>
+  );
+}
+''',
+        'ui/components/card.lynd': '''
+LynNode Card(String title, {int count = 0, String? note, required LynNode children}) {
+  return (<section><h2>{title} ({count})</h2>{children}</section>);
+}
+
+LynNode Badge(String label) {
+  List<dynamic> cart = context('cart', []);
+  return (<button onClick={() { cart = [...cart, label]; }}>{label}</button>);
+}
+
+LynNode CartCount() {
+  List<dynamic> cart = context('cart', []);
+  return (<span>{cart.length}</span>);
+}
+''',
+        'ui/components/broken.lynd': 'LynNode Broken() => (<p>',
+      });
+      try {
+        final graph = LynProject(LynConfig.load(dir.path)).graph();
+        final byId = {for (final c in graph['components'] as List) c['id']: c};
+        expect([for (final c in graph['components'] as List) c['id']], ['Card', 'Badge', 'CartCount', 'Index', 'Layout']);
+
+        final card = byId['Card'];
+        expect([card['file'], card['line'], card['kind'], card['route']], ['ui/components/card.lynd', 1, 'component', null]);
+        expect(card['props'], [
+          {'name': 'title', 'type': 'String', 'required': true, 'default': null},
+          {'name': 'count', 'type': 'int', 'required': false, 'default': '0'},
+          {'name': 'note', 'type': 'String?', 'required': false, 'default': null},
+          {'name': 'children', 'type': 'LynNode', 'required': true, 'default': null},
+        ]);
+
+        final index = byId['Index'];
+        expect([index['kind'], index['route'], index['layouts']], ['page', '/', ['Layout']]);
+        expect(index['renders'], [
+          {'component': 'Card', 'tag': 'Card', 'props': ['title', 'count', 'children'], 'line': 6},
+          {'component': 'Badge', 'tag': 'Badge', 'props': ['label'], 'line': 7},
+          {'component': null, 'tag': 'Missing', 'props': <String>[], 'line': 8},
+        ]);
+        expect(byId['Layout']['kind'], 'layout');
+        expect(byId['Layout']['layouts'], <String>[]);
+
+        expect(byId['Badge']['contexts'], [
+          {'id': 'client:cart', 'key': 'cart', 'kind': 'client', 'access': 'write', 'variable': 'cart'},
+        ]);
+        expect(byId['CartCount']['contexts'].single['access'], 'read');
+        expect(index['contexts'], [
+          {'id': 'server:user', 'key': 'user', 'kind': 'server', 'access': 'read'},
+        ]);
+        expect(graph['contexts'], [
+          {'id': 'client:cart', 'key': 'cart', 'kind': 'client', 'default': '[]', 'readers': ['Badge', 'CartCount'], 'writers': ['Badge']},
+          {'id': 'server:theme', 'key': 'theme', 'kind': 'server', 'default': null, 'readers': <String>[], 'writers': ['bootstrap.dart']},
+          {'id': 'server:user', 'key': 'user', 'kind': 'server', 'default': null, 'readers': ['Index'], 'writers': <String>[]},
+        ]);
+
+        final problem = (graph['problems'] as List).single;
+        expect([problem['file'], problem['line'] is int], ['ui/components/broken.lynd', true]);
+      } finally {
+        dir.deleteSync(recursive: true);
+      }
+    });
+
     test('a token is good once for all processes, and a lock ends with its process', () async {
       final dir = Directory.systemTemp.createTempSync('lyn_once_');
       try {

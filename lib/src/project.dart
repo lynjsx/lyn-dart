@@ -263,32 +263,39 @@ class LynProject {
     return CheckReport(paths.length, diags);
   }
 
-  void _discoverPagesAndLayouts() {
+  void _discoverPagesAndLayouts() => _findPagesAndLayouts(
+        {for (final e in compiledFiles.entries) e.key: (e.value.className, e.value.analysis.components)},
+        pages,
+        layouts,
+      );
+
+  /// The pages and layouts of [files] (path -> the class the file compiles to, and its components), into [pages] and [layouts].
+  void _findPagesAndLayouts(
+    Map<String, (String, List<CompDef>)> files,
+    List<DiscoveredPage> pages,
+    Map<String, (String, CompDef)> layouts,
+  ) {
     final pagesRoot = config.pagesDir;
     if (pagesRoot == null || !Directory(pagesRoot).existsSync()) return;
     final absPages = Directory(pagesRoot).absolute.path;
 
     // 1. Discover layouts (`layout.lynd` or `Layout.lynd`)
-    for (final entry in compiledFiles.entries) {
-      final path = entry.key;
-      final cf = entry.value;
+    for (final MapEntry(key: path, value: (className, comps)) in files.entries) {
       if (!path.startsWith(absPages)) continue;
       final baseName = File(path).uri.pathSegments.last.toLowerCase();
-      if (baseName == 'layout.lynd' && cf.analysis.components.isNotEmpty) {
+      if (baseName == 'layout.lynd' && comps.isNotEmpty) {
         final dir = File(path).parent.absolute.path;
         final relDir = dir == absPages ? '' : dir.substring(absPages.length + 1).replaceAll('\\', '/');
-        final layoutComp = cf.analysis.components.firstWhere(
+        final layoutComp = comps.firstWhere(
           (c) => c.name.toLowerCase() == 'layout',
-          orElse: () => cf.analysis.components.first,
+          orElse: () => comps.first,
         );
-        layouts[relDir] = (cf.className, layoutComp);
+        layouts[relDir] = (className, layoutComp);
       }
     }
 
     // 2. Discover pages
-    for (final entry in compiledFiles.entries) {
-      final path = entry.key;
-      final cf = entry.value;
+    for (final MapEntry(key: path, value: (className, comps)) in files.entries) {
       final inPages = path.startsWith(absPages);
       final baseName = File(path).uri.pathSegments.last.toLowerCase();
       if (inPages && baseName == 'layout.lynd') continue;
@@ -303,18 +310,18 @@ class LynProject {
       // allowing helper components in the same file without duplicate route collisions.
       CompDef? fileRouteComp;
       if (inPages) {
-        final unrouted = cf.analysis.components.where((c) => c.route == null).toList();
+        final unrouted = comps.where((c) => c.route == null).toList();
         if (unrouted.isNotEmpty) {
           fileRouteComp = unrouted.firstWhere(
             (c) => c.name.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '') == stemLower,
-            orElse: () => cf.analysis.components.any((c) => c.route != null)
+            orElse: () => comps.any((c) => c.route != null)
                 ? unrouted.first // only used if not skipped below
                 : unrouted.first,
           );
           // If the file already has an @Route component whose name matches the stem
           // (e.g. `@Route('/petty-cash') LynNode PettyCash()`), don't register a helper
           // component in the same file as a duplicate file-based route!
-          final hasStemRouted = cf.analysis.components.any(
+          final hasStemRouted = comps.any(
             (c) =>
                 c.route != null &&
                 c.name.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '') == stemLower,
@@ -326,7 +333,7 @@ class LynProject {
         }
       }
 
-      for (final comp in cf.analysis.components) {
+      for (final comp in comps) {
         if (comp.route == null && comp != fileRouteComp) continue;
         final isNotFound = inPages &&
             comp == fileRouteComp &&
@@ -354,7 +361,7 @@ class LynProject {
         pages.add(DiscoveredPage(
           pattern: pattern,
           componentName: comp.name,
-          className: cf.className,
+          className: className,
           layouts: matchedLayouts.map((k) => k.isEmpty ? 'RootLayout' : 'Layout_${k.replaceAll('/', '_')}').toList(),
           file: path,
           isNotFound: isNotFound,
@@ -366,6 +373,160 @@ class LynProject {
 
     // Sort static routes before parameterized routes, catch-alls last
     pages.sort((a, b) => _routeSpecificity(b.pattern).compareTo(_routeSpecificity(a.pattern)));
+  }
+
+  /// The component graph Lyn Studio draws: every component with its props, the components it renders (and the props it
+  /// passes them), the pages and layouts, and the contexts each component reads or writes: shared browser state
+  /// (`context('key', ...)`) and request values on the server (`Context.get('key')`). It reads the files as the compiler's
+  /// analyzer does, and changes nothing of this project: a file that can't be read is listed in `problems`.
+  Map<String, dynamic> graph() {
+    final files = <String, Analysis>{};
+    final problems = <Map<String, dynamic>>[];
+    for (final path in discoverLyndFiles()) {
+      try {
+        files[path] = Analyzer(File(path).readAsStringSync(), path).analyze();
+      } on CompileError catch (e) {
+        problems.add({'file': _relPath(path), 'line': e.line, 'message': e.message});
+      } catch (e) {
+        problems.add({'file': _relPath(path), 'line': 0, 'message': '$e'});
+      }
+    }
+
+    final foundPages = <DiscoveredPage>[];
+    final foundLayouts = <String, (String, CompDef)>{};
+    _findPagesAndLayouts({for (final e in files.entries) e.key: ('', e.value.components)}, foundPages, foundLayouts);
+    final routeOf = <CompDef, String>{};
+    final layoutsOf = <CompDef, List<String>>{};
+    for (final p in foundPages) {
+      routeOf[p.comp] ??= p.pattern;
+      layoutsOf[p.comp] ??= [for (final (_, l) in p.layoutComps) l.name];
+    }
+    final layoutComps = {for (final (_, l) in foundLayouts.values) l};
+    final known = {for (final a in files.values) for (final c in a.components) c.name};
+
+    final contexts = <String, Map<String, dynamic>>{};
+    void useContext(String kind, String key, String who, String access, [String? defaultValue]) {
+      final id = '$kind:$key';
+      final c = contexts[id] ??= {'id': id, 'key': key, 'kind': kind, 'default': null, 'readers': <String>[], 'writers': <String>[]};
+      c['default'] ??= defaultValue;
+      final list = c[access == 'write' ? 'writers' : 'readers'] as List<String>;
+      if (!list.contains(who)) list.add(who);
+    }
+
+    final components = <Map<String, dynamic>>[];
+    for (final MapEntry(key: path, value: analysis) in files.entries) {
+      final file = _relPath(path);
+      final jsx = analysis.jsxNodes;
+      // Request values on the server: any function can read or set them
+      for (final fn in analysis.functions) {
+        for (final (key, access) in _serverContextUses(fn.body)) {
+          useContext('server', key, fn.name, access);
+        }
+      }
+      for (final comp in analysis.components) {
+        final renders = <Map<String, dynamic>>[];
+        // The component's code with the code of its markup: handlers and expressions are in the markup
+        final code = StringBuffer(comp.body);
+        void walk(JsxNode node) {
+          void nested(String text) {
+            code.writeln(text);
+            for (final m in RegExp(r'__lyn_jsx__\((\d+)\)').allMatches(text)) {
+              walk(jsx[int.parse(m.group(1)!)]);
+            }
+          }
+
+          if (node is JsxExpr) nested(node.code);
+          if (node is! JsxElement) return;
+          if (node.isComponent) {
+            final hasChildren = node.children.any((c) => c is! JsxText || c.text.trim().isNotEmpty);
+            renders.add({
+              'component': known.contains(node.tag) ? node.tag : null,
+              'tag': node.tag,
+              'props': [...{for (final a in node.attrs) a.name, if (hasChildren) 'children'}],
+              'line': node.line,
+            });
+          }
+          for (final a in node.attrs) {
+            if (a.isExpr && a.value != null) nested(a.value!);
+          }
+          node.children.forEach(walk);
+        }
+
+        for (final m in RegExp(r'__lyn_jsx__\((\d+)\)').allMatches(comp.body)) {
+          walk(jsx[int.parse(m.group(1)!)]);
+        }
+        final text = '$code';
+
+        final uses = <Map<String, dynamic>>[];
+        for (final cv in comp.contextVars) {
+          final key = Analyzer.unquote(cv.keyCode);
+          final access = _writesVariable(text, cv.name) ? 'write' : 'read';
+          useContext('client', key, comp.name, 'read', cv.defaultCode == 'null' ? null : cv.defaultCode);
+          if (access == 'write') useContext('client', key, comp.name, 'write');
+          uses.add({'id': 'client:$key', 'key': key, 'kind': 'client', 'access': access, 'variable': cv.name});
+        }
+        for (final (key, access) in _serverContextUses(text)) {
+          useContext('server', key, comp.name, access);
+          uses.add({'id': 'server:$key', 'key': key, 'kind': 'server', 'access': access});
+        }
+
+        components.add({
+          'id': comp.name,
+          'name': comp.name,
+          'file': file,
+          'line': comp.line,
+          'kind': routeOf.containsKey(comp) ? 'page' : (layoutComps.contains(comp) ? 'layout' : 'component'),
+          'route': routeOf[comp],
+          'layouts': layoutsOf[comp] ?? const <String>[],
+          'props': [
+            for (final p in comp.params)
+              {
+                'name': p.name,
+                'type': p.type,
+                'required': p.isNamed ? p.isRequired : !p.isOptionalPositional,
+                'default': p.defaultExpr,
+              },
+          ],
+          'renders': renders,
+          'contexts': uses,
+        });
+      }
+    }
+
+    // What the bootstrap file sets for every request
+    final boot = config.bootstrap;
+    if (boot != null && File(boot).existsSync()) {
+      for (final (key, access) in _serverContextUses(File(boot).readAsStringSync())) {
+        useContext('server', key, _relPath(boot), access);
+      }
+    }
+
+    components.sort((a, b) {
+      final byFile = (a['file'] as String).compareTo(b['file'] as String);
+      return byFile != 0 ? byFile : (a['line'] as int).compareTo(b['line'] as int);
+    });
+    return {
+      'components': components,
+      'contexts': [for (final id in contexts.keys.toList()..sort()) contexts[id]],
+      'problems': problems,
+    };
+  }
+
+  /// Whether [code] assigns to [name] after declaring it (in a handler: `cart = [...cart, sku]`, `n++`, `total += 2`).
+  static bool _writesVariable(String code, String name) {
+    final v = RegExp.escape(name);
+    final assign = RegExp('(?<![\\w\$.])$v(?:\\s*\\[[^\\]\\n]*\\])*\\s*(?:\\?\\?|~/|<<|>>>|>>|[-+*/%|&^])?=(?![=>])');
+    if (assign.allMatches(code).length > 1) return true;
+    return RegExp('(?<![\\w\$.])$v(?:\\s*\\[[^\\]\\n]*\\])*\\s*(?:\\+\\+|--)|(?:\\+\\+|--)\\s*$v\\b').hasMatch(code);
+  }
+
+  /// `(key, read|write)` for each `Context.get/set/define` with a literal key.
+  static List<(String, String)> _serverContextUses(String code) {
+    final out = <(String, String)>{};
+    for (final m in RegExp(r'''\bContext\.(get|set|define)\(\s*(['"])([^'"]+)\2''').allMatches(code)) {
+      out.add((m.group(3)!, m.group(1) == 'get' ? 'read' : 'write'));
+    }
+    return out.toList();
   }
 
   static int _routeSpecificity(String pattern) {

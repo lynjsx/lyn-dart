@@ -1,6 +1,6 @@
 # Lyn Studio
 
-Studio is a set of development tools at `/_lyn/studio`: routes, database, jobs, recorded requests. `lynd serve` turns it on outside
+Studio is a set of development tools at `/_lyn/studio`: routes, components, database, jobs, recorded requests. `lynd serve` turns it on outside
 production.
 
 ## The page
@@ -9,6 +9,7 @@ production.
 | --- | --- |
 | Overview | Counts of components, pages, endpoints, functions and tables, and the app's environment variables with secrets masked |
 | Routes | Pages, endpoints and server functions with their guards. A playground calls a server function with the session of your browser, guards included. [Microservices](microservices.md) have a list of their own |
+| Components | The [component graph](#the-component-graph): props, what renders what, pages and layouts, and who reads or writes each context |
 | Auth & Middleware | Accounts of the `users` table to [act as](#acting-as-a-user), and which route has which guard |
 | Database | Tables and their rows, an SQL runner, and [migrations](database.md#migrations) to run and roll back |
 | Database, Queue & Jobs | Waiting, delayed and failed jobs, with progress and errors. Work the ready ones, retry or forget the failed ones |
@@ -30,6 +31,7 @@ curl $S/routes
 | `overview` | Versions, counts, and the environment variables |
 | `routes` | Pages, endpoints and server functions, with parameters and guards |
 | `middlewares` | Guards that come with Lyn, and those of each page, endpoint and function |
+| `graph` | The [component graph](#the-component-graph) |
 | `services` | [Microservices](microservices.md) and their addresses |
 | `db/tables` | Tables with their columns and the number of rows |
 | `db/rows?table=notes&limit=50&offset=0` | Columns, rows and the total |
@@ -59,6 +61,32 @@ curl -H 'X-Lyn-Studio: 1' -H 'Content-Type: application/json' \
 | `ui/add` | `{"name": "Pagination"}`. `"force": true` replaces an existing file, also in the next ones |
 | `ui/crud` | `{"model": "users", "fields": "name, email", "auth": true}`: a page for a table, like [`lynd make:crud`](cli.md#a-page-for-a-table). Without `fields`, the table's columns |
 | `ui/export`, `ui/install` | `{"file": "ui/components/Card.lynd"}`, `{"bundle": {…}}` |
+
+## The component graph
+
+The Components screen draws every component of the app as a box: pages (with their route), layouts and components, in columns from
+the pages to what they render.
+
+- **Renders**: an arrow from a component to each component it uses, labelled with the props it passes (`title, count, children`). Tags
+  inside `{...}`, in a `.map(...)` for example, count too. A layout's dashed arrow points to the pages it wraps.
+- **Contexts**: shared browser state (`var cart = context('cart', [])`, see [Shared Context](context.md)) and request values on the
+  server (`Context.get('user')`) as round boxes. An orange arrow goes from each component that writes a context (a handler assigns to
+  the variable, as in `cart = [...cart, sku]`, or `Context.set` and `Context.define`, in the bootstrap file too), a dotted one to each
+  component that only reads it.
+- Click a box for its details: the props with their types and defaults, what it renders and with which props, who renders it (and a
+  required prop they leave out), the layouts around it, and its contexts. Clicking a context lists who writes and who reads it.
+- The list on the left filters by name, route or file; scroll to zoom and drag to move. Components that nothing renders, and files that
+  couldn't be read, are listed when nothing is selected.
+
+A component is known by its name, as in markup, so `id` and `name` are the same. A prop is a parameter of the component function: its
+type as written (`dynamic` when it has none), `required` for a positional parameter and a `required` named one, and its default as
+written (`{int count = 0}` gives `"0"`).
+
+`GET /_lyn/studio/api/graph` answers the same data as JSON: `{components: [{id, name, file, line, kind, route, layouts, props: [{name,
+type, required, default}], renders: [{component, tag, props, line}], contexts: [{id, key, kind, access, variable?}]}], contexts: [{id, key,
+kind, default, readers, writers}], problems: [{file, line, message}]}`. `kind` is `page`, `layout` or `component`; a context's `kind` is
+`client` for `context()` and `server` for `Context`. A tag that is no component of the app has `component: null`. Every Lyn port
+answers in this shape and draws it with the same view.
 
 ## Acting as a user
 
