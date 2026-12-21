@@ -21,7 +21,7 @@ git clone https://github.com/lynjsx/lyn-dart
 cd lyn-dart && dart pub get
 export PATH="$PWD/bin:$PATH"
 lynd version
-# lyn-dart 0.3.1 (.lynd)
+# lyn-dart 0.4.0 (.lynd)
 ```
 
 Add the folder to `PATH` rather than linking the script from somewhere else: `bin/lynd` finds the framework from its own location.
