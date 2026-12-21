@@ -24,5 +24,5 @@ Security fixes are made on the latest release line only.
 ## Scope
 
 This policy covers the Dart package `lyn_dart` (`lib/`, the `lynd` CLI in `bin/`),
-the browser runtime in `runtime/`, and editor tooling in `editors/`. The apps in
+the browser runtime in `runtime/`. Editor plugins are in [lynjsx/lyn-editors](https://github.com/lynjsx/lyn-editors). The apps in
 `examples/` are demos: report problems in them too, but they are not supported releases.

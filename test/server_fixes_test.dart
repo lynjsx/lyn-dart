@@ -1567,7 +1567,6 @@ void bootstrap(LynApp app) {
   test('one version everywhere', () {
     String read(String path) => File(path).readAsStringSync();
     expectContains(read('pubspec.yaml'), '\nversion: $lynVersion\n');
-    expect(jsonDecode(read('editors/vscode/package.json'))['version'], lynVersion);
     expectContains(read('llms.txt'), '# Lyn Dart (.lynd · v$lynVersion)');
     expectContains(read('SECURITY.md'), '| ${lynVersion.split('.').take(2).join('.')}.x ');
     for (final path in ['README.md', 'docs/README.md', 'docs/limits.md', 'docs/getting-started.md', 'docs/editors.md']) {

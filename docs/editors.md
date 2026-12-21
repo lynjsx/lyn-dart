@@ -14,13 +14,10 @@ The examples below assume that `lynd` is on your `PATH`.
 
 ## VS Code
 
-The folder `editors/vscode` of the repository is an extension with syntax highlighting. Link it into your extensions and restart VS Code:
-
-```bash
-ln -s "$PWD/editors/vscode" ~/.vscode/extensions/lyn-dart-vscode
-```
-
-It doesn't start the language server. An extension for generic language servers can do that: command `lynd`, argument `lsp`, language `lynd`.
+The Lyn extension colours `.lynd`, suggests names, jumps to definitions and shows this language server's errors. It covers
+every Lyn language and works in VS Code, Cursor, Windsurf and VSCodium. Download the `.vsix` of its latest `vscode-v…` release
+from [lynjsx/lyn-editors](https://github.com/lynjsx/lyn-editors/releases?q=vscode-v&expanded=true) and run "Extensions:
+Install from VSIX". Plugins for the other editors are in the same repository.
 
 ## Neovim
 
