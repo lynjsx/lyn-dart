@@ -130,6 +130,63 @@ void registerHardeningTests() {
       }
     });
 
+    test('Studio .env view hides the middle of secrets; env/reveal gives the full .env value to Studio only', () async {
+      expect(Env.maskMiddle('sk_live_0123456789abcdef3f9a'), 'sk_l••••••••3f9a', 'long value keeps 4 at each end');
+      expect(Env.maskMiddle('abcdefxyzyz'), 'ab••••••••yz', 'medium value keeps 2 at each end');
+      expect(Env.maskMiddle('short'), '••••••••', 'short value hidden whole');
+      expect(Env.maskMiddle('ééabcdefüü'), 'éé••••••••üü', 'multibyte characters are not cut');
+      expect(Env.maskMiddle('😀😀abcdef😀😀'), '😀😀••••••••😀😀', 'a character outside the BMP counts once');
+
+      Env.reset();
+      Env.set('APP_ENV', 'local');
+      const secret = 'sk_live_0123456789abcdef3f9a';
+      final tmp = Directory.systemTemp.createTempSync('lyn_envreveal_');
+      try {
+        File('${tmp.path}/.env').writeAsStringSync('STRIPE_SECRET=$secret\nAPP_NAME=Studio Test\n');
+        Env.load(tmp.path);
+        final cfg = LynConfig(
+          root: tmp.path,
+          uiDir: '${tmp.path}/ui',
+          cacheDir: '${tmp.path}/.lyn-cache',
+          publicDir: '${tmp.path}/public',
+          storageDir: '${tmp.path}/storage',
+          migrationsDir: '${tmp.path}/migrations',
+          dev: true,
+          studio: true,
+        );
+        final tester = AppTester(LynApp(cfg)..studio());
+        const local = {'host': '127.0.0.1:8080', 'x-lyn-studio': '1'};
+
+        final ov = await tester.get('/_lyn/studio/api/overview', headers: local);
+        expect(ov.status, 200);
+        expectNotContains(ov.body, secret, 'the overview never carries the full secret');
+        final rows = {
+          for (final r in (ov.jsonMap()['env'] as List).cast<Map>()) r['key']: r,
+        };
+        expect(rows['STRIPE_SECRET']?['masked'], true, 'STRIPE_SECRET marked masked');
+        expect(rows['STRIPE_SECRET']?['value'], 'sk_l••••••••3f9a', 'STRIPE_SECRET has its middle hidden');
+        expect(rows['STRIPE_SECRET']?['file'], true, 'STRIPE_SECRET comes from .env');
+        expect(rows['APP_NAME']?['masked'], false, 'APP_NAME not masked');
+        expect(rows['APP_NAME']?['value'], 'Studio Test', 'APP_NAME shown as is');
+        expect(Env.maskedMap()['STRIPE_SECRET'], '•••••• (28 chars)', 'the older maskedMap() is unchanged');
+
+        Future<TestResponse> reveal(Map<String, String> headers, {String key = 'STRIPE_SECRET'}) =>
+            tester.postJson('/_lyn/studio/api/env/reveal', {'key': key}, headers: headers);
+        final shown = await reveal(local);
+        expect(shown.status, 200);
+        expect(shown.jsonMap()['value'], secret, 'the revealed value is the full one');
+        expect((await tester.get('/_lyn/studio/api/env/reveal', headers: local)).status, 405, 'reveal refuses GET');
+        expect((await reveal(const {'host': '127.0.0.1:8080'})).status, 403, 'reveal needs the X-Lyn-Studio header');
+        expect((await reveal(const {...local, 'sec-fetch-site': 'cross-site'})).status, 403, 'reveal refuses another site');
+        expectTrue(Platform.environment.containsKey('PATH'), 'PATH is set in the process environment');
+        expect((await reveal(local, key: 'PATH')).status, 404, 'reveal gives only .env values, not the process environment');
+        expect((await reveal(local, key: '')).status, 404, 'reveal needs a key');
+      } finally {
+        Env.reset();
+        tmp.deleteSync(recursive: true);
+      }
+    });
+
     test('H-03: No default secrets; >=32 byte secret enforced in production', () {
       Env.reset();
       Env.set('APP_ENV', 'production');

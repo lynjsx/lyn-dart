@@ -7,11 +7,11 @@ production.
 
 | Screen | Shows |
 | --- | --- |
-| Overview | Counts of components, pages, endpoints, functions and tables, and the app's environment variables with secrets masked |
+| Overview | Counts of components, pages, endpoints, functions and tables, and the app's environment variables. A secret's value shows only its ends (`sk_l••••••••3f9a`; under 8 characters it is hidden whole). **Unmask** shows the full value and **Copy** copies it; both fetch it then from `env/reveal`, which only Studio's own page can call and which only gives values loaded from `.env` files, not the process environment |
 | Routes | Pages, endpoints and server functions with their guards. A playground calls a server function with the session of your browser, guards included. [Microservices](microservices.md) have a list of their own |
 | Components | The [component graph](#the-component-graph): props, what renders what, pages and layouts, and who reads or writes each context |
 | Auth & Middleware | Accounts of the `users` table to [act as](#acting-as-a-user), and which route has which guard |
-| Database | Tables and their rows, an SQL runner, and [migrations](database.md#migrations) to run and roll back |
+| Database | Tables and their rows, an SQL runner whose results show as a table (`NULL` marked, JSON values inline; **JSON** shows the raw response), and [migrations](database.md#migrations) to run and roll back |
 | Database, Queue & Jobs | Waiting, delayed and failed jobs, with progress and errors. Work the ready ones, retry or forget the failed ones |
 | UI Kit | [Components](ui-components.md) to add to the app, a page made from a table, and components as JSON, to bring to another app |
 | Profiler | The last 200 requests: status, time, user, parameters, headers, SQL statements, and the exception behind an error |
@@ -28,7 +28,7 @@ curl $S/routes
 
 | `GET` | Gives |
 | --- | --- |
-| `overview` | Versions, counts, and the environment variables |
+| `overview` | Versions, counts, and the environment variables: `env` is a list of `{"key", "value", "masked", "file"}`, a secret's value with its middle hidden |
 | `routes` | Pages, endpoints and server functions, with parameters and guards |
 | `middlewares` | Guards that come with Lyn, and those of each page, endpoint and function |
 | `graph` | The [component graph](#the-component-graph) |
@@ -42,7 +42,7 @@ curl $S/routes
 | `diagnostics` | Problems in the `.lynd` files |
 | `ui/catalog` | The [UI components](ui-components.md) |
 
-Calls that change something are `POST`, with JSON and the header `X-Lyn-Studio: 1`:
+Calls that change something, and `env/reveal`, are `POST` (a `GET` gets 405), with JSON and the header `X-Lyn-Studio: 1`, and not from another site:
 
 ```bash
 curl -H 'X-Lyn-Studio: 1' -H 'Content-Type: application/json' \
@@ -53,6 +53,7 @@ curl -H 'X-Lyn-Studio: 1' -H 'Content-Type: application/json' \
 | `POST` | Body |
 | --- | --- |
 | `db/query` | `{"sql": "…"}`. For a statement that writes, add `"allowWrite": true` |
+| `env/reveal` | `{"key": "STRIPE_SECRET"}`: `{"key", "value"}`, the full value. Only variables loaded from `.env` files; another name gets 404 |
 | `queue/work` | |
 | `queue/retry`, `queue/forget` | `{"id": "job_…"}`, or `{"all": true}` |
 | `profiler/clear` | |

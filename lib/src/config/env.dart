@@ -108,6 +108,49 @@ class Env {
   /// Redacted environment view for Lyn Studio Overview.
   static Map<String, String> maskedMap() {
     final out = <String, String>{};
+    for (final k in _studioKeys()) {
+      final v = get(k) ?? '';
+      out[k] = _secretKeyRe.hasMatch(k)
+          ? (v.isEmpty ? '(empty)' : '•••••• (${v.length} chars)')
+          : v;
+    }
+    return out;
+  }
+
+  /// The variables for Studio's .env view, as maskedMap() picks them: a secret's value has its middle hidden
+  /// (`sk_l••••••••3f9a`) and `masked` says so. The full value is only sent when asked for, through
+  /// [loaded], and only for values from a .env file (`file` is true for those).
+  static List<Map<String, Object>> partlyMasked() {
+    final out = <Map<String, Object>>[];
+    for (final k in _studioKeys()) {
+      final v = get(k) ?? '';
+      final secret = _secretKeyRe.hasMatch(k);
+      out.add({
+        'key': k,
+        'value': secret ? (v.isEmpty ? '(empty)' : maskMiddle(v)) : v,
+        'masked': secret,
+        'file': _values.containsKey(k),
+      });
+    }
+    return out;
+  }
+
+  /// Hides the middle of a value, keeping a few characters at each end so two values can be told apart. Values
+  /// under 8 characters are hidden whole, so the ends never give most of them away. Counts characters (code
+  /// points, not UTF-16 units), so a character is never cut in half.
+  static String maskMiddle(String value) {
+    final chars = value.runes.toList();
+    if (chars.length < 8) return '••••••••';
+    final keep = chars.length >= 16 ? 4 : 2;
+    return String.fromCharCodes(chars.take(keep)) +
+        '••••••••' +
+        String.fromCharCodes(chars.skip(chars.length - keep));
+  }
+
+  /// A value loaded from a .env file (not the process environment), or null.
+  static String? loaded(String key) => _values[key];
+
+  static List<String> _studioKeys() {
     final keys = <String>{..._values.keys};
     for (final k in Platform.environment.keys) {
       if (k.startsWith('APP_') ||
@@ -121,14 +164,7 @@ class Env {
         keys.add(k);
       }
     }
-    final sorted = keys.toList()..sort();
-    for (final k in sorted) {
-      final v = get(k) ?? '';
-      out[k] = _secretKeyRe.hasMatch(k)
-          ? (v.isEmpty ? '(empty)' : '•••••• (${v.length} chars)')
-          : v;
-    }
-    return out;
+    return keys.toList()..sort();
   }
 }
 
