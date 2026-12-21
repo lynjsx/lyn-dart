@@ -47,7 +47,7 @@ Live events, caches and rate limits are one process's until you give them a shar
 
 ## Tools
 
-- The VS Code extension has no language server client: [Editors](editors.md#vs-code).
+- The language server doesn't find errors in Dart code: [Editors](editors.md#errors-in-dart-code).
 
 ## Packages
 
