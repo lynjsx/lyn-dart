@@ -179,6 +179,9 @@ class LynStudio {
           return LynResponse.json(_overview());
         case 'routes':
           return LynResponse.json(_routes());
+        case 'graph':
+          // Components, props, what renders what, and the contexts each component reads or writes
+          return LynResponse.json(LynProject(config).graph());
         case 'services':
           return LynResponse.json(_services());
         case 'middlewares':
@@ -698,5 +701,12 @@ class LynStudio {
     return lower;
   }
 
-  static String _loadStudioHtml() => Resources.page('dev/resources/studio.html', const {'__LYN_STUDIO__': prefix});
+  static String _loadStudioHtml() {
+    final page = Resources.page('dev/resources/studio.html', const {'__LYN_STUDIO__': prefix});
+    // The component graph view is one file shared by every Lyn port
+    final graph = Resources.read('dev/resources/studio-graph.js');
+    if (graph == null) return page;
+    final end = page.lastIndexOf('</body>');
+    return end < 0 ? page : '${page.substring(0, end)}<script>\n$graph</script>\n${page.substring(end)}';
+  }
 }

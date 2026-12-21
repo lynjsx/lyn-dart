@@ -1127,6 +1127,15 @@ final migration = Migration(name: '1_tags', up: () => Schema.create('tags', (t) 
 
         final page = (await app.get('/_lyn/studio')).body;
         expect(page.contains('function switchTab') && !page.contains('__LYN_STUDIO__'), true);
+        // The component graph: its tab, and the view every Lyn port shares
+        expect([page.contains('data-tab="graph"'), page.contains('window.LynGraph')], [true, true]);
+        final graphRes = await app.get('/_lyn/studio/api/graph');
+        expect(graphRes.status, 200);
+        final graph = jsonDecode(graphRes.body);
+        expect({for (final c in graph['components']) c['id']: [c['kind'], c['route']]},
+            {'Home': ['page', '/'], 'Team': ['page', '/team/[id]']});
+        expect(graph['components'].firstWhere((c) => c['id'] == 'Team')['props'],
+            [{'name': 'id', 'type': 'String', 'required': true, 'default': null}]);
 
         final overview = await api('overview');
         expect([overview['pagesCount'], overview['endpointsCount'], overview['serverFunctionsCount']], [2, 2, 1]);
