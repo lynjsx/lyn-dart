@@ -192,6 +192,9 @@ class LynStudio {
             Auth.isImpersonating ? Auth.stopImpersonating() : Auth.logout();
             return LynResponse.json({'ok': true, 'user': Auth.user()});
           });
+        case 'env/reveal':
+          // A secret's full value: a POST from Studio's own page only, so no other site can read it
+          return await _requireMutation(request, () => _apiEnvReveal(request));
         case 'db/tables':
           return LynResponse.json(_tables());
         case 'db/rows':
@@ -372,7 +375,7 @@ class LynStudio {
       'tablesCount': Db.hasConnection ? Schema.tables().length : 0,
       'recentRequests': entries.length,
       'recentErrors': entries.where((e) => (e['status'] as int) >= 500 || e['error'] != null).length,
-      'env': Env.maskedMap(),
+      'env': Env.partlyMasked(),
     };
   }
 
@@ -637,6 +640,13 @@ class LynStudio {
       ],
       'total': Db.table(table).count(),
     });
+  }
+
+  LynResponse _apiEnvReveal(LynRequest request) {
+    final key = request.jsonMap()['key'];
+    final value = key is String && key.isNotEmpty ? Env.loaded(key) : null;
+    if (value == null) return LynResponse.json({'error': 'Unknown .env variable'}, status: 404);
+    return LynResponse.json({'key': key, 'value': value});
   }
 
   LynResponse _apiDbQuery(LynRequest request) {
