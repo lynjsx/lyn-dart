@@ -4,7 +4,7 @@
 
 | Feature | What it does |
 | --- | --- |
-| Errors | Mistakes in markup, as you type. Dart errors aren't found: see [below](#errors-in-dart-code) |
+| Errors | Mistakes in markup, as you type; then the Dart analyzer's errors and warnings in the server code: see [below](#errors-in-dart-code) |
 | Completion | Annotations, `state`, `context`, `live`, `call`, `navigate`, and the [helper functions](browser-stdlib.md#helper-functions). The same list everywhere; names from your own code aren't in it |
 | Hover | A line about each of these |
 | Outline | Components and functions of the file |
@@ -51,7 +51,15 @@ grammar = "dart"
 
 ## Errors in Dart code
 
-The analyzer doesn't read `.lynd` files, but it reads the code made from them. Run this in a terminal, or as a task of your editor:
+The analyzer doesn't read `.lynd` files, but it reads the code made from them. When Lyn's compiler has nothing against the
+file, the language server compiles it with the rest of the app (with the text in the editor, saved or not) and runs
+`dart analyze` on what the file became. Names that aren't declared, syntax errors such as a `+` with nothing after it,
+and type errors then show at their lines of the `.lynd` file: errors as errors, warnings as warnings. That takes about
+half a second, after you stop typing. Without a `dart` program (the one that runs `lynd`, or one on the `PATH`) only Lyn's
+own checks are made.
+
+Code that runs in the browser (event handlers) becomes JavaScript, so the analyzer doesn't see it. To check the whole app
+at once, run this in a terminal, or as a task of your editor:
 
 ```bash
 lynd check && dart analyze .lyn-cache/gen/b1

@@ -107,8 +107,9 @@ class LynProject {
   }
 
   /// Compiles all `.lynd` files into `.lyn-cache/gen/` and discovers pages, layouts, endpoints,
-  /// RPCs, `@Admin` handlers, and RBAC Permission Objects.
-  CheckReport compileAll({bool writeToCache = true}) {
+  /// RPCs, `@Admin` handlers, and RBAC Permission Objects. [sources] gives the text of files to use instead of what is on
+  /// disk (the language server's open files); a file there that is in the ui folder but not yet on disk is compiled too.
+  CheckReport compileAll({bool writeToCache = true, Map<String, String> sources = const {}}) {
     if (_running.isEmpty) _running = _sources();
     compiledFiles.clear();
     pages.clear();
@@ -121,7 +122,13 @@ class LynProject {
     discoveredPermissions.clear();
     LynSourceMap.clear();
 
-    final paths = discoverLyndFiles();
+    final uiPrefix = '${Directory(config.uiDir).absolute.path}${Platform.pathSeparator}';
+    final paths = {
+      ...discoverLyndFiles(),
+      for (final p in sources.keys)
+        if (p.startsWith(uiPrefix) && p.endsWith('.lynd')) p,
+    }.toList()
+      ..sort();
     final diags = <Map<String, dynamic>>[];
     final hashes = <String>[];
     final seq = ++_buildSeq;
@@ -132,8 +139,7 @@ class LynProject {
     final guardedComponents = <String>{};
     final allRawSources = <String, String>{};
     for (final absPath in paths) {
-      final f = File(absPath);
-      final src = f.readAsStringSync();
+      final src = sources[absPath] ?? File(absPath).readAsStringSync();
       allRawSources[absPath] = src;
       try {
         final pre = Analyzer(src, absPath).analyze();
@@ -887,6 +893,9 @@ Future<void> main(List<String> args, SendPort replyTo) => runLynWorker(args, rep
     cfgFile.writeAsStringSync(const JsonEncoder.withIndent('  ').convert(cfgJson), flush: true);
     return cfgFile;
   }
+
+  /// The folder of the lyn_dart package that `package:lyn_dart` imports in generated code resolve to.
+  static String lynDartPackageRoot() => _findLynDartPackageRoot();
 
   static String _findLynDartPackageRoot() {
     final home = Platform.environment['LYN_DART_HOME'];

@@ -1,5 +1,6 @@
 /// Built-in LSP 3.17 Language Server (`lynd lsp`) over JSON-RPC 2.0 stdin/stdout:
-/// - Live `.lynd` compiler & security diagnostics (`publishDiagnostics`)
+/// - Live `.lynd` compiler & security diagnostics (`publishDiagnostics`), then what the Dart analyzer says about the code
+///   the file compiles to (undefined names, syntax and type errors), in the background: see [HostCheck]
 /// - Context-aware completions (annotations, Lyn APIs, Dart-in-browser helpers, JSX tags)
 /// - Hover documentation, Document Symbols, and Go-to-Definition
 library;
@@ -12,11 +13,31 @@ import '../compiler/dart_to_js.dart';
 import '../compiler/file_compiler.dart';
 import '../core/errors.dart';
 import '../version.dart';
+import 'host_check.dart';
 
 class LspServer {
   final Map<String, String> _documents = {};
   final Map<String, Analysis> _analyses = {};
   bool _shutdownRequested = false;
+
+  /// Sends a message to the editor outside of a reply (the analyzer's diagnostics). Without it (tests that only call
+  /// [handleMessage]) the analyzer isn't run.
+  void Function(Map<String, dynamic>)? send;
+
+  /// The Dart analyzer, run on the generated code of open files after Lyn's compiler found nothing.
+  final HostCheck hostCheck;
+
+  /// How long after the last change the analyzer runs.
+  final Duration debounce;
+
+  final Map<String, Timer> _timers = {};
+  final Map<String, List<Map<String, dynamic>>> _hostDiags = {};
+  final Set<String> _queued = {};
+  final List<String> _queue = [];
+  bool _checking = false;
+
+  LspServer({this.send, HostCheck? hostCheck, this.debounce = const Duration(milliseconds: 600)})
+      : hostCheck = hostCheck ?? HostCheck();
 
   /// Pure request handler (easily unit-testable without stdio pipes!).
   Map<String, dynamic>? handleMessage(Map<String, dynamic> msg) {
@@ -30,7 +51,7 @@ class LspServer {
       case 'initialize':
         return _reply(id, {
           'capabilities': {
-            'textDocumentSync': 1, // Full sync
+            'textDocumentSync': {'openClose': true, 'change': 1, 'save': {'includeText': false}}, // Full sync
             'completionProvider': {
               'triggerCharacters': ['@', '<', '.', '('],
             },
@@ -46,6 +67,7 @@ class LspServer {
         _shutdownRequested = true;
         return _reply(id, null);
       case 'exit':
+        hostCheck.dispose();
         return null;
       case 'textDocument/didOpen':
         final td = params['textDocument'] as Map?;
@@ -53,7 +75,16 @@ class LspServer {
           final uri = td['uri'].toString();
           final text = td['text']?.toString() ?? '';
           _documents[uri] = text;
-          return _publishDiagnostics(uri, text);
+          return _publishDiagnostics(uri, text, Duration.zero);
+        }
+        return null;
+      case 'textDocument/didSave':
+        final td = params['textDocument'] as Map?;
+        final uri = td?['uri']?.toString();
+        final text = uri == null ? null : (params['text']?.toString() ?? _documents[uri]);
+        if (uri != null && text != null) {
+          _documents[uri] = text;
+          return _publishDiagnostics(uri, text, Duration.zero);
         }
         return null;
       case 'textDocument/didChange':
@@ -63,7 +94,7 @@ class LspServer {
           final uri = td['uri'].toString();
           final text = (changes.last as Map)['text']?.toString() ?? '';
           _documents[uri] = text;
-          return _publishDiagnostics(uri, text);
+          return _publishDiagnostics(uri, text, debounce);
         }
         return null;
       case 'textDocument/didClose':
@@ -72,6 +103,8 @@ class LspServer {
           final uri = td['uri'].toString();
           _documents.remove(uri);
           _analyses.remove(uri);
+          _timers.remove(uri)?.cancel();
+          _hostDiags.remove(uri);
         }
         return null;
       case 'textDocument/completion':
@@ -94,7 +127,64 @@ class LspServer {
     }
   }
 
-  Map<String, dynamic> _publishDiagnostics(String uri, String text) {
+  /// Lyn's diagnostics for [text] now; if there are none, the analyzer's [after] that (the last ones it found until then).
+  Map<String, dynamic> _publishDiagnostics(String uri, String text, [Duration? after]) {
+    final diags = _lynDiagnostics(uri, text);
+    _timers.remove(uri)?.cancel();
+    if (diags.isNotEmpty) {
+      _hostDiags.remove(uri);
+    } else if (after != null && send != null && !hostCheck.disabled && uri.startsWith('file:')) {
+      diags.addAll(_hostDiags[uri] ?? const []);
+      _timers[uri] = Timer(after, () {
+        _timers.remove(uri);
+        if (_queued.add(uri)) _queue.add(uri);
+        _drain();
+      });
+    }
+    return _publish(uri, diags);
+  }
+
+  static Map<String, dynamic> _publish(String uri, List<Map<String, dynamic>> diags) => {
+        'jsonrpc': '2.0',
+        'method': 'textDocument/publishDiagnostics',
+        'params': {'uri': uri, 'diagnostics': diags},
+      };
+
+  /// Checks the files waiting for the analyzer, one at a time. What it finds for a text that has changed since is
+  /// dropped (the newer text is waiting).
+  Future<void> _drain() async {
+    if (_checking) return;
+    _checking = true;
+    try {
+      while (_queue.isNotEmpty) {
+        final uri = _queue.removeAt(0);
+        _queued.remove(uri);
+        final text = _documents[uri];
+        if (text == null) continue;
+        List<Map<String, dynamic>> found;
+        try {
+          found = await hostCheck.diagnostics(Uri.parse(uri).toFilePath(), text);
+        } catch (e) {
+          stderr.writeln('lynd lsp: checking $uri with the Dart analyzer failed: $e');
+          found = const [];
+        }
+        if (_documents[uri] != text || _timers.containsKey(uri) || _queued.contains(uri)) continue;
+        _hostDiags[uri] = found;
+        send?.call(_publish(uri, found));
+      }
+    } finally {
+      _checking = false;
+    }
+  }
+
+  /// Completes when the analyzer has nothing left to check (for tests).
+  Future<void> whenIdle() async {
+    while (_checking || _queue.isNotEmpty || _timers.isNotEmpty) {
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+  }
+
+  List<Map<String, dynamic>> _lynDiagnostics(String uri, String text) {
     final diags = <Map<String, dynamic>>[];
     try {
       final cf = FileCompiler.compileSource(text, file: uri);
@@ -122,11 +212,7 @@ class LspServer {
         'message': e.toString(),
       });
     }
-    return {
-      'jsonrpc': '2.0',
-      'method': 'textDocument/publishDiagnostics',
-      'params': {'uri': uri, 'diagnostics': diags},
-    };
+    return diags;
   }
 
   List<Map<String, dynamic>> _completions() => [
@@ -251,6 +337,7 @@ class LspServer {
 
   /// Starts the stdio JSON-RPC 2.0 loop for `lynd lsp`.
   Future<void> serveStdio() async {
+    send ??= _writeFramed;
     final buffer = <int>[];
     await for (final chunk in stdin) {
       buffer.addAll(chunk);
@@ -279,6 +366,7 @@ class LspServer {
         }
       }
     }
+    hostCheck.dispose(); // (the editor went away without saying exit)
   }
 
   static int _findHeaderEnd(List<int> buf) {

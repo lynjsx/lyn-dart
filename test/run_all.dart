@@ -10,6 +10,7 @@ import 'docs_test.dart';
 import 'dart_in_browser_test.dart';
 import 'flow_test.dart';
 import 'hardening_test.dart';
+import 'lsp_host_check_test.dart';
 import 'page_test.dart';
 import 'harness.dart';
 import 'server_fixes_test.dart';
@@ -27,6 +28,7 @@ Future<void> main() async {
   registerAlignmentTests();
   registerAppToolsTests();
   registerDocsTests();
+  registerLspHostCheckTests();
 
   final sw = Stopwatch()..start();
   final (passed, failed) = await runRegisteredTests();
