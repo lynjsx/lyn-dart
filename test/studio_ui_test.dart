@@ -106,6 +106,22 @@ void registerStudioUiTests() {
         ]) {
           await app.post('ui/export', {'file': file}, status);
         }
+        // A link leads nowhere outside, and an installation doesn't write through one
+        final outside = File('${Directory.systemTemp.path}/lyn-outside-$pid.lynd')..writeAsStringSync('LynNode Outside() => (<p>secret</p>);');
+        try {
+          Link(app.path('ui/components/Outside.lynd')).createSync(outside.path);
+          await app.post('ui/export', {'file': 'ui/components/Outside.lynd'}, 404);
+          for (final force in [false, true]) {
+            await app.tester.request('POST', '/_lyn/studio/api/ui/install', headers: studioCall, body: utf8.encode(jsonEncode({
+              'bundle': jsonEncode({'schema': 'lyn-ui/v1', 'name': 'Outside', 'source': 'LynNode Outside() => (<p>new</p>);'}), 'force': force, //
+            })));
+            expectContains(outside.readAsStringSync(), 'secret');
+          }
+        } finally {
+          outside.deleteSync();
+          final link = app.path('ui/components/Outside.lynd');
+          FileSystemEntity.isLinkSync(link) ? Link(link).deleteSync() : File(link).deleteSync();
+        }
         final bundle = {...made as Map<String, dynamic>};
         expectContains(await app.refused('ui/install', {'bundle': jsonEncode(bundle)}, 400), 'Fancy');
         bundle['source'] = 'LynNode Fancy2() => (<Card title="b" />);\r\n';
