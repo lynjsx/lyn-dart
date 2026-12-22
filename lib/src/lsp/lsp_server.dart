@@ -105,6 +105,8 @@ class LspServer {
           _analyses.remove(uri);
           _timers.remove(uri)?.cancel();
           _hostDiags.remove(uri);
+          // (what was shown for it goes: a check that is still running is dropped, as the file is no longer open)
+          return _publish(uri, const []);
         }
         return null;
       case 'textDocument/completion':
