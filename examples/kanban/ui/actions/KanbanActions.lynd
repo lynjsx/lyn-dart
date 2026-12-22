@@ -33,7 +33,8 @@ String _fmtTime(int epochSec) {
 void ensureKanbanBoot() {
   if (_kanbanBooted && Db.hasConnection && Schema.hasTable('tasks')) return;
   final dir = kanbanDataDir();
-  if (!Db.hasConnection) {
+  // The database of lyn.json, or one of its own in KANBAN_DATA_DIR
+  if (!Db.hasConnection || (Env.get('KANBAN_DATA_DIR') ?? '').trim().isNotEmpty) {
     Db.connect('sqlite:$dir/kanban.sqlite');
   }
   if (!Schema.hasTable('users')) {

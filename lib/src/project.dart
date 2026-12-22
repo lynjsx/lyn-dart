@@ -343,7 +343,7 @@ class LynProject {
           ? baseName.substring(0, baseName.length - 5).replaceAll(RegExp(r'[^a-z0-9]'), '')
           : baseName;
 
-      // Determine the single file-routed entry component for files in `ui/Pages/`:
+      // Determine the single file-routed entry component for files in `ui/pages/`:
       // If a component name matches the file stem (e.g. `Index` in `Index.lynd`,
       // `Approvals` in `Approvals.lynd`), only that component claims the file route,
       // allowing helper components in the same file without duplicate route collisions.

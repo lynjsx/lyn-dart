@@ -957,7 +957,8 @@ Map<String, dynamic> _createSeedData() {
 void ensureCoopBoot() {
   if (_coopBooted && Db.hasConnection && Schema.hasTable('coop_state')) return;
   final dir = coopDataDir();
-  if (!Db.hasConnection) {
+  // The database of lyn.json, or one of its own in COOP_DATA_DIR
+  if (!Db.hasConnection || (Env.get('COOP_DATA_DIR') ?? '').trim().isNotEmpty) {
     Db.connect('sqlite:$dir/coop.sqlite');
   }
   Schema.create('coop_state', (t) {

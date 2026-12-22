@@ -504,7 +504,8 @@ Map<String, dynamic> _runPayrollExportJob(JobContext job) {
 void ensureRosterBoot() {
   if (_rosterBooted && Db.hasConnection && Schema.hasTable('shifts')) return;
   final dir = rosterDataDir();
-  if (!Db.hasConnection) {
+  // The database of lyn.json, or one of its own in ROSTER_DATA_DIR
+  if (!Db.hasConnection || (Env.get('ROSTER_DATA_DIR') ?? '').trim().isNotEmpty) {
     Db.connect('sqlite:$dir/roster.sqlite');
   }
 
