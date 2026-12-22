@@ -285,19 +285,18 @@ class LynRouter {
 
     try {
       return await MiddlewarePipeline(ep.middlewares).run(req, (r) async {
-        if (ep.admin != null && console == null) {
-          AdminAccess.check(adminAccess, r, ep.admin!, auth: ep.auth, permissions: ep.permissions);
-        }
+        final user = console ??
+            (ep.admin == null ? null : AdminAccess.check(adminAccess, r, ep.admin!, auth: ep.auth, permissions: ep.permissions));
         if (ep.auth != null) {
-          if (!(console?.call(null) ?? Auth.check())) throw const RpcError('Unauthenticated', 401);
+          if (!(user?.call(null) ?? Auth.check())) throw const RpcError('Unauthenticated', 401);
           if (ep.auth!.ability != null &&
               ep.auth!.ability!.isNotEmpty &&
-              !(console ?? Auth.can)(ep.auth!.ability!)) {
+              !(user ?? Auth.can)(ep.auth!.ability!)) {
             throw const RpcError('Forbidden', 403);
           }
         }
         for (final perm in ep.permissions) {
-          if (perm.enforce && !(console ?? Permissions.allowed)(perm.key)) {
+          if (perm.enforce && !(user ?? Permissions.allowed)(perm.key)) {
             throw RpcError('Missing permission "${perm.key}"', 403);
           }
         }

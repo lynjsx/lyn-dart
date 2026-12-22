@@ -245,6 +245,9 @@ class Auth {
   /// Whether [attempt] can find accounts: `Auth.configure(credentialsResolver: ...)` was called.
   static bool get canAttempt => _credentialsResolver != null;
 
+  /// What the app's `credentialsResolver` finds for [credentials], with the password's hash. Null for none.
+  static dynamic lookup(Map<String, dynamic> credentials) => _credentialsResolver?.call(credentials);
+
   static bool attempt(
     Map<String, dynamic> credentials, {
     void Function(dynamic user, String newHash)? onRehash,

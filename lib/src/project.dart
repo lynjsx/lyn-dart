@@ -189,7 +189,7 @@ class LynProject {
         // Register RBAC permissions discovered from JSX/annotations/isAllowed
         for (final key in cf.analysis.discoveredPermissions) {
           discoveredPermissions.add(key);
-          if (writeToCache) Permissions.define(key, source: _relPath(absPath));
+          if (writeToCache) Permissions.define(key, source: _relPath(absPath), sources: _usesOf(cf, key));
         }
         for (final comp in cf.analysis.components) {
           for (final pa in writeToCache ? comp.permissions : const <PermissionAnn>[]) {
@@ -199,6 +199,7 @@ class LynProject {
               category: pa.group,
               description: pa.description,
               source: _relPath(absPath),
+              sources: const [],
             );
           }
           if (components.containsKey(comp.name)) {
@@ -220,6 +221,7 @@ class LynProject {
               category: pa.group,
               description: pa.description,
               source: _relPath(absPath),
+              sources: const [],
             );
           }
           if (fn.route != null) {
@@ -758,8 +760,11 @@ class LynProject {
     // Register permissions discovered in .lynd sources
     for (final cf in compiledFiles.values) {
       final source = _literal(_relPath(cf.file));
-      for (final key in cf.analysis.discoveredPermissions) {
-        sb.writeln('  Permissions.define(${_literal(key)}, source: $source);');
+      for (final key in {...cf.analysis.discoveredPermissions, for (final u in cf.analysis.permissionUses) u.key}) {
+        final uses = [
+          for (final s in _usesOf(cf, key)) '{${[for (final e in s.entries) "'${e.key}': ${e.value is int ? e.value : _literal('${e.value}')}"].join(', ')}}', //
+        ];
+        sb.writeln('  Permissions.define(${_literal(key)}, source: $source, sources: const [${uses.join(', ')}]);');
       }
     }
     // What an annotation says about a key wins over a mere use of it in another file
@@ -770,7 +775,7 @@ class LynProject {
         for (final f in cf.analysis.functions) ...f.permissions,
       ]) {
         if ('${p.label}${p.group}${p.description}'.isEmpty) continue;
-        sb.writeln('  Permissions.define(${_literal(p.key)}, label: ${_literal(p.label)}, category: ${_literal(p.group)}, description: ${_literal(p.description)}, source: $source);');
+        sb.writeln('  Permissions.define(${_literal(p.key)}, label: ${_literal(p.label)}, category: ${_literal(p.group)}, description: ${_literal(p.description)}, source: $source, sources: const []);');
       }
     }
 
@@ -1108,6 +1113,11 @@ Future<void> main(List<String> args, SendPort replyTo) => runLynWorker(args, rep
     _worker?.retire();
     _worker = null;
   }
+
+  List<Map<String, dynamic>> _usesOf(CompiledFile file, String key) => [
+        for (final u in file.analysis.permissionUses)
+          if (u.key == key) {'kind': u.kind, 'tag': u.tag, 'component': u.component, 'file': _relPath(file.file), 'line': u.line},
+      ];
 
   String _relPath(String abs) {
     if (abs.startsWith(config.root)) {

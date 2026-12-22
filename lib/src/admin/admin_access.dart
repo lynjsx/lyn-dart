@@ -16,13 +16,18 @@ typedef ConsoleUser = bool Function(String? ability);
 class AdminAccess {
   /// Null while no console is mounted.
   final ConsoleAccess console;
-  final bool Function(String ability) hasAbility;
+  final bool Function(LynRequest request, String ability) hasAbility;
 
-  const AdminAccess({required this.console, required this.hasAbility});
+  /// Who signed in to the console, for the guards of its endpoints, which its page calls at their own URL. Null when nobody
+  /// did, or when another site makes the browser call.
+  final ConsoleUser? Function(LynRequest request) session;
+
+  const AdminAccess({required this.console, required this.hasAbility, required this.session});
 
   /// A function marked `@Admin` is the console's: without a guard of its own (`@Auth`, `@Permission`) only who may use the
-  /// console may call it, and no other site may make their browser do so. Its `ability` counts either way.
-  static void check(
+  /// console may call it, and no other site may make their browser do so. Its `ability` counts either way. Returns the
+  /// console's user, for those guards.
+  static ConsoleUser? check(
     AdminAccess? access,
     LynRequest request,
     AdminAnn admin, {
@@ -38,9 +43,10 @@ class AdminAccess {
     }
     if (admin.ability.isNotEmpty) {
       final has = access != null
-          ? access.hasAbility(admin.ability)
+          ? access.hasAbility(request, admin.ability)
           : Auth.can(admin.ability) || Permissions.allowed(admin.ability);
       if (!has) throw RpcError(Auth.check() ? 'Forbidden' : 'Authentication required', Auth.check() ? 403 : 401);
     }
+    return access?.session(request);
   }
 }

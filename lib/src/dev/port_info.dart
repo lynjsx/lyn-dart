@@ -59,20 +59,18 @@ abstract final class PortInfo {
     'emptyIntro': 'No admin endpoints or RPCs were discovered yet. Add <code>@Admin(...)</code> to any <code>@Get</code>/<code>@Post</code> '
         'endpoint or server function of a <code>.lynd</code> file (or create routes under <code>/api/admin/*</code>):',
     'emptyCode': '''
-import 'package:lyn_dart/lyn_dart.dart';
-
 @Admin(group: 'Users', view: 'table', label: 'All Users')
 @Get('/api/admin/users')
-Dict listAdminUsers(String search) {
-  return Db.table('users').select(['id', 'name', 'email']).where('name', 'LIKE', '%\$search%').paginate(perPage: 20);
+Dict listAdminUsers({String search = ''}) {
+  return {'items': Db.table('users').select(['id', 'name', 'email']).where('name', 'LIKE', '%\$search%').limit(200).get()};
 }
 
 @Admin(group: 'Users', view: 'import', label: 'Import Users CSV', columns: ['name', 'email', 'role'])
-@Post('/api/admin/users/import')
-Dict importAdminUsers(UploadedFile file, bool dryRun) {
-  final rows = parseCsv(file.text());
-  if (!dryRun) for (final row in rows) Db.table('users').insert(row);
-  return {'ok': true, 'imported': size(rows)};
+Dict importAdminUsers(List<Dict> rows, {bool dryRun = false}) {
+  if (!dryRun) {
+    for (final row in rows) Db.table('users').insert({'name': row['name'], 'email': row['email'], 'role': row['role']});
+  }
+  return {'ok': true, 'imported': rows.length};
 }''',
     'discoveryAttribute': '@Admin',
     'discoveryRegistered': 'AdminRegistry.register()',

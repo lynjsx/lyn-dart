@@ -88,7 +88,10 @@ void registerAdminRbacTests() {
           params: const [ParamDef(type: 'List<dynamic>', name: 'rows')],
           admin: const AdminAnn(label: 'Import Items', group: 'Store', view: 'import'),
         );
-        app.admin(title: 'Test Admin', allowLoopbackDev: true);
+        app
+          ..hot()
+          ..studio(impersonationUsersProvider: () => [{'id': 7, 'name': 'Ada', 'role': 'Admin'}, {'id': 8, 'name': 'Bob', 'role': 'member'}])
+          ..admin(title: 'Test Admin', allowLoopbackDev: true);
         final t = AppTester(app);
 
         // Missing X-Lyn-Admin header -> 403
@@ -98,7 +101,7 @@ void registerAdminRbacTests() {
         // Dev login on localhost succeeds and sets session cookie
         final login = await t.postJson(
           '/_lyn/admin/api/dev-login',
-          const {},
+          const {'id': 7},
           headers: const {'x-lyn-admin': '1', 'host': 'localhost:8080'},
         );
         expect(login.status, 200);
@@ -114,16 +117,16 @@ void registerAdminRbacTests() {
         // Invoke table view
         final invoked = await t.postJson(
           '/_lyn/admin/api/invoke',
-          {'id': 'rpc:listItems', 'args': {}},
+          {'id': 'admin_rpc:listItems', 'args': {}},
           headers: authHdrs,
         );
         expect(invoked.status, 200);
-        expect(((invoked.json() as Map)['data'] as List).length, 2);
+        expect(((invoked.json() as Map)['result'] as List).length, 2);
 
         // Export CSV
         final csvRes = await t.postJson(
           '/_lyn/admin/api/export',
-          {'id': 'rpc:listItems', 'args': {}},
+          {'id': 'admin_rpc:listItems', 'args': {}},
           headers: authHdrs,
         );
         expect(csvRes.status, 200);
@@ -133,11 +136,11 @@ void registerAdminRbacTests() {
         // CSV Import
         final impRes = await t.postJson(
           '/_lyn/admin/api/invoke',
-          {'id': 'rpc:importItems', 'csv': 'name,price\nSencha,22\nChasen,29\n'},
+          {'id': 'admin_rpc:importItems', 'csv': 'name,price\nSencha,22\nChasen,29\n'},
           headers: authHdrs,
         );
         expect(impRes.status, 200);
-        expect(((impRes.json() as Map)['data'] as Map)['imported'], 2);
+        expect(((impRes.json() as Map)['result'] as Map)['imported'], 2);
 
         // RBAC Role & Group management via Admin API
         final roleRes = await t.postJson(
@@ -146,7 +149,7 @@ void registerAdminRbacTests() {
           headers: authHdrs,
         );
         expect(roleRes.status, 200);
-        expect(((roleRes.json() as Map)['roles'] as List).length, 1);
+        expect(((roleRes.json() as Map)['role'] as Map)['slug'], 'auditor');
       } finally {
         AdminRegistry.reset();
         Permissions.reset();

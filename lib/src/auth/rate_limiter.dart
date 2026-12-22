@@ -71,6 +71,23 @@ class RateLimiter {
     return _hitMemory(key, maxAttempts, windowMs, nowMs);
   }
 
+  /// How many seconds [key] is held up for, without counting this as an attempt. 0 when it may.
+  static int waitFor(String key, {required int max}) {
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final (count, resetAt) = _directory == null
+        ? switch (_memory[key]) { final b? => (b.count, b.resetAtMs), null => (0, 0) }
+        : _readFile(_fileOf(key), nowMs);
+    return count < max || resetAt <= nowMs ? 0 : ((resetAt - nowMs) / 1000).ceil();
+  }
+
+  /// Forgets the attempts of [key].
+  static void clear(String key) {
+    _memory.remove(key);
+    if (_directory == null) return;
+    final file = _fileOf(key);
+    if (file.existsSync()) file.deleteSync();
+  }
+
   static void enforce(
     String key, {
     int max = 60,
@@ -137,21 +154,9 @@ class RateLimiter {
     int windowMs,
     int nowMs,
   ) {
-    final hash = sha256Hex(key);
-    final file = File('$_directory${Platform.pathSeparator}$hash.json');
-    var count = 0;
-    var resetAt = nowMs + windowMs;
-
-    if (file.existsSync()) {
-      try {
-        final decoded = jsonDecode(file.readAsStringSync()) as Map<String, dynamic>;
-        final r = (decoded['resetAt'] as num?)?.toInt() ?? 0;
-        if (r > nowMs) {
-          count = (decoded['count'] as num?)?.toInt() ?? 0;
-          resetAt = r;
-        }
-      } catch (_) {}
-    }
+    final file = _fileOf(key);
+    var (count, resetAt) = _readFile(file, nowMs);
+    if (resetAt <= nowMs) resetAt = nowMs + windowMs;
 
     if (count >= maxAttempts) {
       final retry = ((resetAt - nowMs) / 1000).ceil().clamp(1, 3600);
@@ -168,6 +173,20 @@ class RateLimiter {
       remaining: (maxAttempts - count).clamp(0, maxAttempts),
       retryAfterSeconds: 0,
     );
+  }
+
+  static File _fileOf(String key) => File('$_directory${Platform.pathSeparator}${sha256Hex(key)}.json');
+
+  /// The count of the window that [file] has open, and its end; (0, 0) when none is.
+  static (int, int) _readFile(File file, int nowMs) {
+    try {
+      final decoded = jsonDecode(file.readAsStringSync()) as Map<String, dynamic>;
+      final resetAt = (decoded['resetAt'] as num?)?.toInt() ?? 0;
+      if (resetAt > nowMs) return ((decoded['count'] as num?)?.toInt() ?? 0, resetAt);
+    } catch (_) {
+      // none, or one that was cut off
+    }
+    return (0, 0);
   }
 
   static void _chmod0700(String path) {

@@ -69,6 +69,9 @@ class AdminAnn {
   final bool exportCsv;
   final String doc;
   final Map<String, Map<String, dynamic>> fields;
+  final bool danger;
+  final bool? autoLoad;
+  final int? groupOrder;
 
   const AdminAnn({
     this.group = 'General',
@@ -87,6 +90,9 @@ class AdminAnn {
     this.exportCsv = true,
     this.doc = '',
     this.fields = const {},
+    this.danger = false,
+    this.autoLoad,
+    this.groupOrder,
   });
 
   Map<String, dynamic> toMap() => {
@@ -106,6 +112,9 @@ class AdminAnn {
         'exportCsv': exportCsv,
         'doc': doc,
         'fields': fields,
+        'danger': danger,
+        'autoLoad': autoLoad,
+        'groupOrder': groupOrder,
       };
 }
 
@@ -179,6 +188,9 @@ class LocalHelperFn {
   const LocalHelperFn(this.name, this.params, this.body, this.line);
 }
 
+/// A use of a permission key, for the admin console's list.
+typedef PermissionUse = ({String key, String kind, String tag, String component, int line});
+
 class CompDef {
   final String name;
   final List<ParamDef> params;
@@ -200,6 +212,9 @@ class CompDef {
   final List<CallSpec> callSpecs = [];
   final List<LocalHelperFn> localFns = [];
   final Set<String> discoveredPermissions = {};
+
+  /// Where: see PermissionObjectDef.sources.
+  final List<PermissionUse> permissionUses = [];
 
   /// Whether it has state or handlers, so JavaScript (ComponentCompiler says so in the end).
   bool isInteractive = false;
@@ -274,6 +289,7 @@ class Analysis {
   final List<CompDef> components;
   final List<FnDef> functions;
   final Set<String> discoveredPermissions;
+  final List<PermissionUse> permissionUses;
 
   const Analysis({
     required this.file,
@@ -285,6 +301,7 @@ class Analysis {
     required this.components,
     required this.functions,
     required this.discoveredPermissions,
+    this.permissionUses = const [],
   });
 }
 
@@ -481,6 +498,9 @@ class Analyzer {
             exportCsv: effectiveAdmin.exportCsv,
             doc: effectiveAdmin.doc,
             fields: Map<String, Map<String, dynamic>>.from(pendingAdminFields),
+            danger: effectiveAdmin.danger,
+            autoLoad: effectiveAdmin.autoLoad,
+            groupOrder: effectiveAdmin.groupOrder,
           );
         }
 
@@ -523,7 +543,7 @@ class Analyzer {
             docSummary: pendingDoc,
           );
           // Discover isAllowed('...') calls inside functions too
-          _collectIsAllowedCalls(body, discoveredPerms);
+          discoveredPerms.addAll(_allowedKeys(body));
           functions.add(fn);
         }
 
@@ -556,6 +576,16 @@ class Analyzer {
       components: components,
       functions: functions,
       discoveredPermissions: discoveredPerms,
+      permissionUses: [
+        for (final c in components) ...[
+          for (final p in c.permissions) (key: p.key, kind: 'component_attr', tag: '@Permission', component: c.name, line: c.line),
+          ...c.permissionUses,
+        ],
+        for (final f in functions) ...[
+          for (final p in f.permissions) (key: p.key, kind: 'component_attr', tag: '@Permission', component: f.name, line: f.line),
+          for (final key in _allowedKeys(f.body)) (key: key, kind: 'component_body', tag: 'isAllowed()', component: f.name, line: f.line),
+        ],
+      ],
     );
   }
 
@@ -654,7 +684,10 @@ class Analyzer {
       }
     }
 
-    _collectIsAllowedCalls(comp.body, comp.discoveredPermissions);
+    for (final key in _allowedKeys(comp.body)) {
+      comp.discoveredPermissions.add(key);
+      comp.permissionUses.add((key: key, kind: 'component_body', tag: 'isAllowed()', component: comp.name, line: comp.line));
+    }
     for (final m in RegExp(r'__lyn_jsx__\((\d+)\)').allMatches(comp.body)) {
       _scanJsxNode(comp, jsx[int.parse(m.group(1)!)], jsx);
     }
@@ -665,7 +698,10 @@ class Analyzer {
   /// The permissions markup asks for, and whether it has handlers.
   void _scanJsxNode(CompDef comp, JsxNode node, List<JsxNode> allJsx) {
     void code(String text) {
-      _collectIsAllowedCalls(text, comp.discoveredPermissions);
+      for (final key in _allowedKeys(text)) {
+        comp.discoveredPermissions.add(key);
+        comp.permissionUses.add((key: key, kind: 'jsx_flow', tag: 'isAllowed()', component: comp.name, line: node.line));
+      }
       for (final m in RegExp(r'__lyn_jsx__\((\d+)\)').allMatches(text)) {
         _scanJsxNode(comp, allJsx[int.parse(m.group(1)!)], allJsx);
       }
@@ -676,7 +712,11 @@ class Analyzer {
     for (final attr in node.attrs) {
       final value = attr.value;
       if (attr.name == 'permission' && !attr.isExpr && value != null) {
-        comp.discoveredPermissions.addAll(value.split(RegExp(r'[|,]+')).map((k) => k.trim()).where((k) => k.isNotEmpty));
+        for (final key in _keys(value)) {
+          comp.discoveredPermissions.add(key);
+          comp.permissionUses
+              .add((key: key, kind: node.isComponent ? 'jsx_component' : 'jsx_tag', tag: '<${node.tag} permission>', component: comp.name, line: node.line));
+        }
       }
       if (!attr.isExpr || value == null) continue;
       if (attr.isEvent) comp.isInteractive = true;
@@ -907,6 +947,9 @@ class Analyzer {
     var submitLabel = 'Run';
     var exportCsv = true;
     var doc = '';
+    var danger = false;
+    bool? autoLoad;
+    int? groupOrder;
 
     for (final raw in splitArgs(argsInner)) {
       final a = raw.trim();
@@ -948,6 +991,12 @@ class Analyzer {
           exportCsv = v != 'false';
         case 'doc':
           doc = unquote(v);
+        case 'danger':
+          danger = v == 'true';
+        case 'autoLoad':
+          autoLoad = const {'true': true, 'false': false}[v];
+        case 'groupOrder':
+          groupOrder = int.tryParse(v);
       }
     }
 
@@ -968,6 +1017,9 @@ class Analyzer {
       exportCsv: exportCsv,
       doc: doc,
       fields: Map<String, Map<String, dynamic>>.from(fields),
+      danger: danger,
+      autoLoad: autoLoad,
+      groupOrder: groupOrder,
     );
   }
 
@@ -986,6 +1038,8 @@ class Analyzer {
         meta[k] = _parseStringList(v);
       } else if (k == 'required') {
         meta[k] = v == 'true';
+      } else if (k == 'defaultValue') {
+        meta['default'] = v == 'true' ? true : v == 'false' ? false : num.tryParse(v) ?? (v == 'null' ? null : unquote(v));
       } else {
         meta[k] = unquote(v);
       }
@@ -1125,15 +1179,10 @@ class Analyzer {
     return inner;
   }
 
-  static void _collectIsAllowedCalls(String code, Set<String> out) {
-    final re = RegExp(r'''\b(?:isAllowed|is_allowed)\s*\(\s*['"]([^'"]+)['"]\s*\)''');
-    for (final m in re.allMatches(code)) {
-      for (final part in m.group(1)!.split(RegExp(r'[|,]+'))) {
-        final clean = part.trim();
-        if (clean.isNotEmpty) out.add(clean);
-      }
-    }
-  }
+  static Iterable<String> _keys(String keys) => keys.split(RegExp(r'[|,]+')).map((k) => k.trim()).where((k) => k.isNotEmpty);
+
+  static Iterable<String> _allowedKeys(String code) =>
+      RegExp(r'''\b(?:isAllowed|is_allowed)\s*\(\s*['"]([^'"]+)['"]\s*\)''').allMatches(code).expand((m) => _keys(m[1]!));
 
   static String _extractDocSummary(String src, int from, int to) {
     if (to <= from) return '';

@@ -27,20 +27,28 @@ class PermissionObjectDef {
   final String description;
   final String source;
 
+  /// Where it is used: `kind` (jsx_tag, jsx_component, jsx_flow, component_body, component_attr, custom), and `tag`,
+  /// `component`, `file` and `line` where there are any.
+  final List<Map<String, dynamic>> sources;
+
   const PermissionObjectDef({
     required this.key,
     required this.label,
     required this.category,
     this.description = '',
     this.source = 'programmatic',
+    this.sources = const [],
   });
+
+  bool get isCustom => source == Permissions.customSource;
 
   Map<String, dynamic> toMap() => {
         'key': key,
         'label': label,
         'category': category,
         'description': description,
-        'source': source,
+        'isCustom': isCustom,
+        'sources': sources,
       };
 }
 
@@ -88,15 +96,25 @@ class Permissions {
     String category = '',
     String description = '',
     String source = 'programmatic',
+    List<Map<String, dynamic>>? sources,
   }) {
     final clean = normalizeKey(key);
     if (clean.isEmpty) throw ArgumentError('Permission key cannot be empty');
+    final known = _defined[clean];
+    final uses = {
+      for (final s in [
+        ...?known?.sources,
+        ...sources ?? [source == customSource ? const {'kind': 'custom', 'tag': 'Admin Custom'} : const {'kind': 'defined', 'tag': 'Permissions.define()'}],
+      ])
+        '$s': s,
+    };
     _defined[clean] = PermissionObjectDef(
       key: clean,
       label: label.trim().isNotEmpty ? label.trim() : humanizeKey(clean),
       category: category.trim().isNotEmpty ? category.trim() : categoryOf(clean),
       description: description.trim(),
       source: source,
+      sources: uses.values.toList(),
     );
   }
 
@@ -122,6 +140,9 @@ class Permissions {
 
   static PermissionObjectDef saveCustom(String key, {String label = '', String category = '', String description = ''}) {
     final clean = normalizeKey(key);
+    if (!RegExp(r'^[a-z0-9][a-z0-9._:*-]{0,188}$').hasMatch(clean)) {
+      throw ArgumentError("Invalid permission key '$key'. Use lowercase letters, numbers, dots, colons, underscores, or hyphens (e.g. 'tasks.delete')");
+    }
     _refuseCodeKey(clean);
     define(clean, label: label, category: category, description: description, source: customSource);
     final saved = _defined[clean]!;
@@ -139,11 +160,22 @@ class Permissions {
     return saved;
   }
 
-  static void deleteCustom(String key) {
+  /// Takes it from the roles that have it, too. False when there was none.
+  static bool deleteCustom(String key) {
     final clean = normalizeKey(key);
     _refuseCodeKey(clean);
-    _defined.remove(clean);
-    if (Db.hasConnection && hasTables()) Db.table(tablePermissions).where('perm_key', clean).delete();
+    catalog(); // (those of the database)
+    final had = _defined.remove(clean) != null;
+    if (!had) return false;
+    clearCache();
+    if (Db.hasConnection && hasTables()) {
+      Db.table(tablePermissions).where('perm_key', clean).delete();
+      Db.table(tableRolePermissions).where('permission_key', clean).delete();
+    }
+    for (final keys in _memRolePerms.values) {
+      keys.remove(clean);
+    }
+    return true;
   }
 
   static Map<String, PermissionObjectDef> get defined => Map.unmodifiable(_defined);
@@ -383,10 +415,10 @@ class Permissions {
     };
   }
 
-  /// Changes what is given, and leaves the rest. The slug stays.
-  static Map<String, dynamic> updateRole(int roleId, {String? name, String? description, List<String>? permissions}) {
+  /// Changes what is given, and leaves the rest.
+  static Map<String, dynamic> updateRole(int roleId, {String? name, String? description, List<String>? permissions, String? slug}) {
     clearCache();
-    final changes = {if (name != null) 'name': name, if (description != null) 'description': description};
+    final changes = {if (name != null) 'name': name, if (description != null) 'description': description, if (slug != null) 'slug': normalizeSlug(slug)};
     if (!listRoles().any((r) => r['id'] == roleId)) throw ArgumentError('There is no role with the id $roleId');
     if (changes.isNotEmpty) {
       Db.hasConnection ? Db.table(tableRoles).where('id', roleId).update(changes) : _memRoles[roleId]!.addAll(changes);
@@ -395,15 +427,17 @@ class Permissions {
     return listRoles().firstWhere((r) => r['id'] == roleId);
   }
 
-  static void deleteRole(int roleId) {
+  /// False when there was none.
+  static bool deleteRole(int roleId) {
     clearCache();
+    if (!listRoles().any((r) => r['id'] == roleId)) return false;
     if (Db.hasConnection) {
       ensureTables();
       Db.table(tableRolePermissions).where('role_id', roleId).delete();
       Db.table(tableGroupRoles).where('role_id', roleId).delete();
       Db.table(tableUserRoles).where('role_id', roleId).delete();
       Db.table(tableRoles).where('id', roleId).delete();
-      return;
+      return true;
     }
     _memRoles.remove(roleId);
     _memRolePerms.remove(roleId);
@@ -413,6 +447,7 @@ class Permissions {
     for (final s in _memUserRoles.values) {
       s.remove(roleId);
     }
+    return true;
   }
 
   static void setRolePermissions(int roleId, List<String> permissions) {
@@ -507,15 +542,21 @@ class Permissions {
     return Map<String, dynamic>.from(_memGroups[id]!);
   }
 
-  /// Changes what is given, and leaves the rest. The slug stays.
-  static void updateUserGroup(int groupId, {String? name, String? description}) {
-    final changes = {if (name != null) 'name': name, if (description != null) 'description': description};
+  /// Changes what is given, and leaves the rest.
+  static void updateUserGroup(int groupId, {String? name, String? description, String? slug}) {
+    final changes = {if (name != null) 'name': name, if (description != null) 'description': description, if (slug != null) 'slug': normalizeSlug(slug)};
     if (!listUserGroups().any((g) => g['id'] == groupId)) throw ArgumentError('There is no group with the id $groupId');
     if (changes.isEmpty) return;
     Db.hasConnection ? Db.table(tableGroups).where('id', groupId).update(changes) : _memGroups[groupId]!.addAll(changes);
   }
 
+  static void _requireRole(int roleId) {
+    if (!listRoles().any((r) => r['id'] == roleId)) throw ArgumentError('There is no role with the id $roleId');
+  }
+
+  /// All or none: an id that no role has is refused before anything changes.
   static void setGroupRoles(int groupId, List<int> roleIds) {
+    roleIds.forEach(_requireRole);
     final now = listUserGroups().firstWhere((g) => g['id'] == groupId)['role_ids'] as List<int>;
     for (final id in now) {
       if (!roleIds.contains(id)) removeRoleFromGroup(groupId, id);
@@ -535,22 +576,26 @@ class Permissions {
     }
   }
 
-  static void deleteUserGroup(int groupId) {
+  /// False when there was none.
+  static bool deleteUserGroup(int groupId) {
     clearCache();
+    if (!listUserGroups().any((g) => g['id'] == groupId)) return false;
     if (Db.hasConnection) {
       ensureTables();
       Db.table(tableGroupMembers).where('group_id', groupId).delete();
       Db.table(tableGroupRoles).where('group_id', groupId).delete();
       Db.table(tableGroups).where('id', groupId).delete();
-      return;
+      return true;
     }
     _memGroups.remove(groupId);
     _memGroupMembers.remove(groupId);
     _memGroupRoles.remove(groupId);
+    return true;
   }
 
   static void assignRoleToGroup(int groupId, int roleId) {
     clearCache();
+    _requireRole(roleId);
     if (Db.hasConnection) {
       ensureTables();
       final exists = Db.table(tableGroupRoles)
@@ -612,6 +657,7 @@ class Permissions {
   static void assignRoleToUser(dynamic userId, int roleId) {
     final uid = userId.toString();
     clearCache();
+    _requireRole(roleId);
     if (Db.hasConnection) {
       ensureTables();
       final exists = Db.table(tableUserRoles)
@@ -670,9 +716,9 @@ class Permissions {
         for (final r in listRoles().where((r) => roleIds.contains(r['id'])))
           {
             ...r,
-            'via': [
-              if (direct.contains(r['id'])) 'given directly',
-              for (final g in groups) if ((g['role_ids'] as List).contains(r['id'])) 'group ${g['name']}',
+            'sources': [
+              if (direct.contains(r['id'])) 'direct assignment',
+              for (final g in groups) if ((g['role_ids'] as List).contains(r['id'])) 'group: ${g['name']}',
             ],
           },
       ],

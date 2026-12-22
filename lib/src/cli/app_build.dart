@@ -42,9 +42,11 @@ class AppBuild {
     File(made).renameSync(program); // (a program that runs can't be written to)
 
     _copy(Directory(dist), '${out.path}/runtime/dist');
-    final resources = Directory('${Directory(dist).parent.parent.path}/lib/src/admin/resources');
-    // Always: the bootstrap file may turn the console on
-    if (resources.existsSync()) _copy(resources, '${out.path}/lib/src/admin/resources');
+    // The pages of the admin console, always: the bootstrap file may turn it on
+    final framework = '${Directory(dist).parent.parent.path}/lib/src';
+    _copy(Directory('$framework/dev/ui'), '${out.path}/lib/src/dev/ui');
+    Directory('${out.path}/lib/src/admin').createSync(recursive: true);
+    File('$framework/admin/admin-docs.json').copySync('${out.path}/lib/src/admin/admin-docs.json');
     if (Directory(cfg.publicDir).existsSync()) {
       _copy(Directory(cfg.publicDir), '${out.path}/${_inside(cfg.root, cfg.publicDir, 'public')}');
     }

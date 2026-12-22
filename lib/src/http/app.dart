@@ -127,11 +127,14 @@ class LynApp {
   /// Enables Application Admin Console (`/_lyn/admin`). Fail-closed in production (H-02).
   LynApp admin({
     String prefix = AdminPanel.defaultPrefix,
-    String title = 'Lyn Admin',
+    String? title,
     AdminGuard? guard,
     String? ability,
     AdminAuthenticator? authenticate,
     bool builtInLogin = true,
+    bool? requireLogin,
+    bool autoDiscover = true,
+    bool includeAll = false,
     bool allowLoopbackDev = false,
     List<String> allowedHosts = const [],
   }) {
@@ -139,14 +142,19 @@ class LynApp {
       router: router,
       rpcRegistry: rpc,
       prefix: prefix,
-      title: title,
+      title: title ?? '${config.name ?? 'Lyn'} Admin',
       guard: guard,
       ability: ability,
       authenticate: authenticate,
       builtInLogin: builtInLogin,
+      requireLogin: requireLogin,
+      autoDiscover: autoDiscover,
+      includeAll: includeAll,
       allowLoopbackDev: allowLoopbackDev,
       allowedHosts: allowedHosts,
-      studioUrl: _studio != null ? LynStudio.prefix : null,
+      studioUrl: () => _studio != null ? LynStudio.prefix : null,
+      isDevelopment: () => config.dev || _hmr != null,
+      devAccounts: () => _studio?.impersonationUsersProvider?.call(),
     );
     rpc.adminAccess = router.adminAccess = _admin!.access;
     return this;

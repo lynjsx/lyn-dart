@@ -322,9 +322,9 @@ class LynStudio {
 
   static List<String> _pageGuards(PageRoute p) => _guards(
       auth: [...p.layoutAuth, if (p.auth != null) p.auth!], permissions: p.permissions, rateLimits: p.rateLimits, middlewares: p.middlewares);
-  static List<String> _endpointGuards(EndpointRoute e) => _guards(
+  static List<String> endpointGuards(EndpointRoute e) => _guards(
       auth: [if (e.auth != null) e.auth!], permissions: e.permissions, rateLimits: e.rateLimits, middlewares: e.middlewares, admin: e.admin);
-  static List<String> _functionGuards(ServerFunctionEntry f) => _guards(
+  static List<String> functionGuards(ServerFunctionEntry f) => _guards(
       auth: [if (f.auth != null) f.auth!], permissions: f.permissions, rateLimits: f.rateLimits, middlewares: f.middlewares, //
       admin: f.admin, service: f.service);
 
@@ -357,7 +357,7 @@ class LynStudio {
               'method': method,
               'path': e.pattern,
               'function': e.name,
-              'attributes': _endpointGuards(e),
+              'attributes': endpointGuards(e),
               'params': [
                 for (final p in e.params) {'name': p.name, 'type': p.type, 'optional': _isOptional(p), 'nullable': p.type.endsWith('?')},
               ],
@@ -371,7 +371,7 @@ class LynStudio {
             'line': f.line,
             'callers': f.callers,
             'signature': _signature(f),
-            'attributes': _functionGuards(f),
+            'attributes': functionGuards(f),
             'params': [for (final p in f.params) {'name': p.name, 'type': p.type, 'optional': _isOptional(p)}],
           },
       ],
@@ -396,8 +396,8 @@ class LynStudio {
       'routes': [
         for (final p in router.pages) row('page', 'GET', p.pattern, p.componentName, _pageGuards(p)),
         for (final e in router.endpoints)
-          for (final method in e.methods) row('endpoint', method, e.pattern, e.name, _endpointGuards(e)),
-        for (final f in rpcRegistry.all.values) row('rpc', 'RPC', '${f.name}()', f.name, _functionGuards(f)),
+          for (final method in e.methods) row('endpoint', method, e.pattern, e.name, endpointGuards(e)),
+        for (final f in rpcRegistry.all.values) row('rpc', 'RPC', '${f.name}()', f.name, functionGuards(f)),
       ],
     };
   }
