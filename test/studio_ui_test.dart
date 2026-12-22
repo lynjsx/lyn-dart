@@ -293,6 +293,12 @@ void registerStudioUiTests() {
         app.write('lyn-ui.lock.json', '<<<<<<< HEAD');
         await app.post('ui/remote/install', {'file': 'extras/Tail.lynd'}, 500);
         expect(app.read('lyn-ui.lock.json'), '<<<<<<< HEAD', 'the record is never written over');
+        for (final other in ['{"components":[]}', '[]', '{"lockfileVersion":1}']) {
+          app.write('lyn-ui.lock.json', other);
+          expectContains(await app.refused('ui/remote/install', {'file': 'extras/Tail.lynd', 'force': true}, 500), 'is not a Lyn UI lock file');
+          expect(app.read('lyn-ui.lock.json'), other);
+        }
+        expectContains((await app.get('ui/remote/preview', query: {'file': file, 'branch': 'gone'}, status: 500))['error'], "no branch or commit 'gone'");
         // GitHub's file server fails, its API has the file
         final raw = 'https://raw.githubusercontent.com/lynjsx/dart-components/$_sha/extras/Tail.lynd';
         github.answers[raw] = _GitHub.of(504, '');

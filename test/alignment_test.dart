@@ -217,6 +217,12 @@ void registerAlignmentTests() {
         expect(await cache.get('k3'), {'n': 3});
         expect(await cache.has('k3'), true);
         expect(await cache.increment('n', 2), 2);
+        await cache.put('forever', 'größe', ttlSeconds: 0);
+        final listed = await cache.entries(200);
+        expect([for (final e in listed) (e.key)], ['forever', 'k0', 'k1', 'k2', 'k3', 'k4', 'n'], 'not those of others');
+        expect([listed.first.bytes, listed.first.expiresAt], [utf8.encode('"größe"').length, null]);
+        expectTrue(listed[1].expiresAt! > DateTime.now().millisecondsSinceEpoch ~/ 1000, 'the time left, as a time');
+        expect((await cache.entries(2)).length, 2);
         expect(await cache.decrement('n'), 1);
         await cache.forget('k3');
         expect(await cache.get('k3'), null);

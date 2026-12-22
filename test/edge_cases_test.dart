@@ -259,18 +259,27 @@ void registerEdgeCaseTests() {
           if (sql.contains('pg_attribute')) return params.first == 'open' ? [{'name': 'id', 'type': 'integer', 'nullable': 'f', 'default_value': null, 'pk': 't'}] : StateError('permission denied for table closed');
           if (sql.contains('boom')) return StateError('no such column');
           if (RegExp('count', caseSensitive: false).hasMatch(sql)) return [for (final k in ['c', 'n', 'count', 'total', 'aggregate']) {k: 3}].take(1).map((m) => {...m, 'n': 3, 'count': 3, 'aggregate': 3, 'total': 3}).toList();
-          return [for (var i = 1; i <= 3; i++) {'id': i}];
+          return [for (var i = 1; i <= 3; i++) {'id': i, 'at': DateTime.utc(2026, 1, i), 'took': const Duration(seconds: 1)}];
         });
         Db.connectDriver(db);
         final tables = (await app.get('db/tables'))['tables'] as List;
         expect([for (final t in tables) [t['name'], (t['columns'] as List).length, t['error'] is String]], [['closed', 0, true], ['open', 1, false]]);
 
         db.asked.clear();
-        expect((await app.post('db/query', {'sql': 'SELECT id FROM open'}))['count'], 3);
+        final read = await app.post('db/query', {'sql': 'SELECT id FROM open'});
+        expect([read['count'], read['rows'][0]], [3, {'id': 1, 'at': '2026-01-01T00:00:00.000Z', 'took': '0:00:01.000000'}]);
         expect(db.asked, ['BEGIN', 'SET TRANSACTION READ ONLY', 'SELECT id FROM open', 'ROLLBACK']);
         db.asked.clear();
         expectContains(await app.refused('db/query', {'sql': 'SELECT boom FROM open'}, 500), 'no such column');
         expect(db.asked.last, 'ROLLBACK', 'also when the statement fails');
+      });
+      await withStudio(database: false, (app) async {
+        final db = _OtherDb('sqlsrv', (sql, params) => sql.contains('INFORMATION_SCHEMA')
+            ? [{'name': 'a]b', 'type': 'int', 'nullable': 0, 'default_value': null, 'pk': 1}]
+            : [{'a]b': 1, 'n': 1, 'count': 1, 'aggregate': 1}]);
+        Db.connectDriver(db);
+        await app.get('db/rows', query: {'table': 'a]b', 'page': '2', 'perPage': '10'});
+        expectTrue(db.asked.contains('SELECT * FROM [a]]b] ORDER BY [a]]b] OFFSET 10 ROWS FETCH NEXT 10 ROWS ONLY'), db.asked.join('\n'));
       });
       final mysql = _OtherDb('mysql', (sql, params) => [for (var i = 0; i < 5; i++) {'id': i}]);
       try {
@@ -304,6 +313,12 @@ void registerEdgeCaseTests() {
             [['Bild "1".png', 'image/png', bytes], ['empty.bin', 'application/octet-stream', const <int>[]]]);
         Mailer.reset();
       });
+    });
+
+    test('the memory of a cache may hold what isn\'t JSON; a page still shows its size', () async {
+      final store = MemoryCacheStore();
+      store.put('when', DateTime.utc(2026, 1, 1));
+      expect([for (final e in await store.entries(5)) [e.key, e.bytes]], [['when', '${DateTime.utc(2026, 1, 1)}'.length]]);
     });
 
     test('settings: a copy keeps what it isn\'t given', () async {

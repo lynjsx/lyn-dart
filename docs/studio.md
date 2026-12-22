@@ -39,7 +39,7 @@ curl $S/routes
 | `graph` | The [component graph](#the-component-graph) |
 | `services` | [Microservices](microservices.md) and their addresses |
 | `db/tables` | Tables with their columns and the number of rows |
-| `db/rows?table=notes&limit=50&offset=0` | Columns, rows and the total |
+| `db/rows?table=notes&page=1&perPage=25` | Columns, rows and the total |
 | `queue` | Numbers, waiting jobs, failed jobs, and progress. The queue in memory, without a database, isn't shown |
 | `cache` | Keys, sizes and expiry |
 | `migrations` | Migrations, and which are applied |

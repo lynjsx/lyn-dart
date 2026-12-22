@@ -27,6 +27,7 @@ const Map<String, Map<String, String>> tunnels = {
   'the same with a bracket': {'host': 'localhost', 'forwarded': 'for="[::1], for="[2001:db8::7]:4711"'},
   'the same without quotes of its own': {'host': 'localhost', 'forwarded': 'for="127.0.0.1:, for=203.0.113.9'},
   'a quote left open at the end': {'host': 'localhost', 'forwarded': 'for="127.0.0.1'},
+  'a quote left open, with a sign too many': {'host': 'localhost', 'x-forwarded-for': '"127.0.0.1x'},
   'Forwarded with a second address after a blank': {'host': 'localhost', 'forwarded': 'for=127.0.0.1 for=203.0.113.9'},
   'Forwarded with text after the quotes': {'host': 'localhost', 'forwarded': 'for="127.0.0.1"x'},
   'more than an address': {'host': 'localhost', 'x-forwarded-for': '127.0.0.1:80 203.0.113.9'},
@@ -49,6 +50,7 @@ const Map<String, Map<String, String>> atThisComputer = {
   'behind a local proxy': {'host': 'localhost:8080', 'x-forwarded-for': '127.0.0.1', 'x-forwarded-host': 'localhost:8080', 'x-forwarded-proto': 'http'},
   'behind two': {'host': 'localhost', 'x-forwarded-for': '::1, 127.0.0.1:4711', 'via': '1.1 proxy'},
   'a local proxy that says Forwarded': {'host': 'localhost', 'forwarded': 'for="[::1]:4711";proto=http;host=localhost:8080', 'x-real-ip': '::1'},
+  'another name of this computer': {'host': '127.0.0.1:8080', 'x-forwarded-host': 'localhost:8080', 'x-forwarded-for': '127.0.0.1'},
   'an empty header': {'host': 'localhost', 'x-forwarded-for': ''},
 };
 

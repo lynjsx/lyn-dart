@@ -575,6 +575,14 @@ void registerAdminContractTests() {
         final (status, answer) = await app.call('invoke', body: {'id': 'registered:boom'});
         expect([status, answer['error']], [500, 'Internal Server Error']);
       });
+      // Nor does a sign-in whose own backend fails; while developing it says what
+      await _withConsole(users: false, admin: (app) => app.admin(authenticate: (name, password, r) async => throw StateError('ldap://10.0.0.7 is down')), (app) async {
+        expect(await app.login('admin', 'secret'), 500);
+        expectContains((await app.call('login', body: {'username': 'a', 'password': 'b'})).$2['error'], 'ldap');
+        Env.set('APP_ENV', 'production');
+        final (status, answer) = await app.call('login', body: {'username': 'a', 'password': 'b'});
+        expect([status, answer['error']], [500, 'Internal Server Error']);
+      });
     });
 
     test('its page\'s own calls of endpoints have the user of the console, those of other sites haven\'t', () async {
