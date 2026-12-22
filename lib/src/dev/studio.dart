@@ -124,14 +124,17 @@ class LynStudio {
         '(or pass allowedHosts to app.studio()).');
   }
 
-  static LynResponse? _crossOriginError(LynRequest request) {
+  static LynResponse? _crossOriginError(LynRequest request) =>
+      isOwnOrigin(request) ? null : _refused('Cross-origin requests to Lyn Studio are not allowed');
+
+  /// Whether the page that sent this is of the host it asks, or nothing tells: no `Origin`, or `null`.
+  static bool isOwnOrigin(LynRequest request) {
     final origin = (request.header('origin') ?? '').trim().toLowerCase();
-    if (origin.isEmpty || origin == 'null') return null;
+    if (origin.isEmpty || origin == 'null') return true;
     final m = RegExp(r'^([a-z][a-z0-9+.-]*)://(\[[^\]]*\]|[^:/?#@\[\]]+)(?::(\d+))?$').firstMatch(origin);
     final port = m?[1] == 'https' ? '443' : '80';
     final host = (request.header('host') ?? '').trim().toLowerCase();
-    if (m != null && host.isNotEmpty && '${m[2]}:${m[3] ?? port}' == (RegExp(r':\d+$').hasMatch(host) ? host : '$host:$port')) return null;
-    return _refused('Cross-origin requests to Lyn Studio are not allowed');
+    return m != null && host.isNotEmpty && '${m[2]}:${m[3] ?? port}' == (RegExp(r':\d+$').hasMatch(host) ? host : '$host:$port');
   }
 
   Future<LynResponse> _requireMutation(LynRequest request, _Answer answer) async =>

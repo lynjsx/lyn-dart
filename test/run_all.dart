@@ -1,5 +1,6 @@
 /// Main test entrypoint for lyn-dart (zero external test package dependencies).
 import 'dart:io';
+import 'admin_contract_test.dart';
 import 'admin_rbac_test.dart';
 import 'alignment_test.dart';
 import 'app_tools_test.dart';
@@ -37,6 +38,7 @@ Future<void> main() async {
   registerLocalVisitorTests();
   registerProjectConfigTests();
   registerStudioTests();
+  registerAdminContractTests();
   registerProfilerTests();
   registerStudioUiTests();
 

@@ -122,6 +122,9 @@ class AppTester {
     return this;
   }
 
+  /// The cookies it has now, by name.
+  Map<String, String> get cookies => Map.unmodifiable(_cookieJar);
+
   AppTester withCookie(String name, String value) {
     _cookieJar[name] = value;
     return this;

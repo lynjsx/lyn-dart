@@ -22,6 +22,7 @@ import '../db/db.dart';
 import '../db/schema.dart';
 import '../dev/port_info.dart';
 import '../dev/profiler.dart';
+import '../dev/studio.dart';
 import '../http/json_body.dart';
 import '../http/local_visitor.dart';
 import '../http/request.dart';
@@ -313,14 +314,14 @@ class AdminPanel {
   static LynResponse? _callError(LynRequest request) {
     if (request.header(headerName) != '1') return _refused('Missing $headerName header');
     final site = (request.header('sec-fetch-site') ?? '').trim().toLowerCase();
-    if (!const {'', 'same-origin', 'none'}.contains(site) || request.isCrossSite()) return _refused('Cross-site requests to Lyn Admin are not allowed');
+    if (!const {'', 'same-origin', 'none'}.contains(site) || !LynStudio.isOwnOrigin(request)) return _refused('Cross-site requests to Lyn Admin are not allowed');
     return null;
   }
 
   LynResponse? _accessError(_Visit visit, bool isApi) {
     LynResponse forbidden(String reason) => isApi
         ? _refused('Forbidden')
-        : LynResponse.html(Resources.page('dev/ui/admin-forbidden.html', {..._places, '__REASON__': htmlEscape.convert(reason)}), status: 403);
+        : LynResponse.html(Resources.page('dev/ui/admin-forbidden.html', {..._places, '__REASON__': _html.convert(reason)}), status: 403);
     LynResponse signIn() => isApi
         ? _refused('Unauthenticated', 401)
         : builtInLogin
@@ -458,6 +459,7 @@ class AdminPanel {
   /// Tells whether an account still is what it was: its password, its role. Null when it is gone, or no administrator's.
   String? _markOf(Map<String, dynamic> user, String identity, [String? mark]) {
     if (user['id'] == _envId) return hasEnvCredentials() ? _envMark(mark?.split(':').first ?? randomHex(8)) : null;
+    if (hasEnvCredentials()) return null; // (set since: that is what signs in now)
     final account = _asksResolver
         ? _findAccount(identity)
         : _hasUsersTable
@@ -998,14 +1000,16 @@ class AdminPanel {
 
   // ---- Pages ----
 
+  static const _html = HtmlEscape(HtmlEscapeMode(escapeLtGt: true, escapeQuot: true, escapeApos: true));
+
   /// JSON inside a script: nothing in it can end the script, or be read as markup.
   static String _scriptJson(Object? value) => jsonEncode(value)
       .replaceAllMapped(RegExp("[<>&'\u2028\u2029]"), (m) => '\\u${m[0]!.codeUnitAt(0).toRadixString(16).toUpperCase().padLeft(4, '0')}');
 
   Map<String, String> get _places => {
         '__BASE_JSON__': _scriptJson(prefix),
-        '__ADMIN_TITLE__': htmlEscape.convert(title),
-        '__ADMIN_PREFIX__': htmlEscape.convert(prefix),
+        '__ADMIN_TITLE__': _html.convert(title),
+        '__ADMIN_PREFIX__': _html.convert(prefix),
       };
 
   String _loginPage(_Visit visit) => Resources.page('dev/ui/admin-login.html', {
