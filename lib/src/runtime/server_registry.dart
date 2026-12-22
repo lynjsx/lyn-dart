@@ -260,7 +260,7 @@ class ServerRegistry {
     ConsoleUser? console,
     bool signed = false,
   }) async {
-    Profiler.noteRoute('rpc', '/_lyn/rpc', fnName);
+    Profiler.noteRoute('rpc', null, fnName);
     final entry = _functions[fnName];
     if (entry == null || (entry.serviceOnly && !signed)) {
       return {'ok': false, 'status': 404, 'error': 'Unknown server function "$fnName"'};

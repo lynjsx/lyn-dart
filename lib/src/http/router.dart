@@ -231,6 +231,21 @@ class LynRouter {
     return null;
   }
 
+  /// What a path has where the route it belongs to has a name, whatever the method. Null when no route has this path.
+  Map<String, String>? paramsOf(String path) {
+    try {
+      final page = matchPage(path);
+      if (page != null) return page.params;
+      for (final r in endpoints) {
+        final match = matchEndpoint(path, r.methods.first).$1;
+        if (match != null) return match.params;
+      }
+    } on ArgumentError {
+      // (not a URL: `%zz`)
+    }
+    return null;
+  }
+
   (RouteMatch<EndpointRoute>?, List<String>) matchEndpoint(String path, String method) {
     final allowed = <String>{};
     final upper = method.toUpperCase();

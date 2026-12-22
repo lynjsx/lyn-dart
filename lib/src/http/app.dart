@@ -103,18 +103,23 @@ class LynApp {
     DiagnosticsProvider? diagnosticsProvider,
     List<Map<String, dynamic>> Function()? impersonationUsersProvider,
   }) {
+    profiler
+      ..parameterNames = ((name) => rpc.all[name]?.params.map((p) => p.name).toList())
+      ..routeParams = router.paramsOf;
     _studio = LynStudio(
       config: config,
       router: router,
       rpcRegistry: rpc,
       profiler: profiler,
-      migrator: migrations.isEmpty ? null : Migrator(migrations),
+      migrator: Migrator(migrations), // (the bootstrap file may add some later)
       guard: guard,
       allowedHosts: allowedHosts,
-      globalMiddlewareNames: () => _middlewares.map((m) => m.runtimeType.toString()).toList(),
+      globalMiddlewareNames: () => [
+        if (_securityHeadersEnabled && !_hasCustomSecurityHeaders) 'SecurityHeaders',
+        ..._middlewares.map((m) => '${m.runtimeType}'),
+      ],
       diagnosticsProvider: diagnosticsProvider,
       impersonationUsersProvider: impersonationUsersProvider,
-      componentCounts: () => (_components.length, _componentJs.length),
     );
     return this;
   }
@@ -316,8 +321,17 @@ class LynApp {
   }
 
   Future<LynResponse> _dispatchCore(LynRequest request) async {
+    if (_studio == null) return _answer(request);
+    Profiler.noteUser(Auth.user(), impersonating: Auth.isImpersonating);
+    try {
+      return await _answer(request);
+    } finally {
+      Profiler.noteContext(Context.snapshot);
+    }
+  }
+
+  Future<LynResponse> _answer(LynRequest request) async {
     final path = request.path;
-    if (_studio != null) Profiler.noteUser(Auth.user(), impersonating: Auth.isImpersonating);
 
     // 0. Versionless health endpoint (H-04: never exposes Dart runtime version)
     if (path == '/_lyn/health') {

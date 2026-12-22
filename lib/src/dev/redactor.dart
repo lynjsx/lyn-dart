@@ -1,0 +1,158 @@
+/// Takes secrets out of what the profiler keeps of a request: values by secret names, wherever they stand, and the same
+/// values where the request repeats them (its URL, a header, a query, an error).
+library;
+
+import 'dart:convert';
+import 'sql_columns.dart';
+
+class Redactor {
+  static const String mask = '••••••••';
+  static const _names = [
+    'password', 'passwd', 'pwd', 'passphrase', 'secret', 'token', 'credential', 'authorization', 'creditcard', 'cardnumber', 'cvv', //
+    'apikey', 'privatekey', 'accesskey', 'signingkey', 'encryptionkey', 'appkey', 'signature', 'cookie', 'sessionid',
+  ];
+  static const _maxText = 1024;
+
+  /// Values that were hidden, to hide them again elsewhere.
+  final Set<String> _seen = {};
+
+  /// The parts of a path that the app's route names, `{token}` in `/reset/{token}`. Null for a path that no route has.
+  final Map<String, String>? Function(String path)? routeParams;
+
+  Redactor({this.routeParams});
+
+  static bool isSecret(String name) {
+    final plain = name.toLowerCase().replaceAll(RegExp('[^a-z0-9]'), ''); // apiKey, api_key, api-key
+    return _names.any(plain.contains) || RegExp(r'(?<![A-Za-z])(?:ssn|otp|pin|sig)(?![a-z])', caseSensitive: false).hasMatch(name);
+  }
+
+  void remember(Object? value) {
+    if (value is Map) return value.values.forEach(remember);
+    if (value is Iterable) return value.forEach(remember);
+    if (value is String && value.isNotEmpty || value is num && '$value'.length >= 4) _seen.add('$value');
+  }
+
+  /// Notes the secrets of a parsed body or of parameters, before anything of the request is written down.
+  void collect(Object? value) {
+    if (value is Map) {
+      value.forEach((k, v) => isSecret('$k') ? remember(v) : collect(v));
+    } else if (value is Iterable) {
+      value.forEach(collect);
+    }
+  }
+
+  /// Without the values under secret names, and shorter where it is long.
+  Object? value(Object? value, [int depth = 0]) {
+    if (depth > 8) return '…';
+    switch (value) {
+      case Map():
+        final entries = value.entries.take(100);
+        return <String, Object?>{
+          for (final e in entries) '${e.key}': isSecret('${e.key}') ? mask : this.value(e.value, depth + 1),
+          if (value.length > 100) '…': '(${value.length - 100} more)',
+        };
+      case Iterable():
+        return [for (final v in value.take(100)) this.value(v, depth + 1), if (value.length > 100) '… (${value.length - 100} more)'];
+      case String():
+        final text = forget(value);
+        return text.length > _maxText ? '${_cut(text, _maxText)}…' : text;
+      case null || num() || bool():
+        return value;
+      default:
+        return '${value.runtimeType}';
+    }
+  }
+
+  static String _cut(String text, int length) =>
+      text.substring(0, length > 0 && length < text.length && (text.codeUnitAt(length) & 0xFC00) == 0xDC00 ? length - 1 : length);
+
+  static String cut(String text, int length) => text.length > length ? '${_cut(text, length)}…' : text;
+
+  /// Without the values hidden elsewhere (but not those so short that they are in every text).
+  String forget(String text) {
+    final forms = <String>{
+      for (final s in _seen)
+        if (s.length >= 4) ...[s, Uri.encodeComponent(s), Uri.encodeQueryComponent(s), jsonEncode(s).substring(1, jsonEncode(s).length - 1), const HtmlEscape().convert(s)],
+    }.toList()
+      ..sort((a, b) => b.length.compareTo(a.length));
+    if (forms.isEmpty) return text;
+    return text.replaceAll(RegExp(forms.map(RegExp.escape).join('|')), mask);
+  }
+
+  static final RegExp _pair = RegExp(r'(?<before>"(?<key>(?:[^"\\]|\\.)*)"\s*:\s*)(?:"(?:[^"\\]|\\.)*"?|[^\s,}\]"\[{]+)', dotAll: true);
+  static final RegExp _open = RegExp(r'"((?:[^"\\]|\\.)*)"\s*:\s*[\[{]', dotAll: true);
+  static final RegExp _form = RegExp(r'(?<before>(?:^|[?&;#\s])(?<key>[^=&?;#\s"<>]{1,200})=)[^&;\s"<>#]+');
+  static final RegExp _part = RegExp(r'(?<before>\bname="(?<key>[^"]*)"[^\r\n]*(?:\r?\n[^\r\n]+)*\r?\n\r?\n)(?:(?!\r?\n--)[\s\S])+');
+  static final RegExp _field = RegExp(r'(?<before>\bname="(?<key>[^"]*)"[^<>]*?\s(?:value|content)=")[^"]+');
+  static final RegExp _known = RegExp(r'''pbkdf2\$[^\s"'<>&]+|\$(?:2[abxy]|argon2id?)\$[^\s"'<>&]+|\beyJ[\w-]+\.[\w-]+(?:\.[\w-]*)?''');
+
+  /// Text that isn't parsed: JSON that is cut off or broken, a form or the query of a URL, the parts of a multipart body,
+  /// the fields of a page; and tokens and password hashes anywhere.
+  String text(String given) {
+    var text = forget(given);
+    String hide(Match m) => isSecret(_name((m as RegExpMatch).namedGroup('key')!)) ? '${m.namedGroup('before')}$mask' : m[0]!;
+    text = text.replaceAllMapped(_pair, hide);
+    // "tokens": [... or "args": [...: where it ends isn't known, and arguments go by position. All that follows goes
+    for (final m in _open.allMatches(text)) {
+      if (m[1] != 'args' && !isSecret(_name(m[1]!))) continue;
+      text = '${text.substring(0, m.end)}$mask';
+      break;
+    }
+    return [_form, _part, _field].fold(text, (t, pattern) => t.replaceAllMapped(pattern, hide)).replaceAll(_known, mask);
+  }
+
+  /// A name as it was meant: `pass%77ord` and `pass\u0077ord` are password.
+  static String _name(String name) {
+    try {
+      return Uri.decodeComponent(name.replaceAllMapped(RegExp(r'\\u([0-9a-fA-F]{4})'), (m) => String.fromCharCode(int.parse(m[1]!, radix: 16))));
+    } on ArgumentError {
+      return name;
+    }
+  }
+
+  /// A URL, also one in the middle of a header: without the secrets in its query, and in its path where the route names them.
+  String url(String given) {
+    final hidden = given.replaceAllMapped(RegExp(r'(?<origin>[a-z][a-z0-9+.-]*://[^/?#\s"<>;,]*)?(?<path>/[^?#\s"<>;,]*)', caseSensitive: false), (m) {
+      final origin = ((m as RegExpMatch).namedGroup('origin') ?? '').replaceFirst(RegExp('//[^@]*@'), '//$mask@');
+      final path = m.namedGroup('path')!;
+      final secrets = [
+        for (final e in (routeParams?.call(path) ?? const <String, String>{}).entries)
+          if (isSecret(e.key) && e.value.isNotEmpty) e.value,
+      ];
+      return '$origin${path.split('/').map((part) => secrets.contains(part) || secrets.contains(_name(part)) ? mask : part).join('/')}';
+    });
+    return text(hidden);
+  }
+
+  Map<String, String> headers(Map<String, String> headers) => {for (final e in headers.entries) e.key: isSecret(e.key) ? mask : url(e.value)};
+
+  /// A statement and its bindings, without those that go to a secret column.
+  ({String sql, List<Object?> bindings}) query(String sql, List<Object?> bindings) {
+    final out = [...bindings];
+    final hidden = StringBuffer();
+    var from = 0;
+    for (final v in SqlColumns.of(sql)) {
+      final secret = v.column != null && isSecret(v.column!);
+      final n = v.binding;
+      if (n != null) {
+        if (secret && n >= 0 && n < out.length && out[n] != null) out[n] = mask;
+      } else if (secret) {
+        hidden.write("${sql.substring(from, v.start)}'$mask'");
+        from = v.end;
+      }
+    }
+    return (
+      sql: text('$hidden${sql.substring(from)}'),
+      bindings: [
+        for (final b in out)
+          b is List<int>
+              ? 'binary, ${b.length} bytes'
+              : b is String || b is num
+                  ? (_seen.contains('$b') ? mask : (b is String ? cut(b.replaceAll(_known, mask), _maxText) : b))
+                  : b is bool || b == null
+                      ? b
+                      : '$b',
+      ],
+    );
+  }
+}

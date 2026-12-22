@@ -121,7 +121,7 @@ class Env {
 
   /// The variables for Studio's .env view, as maskedMap() picks them: a secret's value has its middle hidden
   /// (`sk_l••••••••3f9a`) and `masked` says so. The full value is only sent when asked for, through
-  /// [loaded], and only for values from a .env file (`file` is true for those).
+  /// [loaded], and only for values from a .env file.
   static List<Map<String, Object>> partlyMasked() {
     final out = <Map<String, Object>>[];
     for (final k in _studioKeys()) {
@@ -131,7 +131,6 @@ class Env {
         'key': k,
         'value': secret ? (v.isEmpty ? '(empty)' : maskMiddle(v)) : v,
         'masked': secret,
-        'file': _values.containsKey(k),
       });
     }
     return out;

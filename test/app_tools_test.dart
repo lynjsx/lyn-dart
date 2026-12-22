@@ -101,10 +101,10 @@ void registerAppToolsTests() {
           return (res.status, jsonDecode(res.body));
         }
 
-        expect((await rpc('saveProduct', [0, {'title': 'Tea', 'price': '2.5', 'note': '', 'active': true, 'id': 9, 'created_at': 'x'}])).$2['result'], 1);
-        expect((await rpc('saveProduct', [1, {'title': 'Coffee', 'price': 3, 'active': false}])).$1, 200);
-        expect((await rpc('saveProduct', [5, {'title': 'Gone', 'price': 3, 'active': false}])).$1, 404);
-        final (refused, why) = await rpc('saveProduct', [0, {'title': '', 'price': 'much', 'active': true}]);
+        expect((await rpc('saveProduct', [0, {'title': 'Tea', 'price': '2.5', 'note': '', 'active': true, 'id': 9, 'created_at': 'x'}, true])).$2['result'], 1);
+        expect((await rpc('saveProduct', [1, {'title': 'Coffee', 'price': 3, 'active': false}, false])).$1, 200);
+        expect((await rpc('saveProduct', [5, {'title': 'Gone', 'price': 3, 'active': false}, false])).$1, 404);
+        final (refused, why) = await rpc('saveProduct', [0, {'title': '', 'price': 'much', 'active': true}, true]);
         expect(refused, 422);
         expect((why['data']['errors'] as Map).keys.toList(), ['title', 'price']);
         final list = (await rpc('listProduct', ['off', 1])).$2['result'] as Map;

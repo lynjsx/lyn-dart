@@ -381,8 +381,11 @@ class Migrator {
     }, connName: connName);
   }
 
+  /// (Looking makes no table.)
+  bool get _hasTable => Schema.hasTable(tableName, connName: connName);
+
   List<String> applied() {
-    ensureTable();
+    if (!_hasTable) return const [];
     return Db.table(tableName, connName)
         .orderBy('id')
         .get()
@@ -390,6 +393,7 @@ class Migrator {
         .toList();
   }
 
+  /// Applies what is new, each migration in a transaction of its own. Two that run at once don't apply one twice.
   List<String> run() {
     ensureTable();
     final done = applied().toSet();
@@ -399,21 +403,23 @@ class Migrator {
 
     for (final m in migrations) {
       if (done.contains(m.name)) continue;
-      Db.transaction(() {
+      final mine = Db.transaction(() {
+        if (Db.table(tableName, connName).where('name', m.name).exists()) return false;
         m.up();
         Db.table(tableName, connName).insert({
           'name': m.name,
           'batch': batch,
           'applied_at': DateTime.now().toUtc().toIso8601String(),
         });
-      }, connName: connName);
-      ran.add(m.name);
+        return true;
+      }, connName: connName, immediate: true);
+      if (mine) ran.add(m.name);
     }
     return ran;
   }
 
   List<String> rollback() {
-    ensureTable();
+    if (!_hasTable) return const [];
     final lastBatch = Db.table(tableName, connName).max('batch').toInt();
     if (lastBatch <= 0) return const [];
     final rows = Db.table(tableName, connName)
@@ -425,19 +431,21 @@ class Migrator {
     for (final r in rows) {
       final name = r['name'].toString();
       final m = byName[name];
-      Db.transaction(() {
+      final mine = Db.transaction(() {
+        if (!Db.table(tableName, connName).where('name', name).exists()) return false;
         m?.down();
         Db.table(tableName, connName).where('name', name).delete();
-      }, connName: connName);
-      rolled.add(name);
+        return true;
+      }, connName: connName, immediate: true);
+      if (mine) rolled.add(name);
     }
     return rolled;
   }
 
   List<Map<String, dynamic>> status() {
-    ensureTable();
     final done = {
-      for (final r in Db.table(tableName, connName).get()) r['name'].toString(): r,
+      if (_hasTable)
+        for (final r in Db.table(tableName, connName).get()) r['name'].toString(): r,
     };
     return migrations.map((m) {
       final row = done[m.name];

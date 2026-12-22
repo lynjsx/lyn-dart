@@ -112,7 +112,8 @@ void _buildProject(String dir, _Project project, StringBuffer js, List<String> p
     if (project.files.containsKey('bootstrap.dart')) 'bootstrap': 'bootstrap.dart',
   }));
   project.files.forEach((path, code) {
-    if (path.endsWith('.lynd')) _write('$dir/$path', code);
+    // (the project has to load: its bootstrap file is there before it is written again below)
+    if (path.endsWith('.lynd') || path == 'bootstrap.dart') _write('$dir/$path', code);
   });
   if (!project.files.keys.any((path) => path.endsWith('.lynd'))) {
     _write('$dir/ui/pages/index.lynd', 'LynNode Index() => (<p>Hello</p>);\n');

@@ -13,6 +13,18 @@ import 'query.dart';
 import 'sqlite_ffi.dart';
 
 typedef QueryLogHook = void Function(String sql, List<dynamic> bindings, double durationMs);
+
+/// A statement that ran: on which connection, when (Unix seconds), for how long, and how many rows it gave or changed.
+class QueryEvent {
+  final String connection;
+  final String sql;
+  final List<dynamic> bindings;
+  final double durationMs;
+  final int rows;
+  final double time;
+  const QueryEvent(this.connection, this.sql, this.bindings, this.durationMs, this.rows, this.time);
+}
+
 typedef TableReadHook = void Function(String table, [dynamic rowId]);
 typedef TableWriteHook = void Function(String table, [dynamic rowId]);
 
@@ -136,7 +148,7 @@ class DbConnection {
     final sw = Stopwatch()..start();
     final rows = target.driver.select(sql, params);
     sw.stop();
-    Db._notifyQuery(sql, params, sw.elapsedMicroseconds / 1000.0);
+    Db._notifyQuery(name, sql, params, sw.elapsedMicroseconds / 1000.0, rows.length);
     return rows;
   }
 
@@ -169,7 +181,7 @@ class DbConnection {
     final sw = Stopwatch()..start();
     final affected = driver.execute(sql, params);
     sw.stop();
-    Db._notifyQuery(sql, params, sw.elapsedMicroseconds / 1000.0);
+    Db._notifyQuery(name, sql, params, sw.elapsedMicroseconds / 1000.0, affected);
     return affected;
   }
 
@@ -360,6 +372,7 @@ class Db {
   static String? _defaultFile;
 
   static final List<QueryLogHook> _queryHooks = [];
+  static final List<void Function(QueryEvent)> _eventHooks = [];
   static final List<TableReadHook> _readHooks = [];
   static final List<TableWriteHook> _writeHooks = [];
 
@@ -475,12 +488,24 @@ class Db {
 
   static void onQuery(QueryLogHook hook) => _queryHooks.add(hook);
   static void offQuery(QueryLogHook hook) => _queryHooks.remove(hook);
+
+  /// [onQuery] with everything there is to know about each statement.
+  static void onQueryEvent(void Function(QueryEvent) hook) => _eventHooks.add(hook);
+  static void offQueryEvent(void Function(QueryEvent) hook) => _eventHooks.remove(hook);
   static void onTableRead(TableReadHook hook) => _readHooks.add(hook);
   static void offTableRead(TableReadHook hook) => _readHooks.remove(hook);
   static void onTableWrite(TableWriteHook hook) => _writeHooks.add(hook);
   static void offTableWrite(TableWriteHook hook) => _writeHooks.remove(hook);
 
-  static void _notifyQuery(String sql, List<dynamic> bindings, double ms) {
+  static void _notifyQuery(String connection, String sql, List<dynamic> bindings, double ms, int rows) {
+    if (_eventHooks.isNotEmpty) {
+      final event = QueryEvent(connection, sql, List.of(bindings), ms, rows, DateTime.now().millisecondsSinceEpoch / 1000);
+      for (final h in List.of(_eventHooks)) {
+        try {
+          h(event);
+        } catch (_) {}
+      }
+    }
     for (final h in List<QueryLogHook>.of(_queryHooks)) {
       try {
         h(sql, bindings, ms);

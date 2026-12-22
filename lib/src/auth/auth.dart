@@ -333,6 +333,13 @@ class Auth {
     Permissions.clearCache();
   }
 
+  /// The id of who acts as someone else now, null when nobody does or nobody was signed in before.
+  static Object? get impersonatorId {
+    final original = isImpersonating ? originalUser() : null;
+    final id = original is Map ? original['id'] ?? original['sub'] : null;
+    return id is int || id == null ? id : '$id';
+  }
+
   static bool get isImpersonating => Session.has(_sessionImpersonateKey);
 
   // ---- Authorization Gates & RBAC Delegation (fail closed — H-13) ----

@@ -150,10 +150,12 @@ void registerServerFixesTests() {
         expect(await get(path, {..._admin, 'host': '[::1]:8080'}, from: '::1'), 200, path);
         for (final proxied in [
           {'x-forwarded-for': '203.0.113.9'}, {'forwarded': 'for=203.0.113.9'}, {'x-real-ip': '203.0.113.9'},
-          {'x-cluster-client-ip': '203.0.113.9'}, {'host': 'shop.example.com'}, {'host': '192.168.1.20:8080'},
+          {'x-cluster-client-ip': '203.0.113.9'}, {'host': 'shop.example.com'},
         ]) {
           expect(await get(path, {..._admin, ...proxied}), 403, '$path $proxied');
         }
+        // (a page can't point the name of an IP address elsewhere)
+        expect(await get(path, {..._admin, 'host': '192.168.1.20:8080'}), 200, path);
         expect(await get(path, _admin, from: '203.0.113.9'), 403, path);
       }
       expect(await devLogin({}), 200);
