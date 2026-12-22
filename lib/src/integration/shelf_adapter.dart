@@ -48,13 +48,14 @@ class LynIslandAdapter {
     await lynRes.writeTo(req.response);
   }
 
-  /// Generic Shelf/Dart Frog compatible request handler signature.
+  /// Generic Shelf/Dart Frog compatible request handler signature. [remoteAddr] is the address that connected, not one from a
+  /// header: without it, what is only for this computer (Studio, the Admin Console without a sign-in) refuses the request.
   Future<LynResponse> handleGeneric({
     required String method,
     required String rawUri,
     required Map<String, String> headers,
     List<int> body = const [],
-    String remoteAddr = '127.0.0.1',
+    String remoteAddr = '',
   }) {
     final lynReq = LynRequest(
       method: method,

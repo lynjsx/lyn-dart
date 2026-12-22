@@ -114,9 +114,10 @@ class Page {
 
   /// Validates a redirect target according to H-08 and H-09.
   static String validateRedirectUrl(String url, {bool external = false}) {
-    if (_hasControlChars(url)) {
+    // (a tab too: browsers drop it, and `/<tab>/evil.example` is then //evil.example)
+    if (_hasControlChars(url) || url.contains('\t')) {
       throw ArgumentError(
-        'Redirect URL cannot contain CR, LF, or NUL control characters',
+        'Redirect URL cannot contain tabs, CR, LF, NUL or other control characters',
       );
     }
     final trimmed = url.trim();

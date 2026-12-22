@@ -140,15 +140,11 @@ class LynRouter {
   /// Canonical open-redirect-safe path normalization (findings #4 & #18):
   /// Returns null if [rawPath] is already canonical; otherwise returns a guaranteed
   /// single-leading-slash same-site canonical path (collapses `//`, strips trailing `/`,
-  /// encodes `\` as `%5C`).
+  /// encodes `\` as `%5C`, and what a browser would drop from the address, such as the tab in `/<tab>/evil.example`).
   static String? canonicalRedirectPath(String rawPath) {
     if (rawPath == '/') return null;
-    final hasBackslash = rawPath.contains('\\');
-    final hasDoubleSlash = rawPath.contains('//');
-    final hasTrailingSlash = rawPath.length > 1 && rawPath.endsWith('/');
-    if (!hasBackslash && !hasDoubleSlash && !hasTrailingSlash) return null;
-
-    final escaped = rawPath.replaceAll('\\', '%5C');
+    final escaped = rawPath.replaceAllMapped(
+        RegExp(r'[\x00-\x20\x7f\\]'), (m) => '%${m[0]!.codeUnitAt(0).toRadixString(16).toUpperCase().padLeft(2, '0')}');
     final parts = escaped.split('/').where((s) => s.isNotEmpty).toList();
     final canonical = parts.isEmpty ? '/' : '/${parts.join('/')}';
     return canonical == rawPath ? null : canonical;

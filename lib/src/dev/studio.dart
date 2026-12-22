@@ -17,6 +17,7 @@ import '../core/json_util.dart';
 import '../core/resources.dart';
 import '../db/db.dart';
 import '../db/schema.dart';
+import '../http/local_visitor.dart';
 import '../http/middleware.dart';
 import '../http/request.dart';
 import '../http/response.dart';
@@ -103,7 +104,7 @@ class LynStudio {
     if (name != null && allowed.contains(name)) return null;
     if (name != null &&
         guard == null &&
-        LynRequest.isLocalHostName(name)) {
+        LocalVisitor.isLocalHost(name)) {
       return null;
     }
 

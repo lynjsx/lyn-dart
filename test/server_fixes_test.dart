@@ -24,6 +24,7 @@ class _App {
       rawUri: uri,
       headers: {'host': 'localhost:8080', if (cookie != null) 'cookie': cookie!, ...headers},
       rawBody: Uint8List.fromList(utf8.encode(body ?? '')),
+      remoteAddr: '127.0.0.1',
     ));
     for (final c in res.setCookies) {
       if (c.startsWith('lyn_session=')) cookie = c.split(';').first;
@@ -141,7 +142,7 @@ void registerServerFixesTests() {
       Future<int> get(String path, Map<String, String> headers, {String from = '127.0.0.1'}) async =>
           (await app.handle(LynRequest(method: 'GET', rawUri: path, headers: headers, remoteAddr: from))).status;
       Future<int> devLogin(Map<String, String> headers) async => (await app.handle(LynRequest(
-            method: 'POST', rawUri: '/_lyn/admin/api/dev-login', headers: {..._admin, ...headers}, body: '{}'))).status;
+            method: 'POST', rawUri: '/_lyn/admin/api/dev-login', headers: {..._admin, ...headers}, body: '{}', remoteAddr: '127.0.0.1'))).status;
 
       const paths = ['/_lyn/admin/api/schema', '/_lyn/studio/api/overview', '/_lyn/hmr'];
       for (final path in paths) {
@@ -149,7 +150,7 @@ void registerServerFixesTests() {
         expect(await get(path, {..._admin, 'host': '[::1]:8080'}, from: '::1'), 200, path);
         for (final proxied in [
           {'x-forwarded-for': '203.0.113.9'}, {'forwarded': 'for=203.0.113.9'}, {'x-real-ip': '203.0.113.9'},
-          {'via': '1.1 caddy'}, {'host': 'shop.example.com'}, {'host': '192.168.1.20:8080'},
+          {'x-cluster-client-ip': '203.0.113.9'}, {'host': 'shop.example.com'}, {'host': '192.168.1.20:8080'},
         ]) {
           expect(await get(path, {..._admin, ...proxied}), 403, '$path $proxied');
         }
