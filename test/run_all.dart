@@ -13,8 +13,11 @@ import 'hardening_test.dart';
 import 'lsp_host_check_test.dart';
 import 'local_visitor_test.dart';
 import 'page_test.dart';
+import 'profiler_test.dart';
 import 'project_config_test.dart';
 import 'harness.dart';
+import 'studio_test.dart';
+import 'studio_ui_test.dart';
 import 'server_fixes_test.dart';
 
 Future<void> main() async {
@@ -33,6 +36,9 @@ Future<void> main() async {
   registerLspHostCheckTests();
   registerLocalVisitorTests();
   registerProjectConfigTests();
+  registerStudioTests();
+  registerProfilerTests();
+  registerStudioUiTests();
 
   final sw = Stopwatch()..start();
   final (passed, failed) = await runRegisteredTests();

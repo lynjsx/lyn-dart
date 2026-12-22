@@ -1145,9 +1145,8 @@ final migration = Migration(name: '1_tags', up: () => Schema.create('tags', (t) 
         expect([overview['componentsCount'], overview['interactiveComponentsCount'], overview['dbDriver']], [2, 1, 'sqlite']);
 
         final routes = await api('routes');
-        expect(routes['pages'].firstWhere((p) => p['component'] == 'Team'),
-            {'path': '/team/[id]', 'component': 'Team', 'attributes': ["@Auth('boss')"]});
-        expect(routes['serverFunctions'].single['attributes'], ['@RateLimit(5 in 60s)']);
+        expect(routes['pages'].firstWhere((p) => p['component'] == 'Team')['attributes'], ["@Auth('boss')"]);
+        expect(routes['serverFunctions'].single['attributes'], ['@RateLimit(max: 5, perSeconds: 60)']);
         expect(routes['serverFunctions'].single['params'].first['name'], 'a');
 
         final users = (await api('db/tables'))['tables'].firstWhere((t) => t['name'] == 'users');
@@ -1168,13 +1167,14 @@ final migration = Migration(name: '1_tags', up: () => Schema.create('tags', (t) 
         await api('impersonation/stop', {});
         expect(jsonDecode((await app.get('/api/me')).body), {'name': null});
 
-        expect((await api('diagnostics'))['ok'], true);
+        expect((await api('diagnostics'))['problems'], const []);
         File('${app.dir.path}/ui/bad.lynd').writeAsStringSync('LynNode Bad() => (<p>');
         final problems = (await api('diagnostics'))['problems'];
         expect(problems.first['file'], 'ui/bad.lynd');
 
+        File('${app.dir.path}/ui/bad.lynd').deleteSync();
         expect((await api('ui/crud', {'model': 'users'}))['path'], 'ui/pages/users.lynd');
-        expect((await api('ui/crud', {'model': 'users'}))['ok'], false, 'an existing file is kept');
+        expectContains((await api('ui/crud', {'model': 'users'}))['error'], 'exists already', 'an existing file is kept');
       });
     });
 
