@@ -59,12 +59,14 @@ class Outbound {
   /// Installs a fake handler for offline unit tests. Pass null to restore real HTTP.
   static void fake(OutboundFakeHandler? handler) => _fakeHandler = handler;
 
+  /// Throws when the answer is larger than [maxBytes].
   static Future<OutboundResponse> send(
     String method,
     String url, {
     Map<String, String> headers = const {},
     Object? body,
     Duration timeout = const Duration(seconds: 15),
+    int? maxBytes,
   }) async {
     // Validate headers against CR/LF/NUL (H-08)
     final cleanHeaders = <String, String>{};
@@ -101,9 +103,10 @@ class Outbound {
         req.add(bodyBytes);
       }
       final res = await req.close().timeout(timeout);
-      final respBytes = await res
-          .fold<BytesBuilder>(BytesBuilder(copy: false), (b, chunk) => b..add(chunk))
-          .timeout(timeout);
+      final respBytes = await res.fold<BytesBuilder>(BytesBuilder(copy: false), (b, chunk) {
+        if (maxBytes != null && b.length + chunk.length > maxBytes) throw HttpException('$url answers with more than $maxBytes bytes');
+        return b..add(chunk);
+      }).timeout(timeout);
       final respHeaders = <String, String>{};
       res.headers.forEach((k, v) => respHeaders[k.toLowerCase()] = v.join(', '));
       return OutboundResponse(

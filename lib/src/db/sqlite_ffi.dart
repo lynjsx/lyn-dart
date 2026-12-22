@@ -100,6 +100,9 @@ typedef _ColBytesC = Int32 Function(Pointer<Void> stmt, Int32 col);
 typedef _ColBytesDart = int Function(Pointer<Void> stmt, int col);
 typedef _ChangesC = Int32 Function(Pointer<Void> db);
 typedef _ChangesDart = int Function(Pointer<Void> db);
+typedef _Tick = NativeFunction<Int32 Function(Pointer<Void>)>;
+typedef _ProgressC = Void Function(Pointer<Void> db, Int32 steps, Pointer<_Tick> tick, Pointer<Void> data);
+typedef _ProgressDart = void Function(Pointer<Void> db, int steps, Pointer<_Tick> tick, Pointer<Void> data);
 typedef _LastInsertRowidC = Int64 Function(Pointer<Void> db);
 typedef _LastInsertRowidDart = int Function(Pointer<Void> db);
 typedef _ErrmsgC = Pointer<Uint8> Function(Pointer<Void> db);
@@ -130,6 +133,8 @@ class _SqliteBindings {
   final _ColBlobDart colBlob;
   final _ColBytesDart colBytes;
   final _ChangesDart changes;
+  final _ChangesDart totalChanges;
+  final _ProgressDart progressHandler;
   final _LastInsertRowidDart lastInsertRowid;
   final _ErrmsgDart errmsg;
 
@@ -156,6 +161,8 @@ class _SqliteBindings {
         colBlob = lib.lookupFunction<_ColBlobC, _ColBlobDart>('sqlite3_column_blob'),
         colBytes = lib.lookupFunction<_ColBytesC, _ColBytesDart>('sqlite3_column_bytes'),
         changes = lib.lookupFunction<_ChangesC, _ChangesDart>('sqlite3_changes'),
+        totalChanges = lib.lookupFunction<_ChangesC, _ChangesDart>('sqlite3_total_changes'),
+        progressHandler = lib.lookupFunction<_ProgressC, _ProgressDart>('sqlite3_progress_handler'),
         lastInsertRowid = lib.lookupFunction<_LastInsertRowidC, _LastInsertRowidDart>('sqlite3_last_insert_rowid'),
         errmsg = lib.lookupFunction<_ErrmsgC, _ErrmsgDart>('sqlite3_errmsg');
 
@@ -265,9 +272,36 @@ class SqliteFfiDatabase {
 
   bool get isClosed => _closed;
 
-  List<Map<String, dynamic>> select(String sql, [List<dynamic> params = const []]) {
+  List<Map<String, dynamic>> select(String sql, [List<dynamic> params = const []]) => _rows(sql, params, null).rows;
+
+  /// The first [keep] rows and how many there are, while nothing can be written. Stopped when it takes longer than [limit].
+  ({List<Map<String, dynamic>> rows, int count}) readOnly(String sql, {required int keep, required Duration limit}) {
+    // Back to what it was afterwards: the connection is the app's, and would refuse every write from then on
+    final before = select('PRAGMA query_only').first.values.first;
+    final watch = Stopwatch()..start();
+    var stopped = false;
+    final tick = NativeCallable<Int32 Function(Pointer<Void>)>.isolateLocal((Pointer<Void> _) {
+      if (watch.elapsed > limit) stopped = true;
+      return stopped ? 1 : 0;
+    }, exceptionalReturn: 1);
+    execute('PRAGMA query_only = ON');
+    _b.progressHandler(_db, 10000, tick.nativeFunction, nullptr);
+    try {
+      return _rows(sql, const [], keep);
+    } on StateError {
+      if (stopped) throw StateError('The query was stopped: it took longer than ${limit.inSeconds} seconds');
+      rethrow;
+    } finally {
+      _b.progressHandler(_db, 0, nullptr, nullptr);
+      tick.close();
+      execute('PRAGMA query_only = $before');
+    }
+  }
+
+  ({List<Map<String, dynamic>> rows, int count}) _rows(String sql, List<dynamic> params, int? keep) {
     _ensureOpen();
     final rows = <Map<String, dynamic>>[];
+    var found = 0;
     _runStatement(sql, params, (stmt) {
       final count = _b.colCount(stmt);
       final colNames = [
@@ -276,6 +310,8 @@ class SqliteFfiDatabase {
       while (true) {
         final rc = _b.step(stmt);
         if (rc == _sqliteRow) {
+          found++;
+          if (keep != null && found > keep) continue;
           final row = <String, dynamic>{};
           for (var i = 0; i < count; i++) {
             final t = _b.colType(stmt, i);
@@ -309,11 +345,12 @@ class SqliteFfiDatabase {
         }
       }
     });
-    return rows;
+    return (rows: rows, count: found);
   }
 
   int execute(String sql, [List<dynamic> params = const []]) {
     _ensureOpen();
+    final before = _b.totalChanges(_db);
     _runStatement(sql, params, (stmt) {
       while (true) {
         final rc = _b.step(stmt);
@@ -322,7 +359,8 @@ class SqliteFfiDatabase {
         throw StateError('SQLite execute error ($rc): ${_b.readCString(_b.errmsg(_db))} [SQL: $sql]');
       }
     });
-    return _b.changes(_db);
+    // (CREATE TABLE and the like leave the count of the statement before)
+    return _b.totalChanges(_db) == before ? 0 : _b.changes(_db);
   }
 
   int get lastInsertRowId {

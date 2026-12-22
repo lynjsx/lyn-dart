@@ -37,6 +37,10 @@ class SqliteDbDriver implements ForkableDbDriver {
   List<Map<String, dynamic>> select(String sql, [List<dynamic> params = const []]) =>
       _db.select(sql, params);
 
+  /// See [DbConnection.readOnly].
+  ({List<Map<String, dynamic>> rows, int count}) readOnly(String sql, {required int keep, required Duration limit}) =>
+      _db.readOnly(sql, keep: keep, limit: limit);
+
   @override
   int execute(String sql, [List<dynamic> params = const []]) =>
       _db.execute(sql, params);
@@ -135,6 +139,26 @@ class DbConnection {
     Db._notifyQuery(sql, params, sw.elapsedMicroseconds / 1000.0);
     return rows;
   }
+
+  /// The first [keep] rows of a statement and how many it gave, on a connection that is read-only meanwhile and as it was
+  /// afterwards, also when the statement fails. SQLite stops it after [limit].
+  ({List<Map<String, dynamic>> rows, int count}) readOnly(String sql, {int keep = 200, Duration limit = const Duration(seconds: 10)}) {
+    final target = _target(reads: false);
+    final d = target.driver;
+    if (d is SqliteDbDriver) return d.readOnly(sql, keep: keep, limit: limit);
+    if (target._txDepth > 0 || !const {'mysql', 'pgsql'}.contains(dialect)) return _first(d.select(sql), keep);
+    if (dialect == 'mysql') d.execute('SET TRANSACTION READ ONLY'); // the next one
+    d.execute('BEGIN');
+    try {
+      if (dialect == 'pgsql') d.execute('SET TRANSACTION READ ONLY');
+      return _first(d.select(sql), keep);
+    } finally {
+      d.execute('ROLLBACK');
+    }
+  }
+
+  static ({List<Map<String, dynamic>> rows, int count}) _first(List<Map<String, dynamic>> rows, int keep) =>
+      (rows: rows.take(keep).toList(), count: rows.length);
 
   int execute(String sql, [List<dynamic> params = const []]) {
     _validateParams(params);
