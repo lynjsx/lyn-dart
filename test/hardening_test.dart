@@ -315,6 +315,12 @@ void registerHardeningTests() {
       expectThrows<ArgumentError>(() => Page.validateRedirectUrl('https://evil.com/phish'));
       expectThrows<ArgumentError>(() => Page.validateRedirectUrl('//evil.com/phish'));
       expectThrows<ArgumentError>(() => Page.validateRedirectUrl(r'/\evil.com/phish'));
+      // Browsers drop a tab inside an address
+      for (final to in ['/\t/evil.example', '/\t\t/evil.example', '\t/\t/evil.example', 'java\tscript:alert(1)']) {
+        expectThrows<ArgumentError>(() => Page.validateRedirectUrl(to));
+        expectThrows<ArgumentError>(() => LynResponse.redirect(to));
+      }
+      expect(Page.validateRedirectUrl('/a%09b?q=1'), '/a%09b?q=1');
       expect(Page.validateRedirectUrl('/dashboard?tab=1'), '/dashboard?tab=1');
       expect(Page.validateRedirectUrl('https://trusted.example', external: true), 'https://trusted.example');
 
