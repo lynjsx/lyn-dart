@@ -629,7 +629,7 @@ Commands:
   make <Component>                     Generate a .lynd component
   make:page <name>                     Generate a .lynd page
   make:crud <Name> [field:type ...]    Generate a page that lists, adds, changes and deletes rows, and its table
-        [--auth] [--force]
+        [--auth] [--virtual] [--force]
   make:model <Model>                   Generate a model in app/models/
   make:migration <name>                Generate a database migration
   ui:list | ui:add | ui:crud           Manage pre-built zero-JS UI Kit components

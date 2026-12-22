@@ -7,7 +7,7 @@
 
 ```bash
 export PATH="/path/to/lyn-dart/bin:$PATH"      # not on pub.dev: clone the repository
-lynd new my-app && cd my-app
+lynd new my-app && cd my-app && lynd migrate    # --minimal: no accounts, --api: no pages
 lynd serve --port 8080                         # serves the current folder; another one: lynd serve path/to/app
 lynd check                                     # errors in markup, and Dart that the browser can't run
 dart analyze .lyn-cache/gen/b1                 # Dart errors, in the code that `lynd check` or `lynd build` wrote
@@ -19,7 +19,7 @@ lynd build --exe                               # dist/ with a program `server` a
 lynd serve --split --replicas 2                # each @Service in processes of its own
 ```
 
-`lyn.json`: `{"title": "Shop", "navigation": "spa", "bootstrap": "bootstrap.dart", "admin": false}` (`"ssr"`: links load pages in full). `bootstrap.dart` has `void bootstrap(LynApp app)` (not async): connections, `Live.allow`, jobs, `app.use(...)`.
+`lyn.json`: `{"name": "Shop", "sources": ["ui"], "pages": "ui/pages", "components": "ui/components", "public": "public", "cache": ".lyn-cache", "navigation": "spa", "bootstrap": "app/boot.dart", "database": "database/app.sqlite", "migrations": "database/migrations", "port": 8080}`: every key may be left out (`"navigation": "mpa"`: links load pages in full; `"admin": true` turns the console on). The database it names is connected by itself. Plain Dart code is in `app/`, imported from a `.lynd` file as `../../../app/x.dart`. `app/boot.dart` has `void bootstrap(LynApp app)` (not async): sign-in, `Live.allow`, jobs, `app.use(...)`.
 
 ## A page
 
@@ -62,7 +62,7 @@ LynNode Index() {                               // the page is the component nam
 - **Server functions**: called from handlers and from local functions that handlers use, with arguments by position.
 - **Endpoints**: `@Route('/api/x/{id}', methods: ['POST'])` with typed parameters by name (`int id`, `{int page = 1}`, `List<String> tag`), `UploadedFile? file`, or `LynRequest req` (`jsonMap()`, `query`, `routeParams`, `formFields`, `files`, `clientIp`). Return a map or list, or `LynResponse.json/text/bytes/redirect`. Throw `RpcError('message', 404)`.
 - **Errors**: `validate()` throws 422; `fieldErrors(err)` reads it in the browser.
-- **Database**: `Db.connect('sqlite:/abs/path')`, `Db.table('x').where('id', id).first()` (or `where('n', '>', 5)`), `insertGetId`, `update`, `increment`, `pluck`, `whereGroup((q) => q.where(…).orWhere(…))`, `paginate`, `Schema.create`, `Schema.table` (add, rename, drop columns), `Db.afterCommit(fn)`, migrations in `migrations/` with `lynd migrate`, `Db.transaction(() { … })`, or `await Db.transactionAsync(() async { … })`.
+- **Database**: `"database"` in `lyn.json`, or `Db.connect('sqlite:/abs/path')`, `Db.table('x').where('id', id).first()` (or `where('n', '>', 5)`), `insertGetId`, `update`, `increment`, `pluck`, `whereGroup((q) => q.where(…).orWhere(…))`, `paginate`, `Schema.create`, `Schema.table` (add, rename, drop columns), `Db.afterCommit(fn)`, migrations in `database/migrations/` with `lynd migrate`, `Db.transaction(() { … })`, or `await Db.transactionAsync(() async { … })`.
 - **Jobs and schedules**: `LynQueue.register('name', (job) async {...})`, `LynSchedule.call('name', '0 8 * * *', fn)`, `LynQueue.start()` and `LynSchedule.start()` in the bootstrap file, or `lynd queue:work --watch` and `lynd schedule:work`. With a database jobs outlive the process.
 - **Several processes**: `final redis = RedisRespClient.url('redis://…')`, then `Session.use(RedisSessions(redis))` (or `DatabaseSessions()`, the default in production with a database), `Live.useRedis(client: redis)`, `LynCache.use(RedisCacheStore(redis))`. `Live.push()` tells pages at once instead of when they ask.
 - **Mail**: `Mailer.send(MailMessage()..from(…)..to(…)..subject(…)..text(…)..attach('a.pdf', bytes))`.
@@ -79,12 +79,13 @@ LynNode Index() {                               // the page is the component nam
 
 ## Admin and permissions
 
-- `/_lyn/admin` (`"admin": true`, or `app.admin(ability: 'admin.access')` in the bootstrap file, which counts if there are both) collects functions marked `@Admin(group: 'Orders', label: 'All orders', view: 'table')`. Views: `table`, `stats`, `chart`, `log`, `detail`, `form`, `import`, `action`, `custom`. Changing roles needs `*` or `admin.rbac`, within the permissions one holds. The console asks for an item's `ability`, `@Auth` and `@Permission` too. API: `/_lyn/admin/api/` (header `X-Lyn-Admin: 1`). Production needs `ability`, `guard`, `authenticate` or `LYN_ADMIN_PASSWORD`.
+- `/_lyn/admin` (`"admin": true`, or `app.admin(ability: 'admin.access')` in the bootstrap file, which counts if there are both) collects functions marked `@Admin(group: 'Orders', label: 'All orders', view: 'table')`. Views: `table`, `stats`, `chart`, `log`, `detail`, `form`, `import`, `action`, `custom`. Changing roles needs `*` or `admin.rbac`, within the permissions one holds. The console asks for an item's `ability`, `@Auth` and `@Permission` too. API: `/_lyn/admin/api/` (header `X-Lyn-Admin: 1`). Functions named `adminX`, paths under `/api/admin/` and `@Auth` with an ability that has `admin` in it are listed without `@Admin` too. Production needs `ability`, `guard`, `authenticate` or `LYN_ADMIN_PASSWORD`; while developing an administrator of the `users` table signs in, with one click at `localhost`.
 - Permission Objects are the permission keys the app knows, from `<button permission="tasks.delete">`, `@Permission('tasks.delete')`, `isAllowed('tasks.delete')` (also `is_allowed`) and `Permissions.define(...)`. Roles and user groups: `Permissions.createRole('lead', 'Team lead', permissions: ['tasks.*'])`, `createUserGroup`, `assignRoleToGroup`, `addUserToGroup`, `assignRoleToUser`. `*` and `tasks.*` are wildcards, `a|b` means one of them.
 
 ## Guides
 
-- [Getting Started](https://raw.githubusercontent.com/lynjsx/lyn-dart/main/docs/getting-started.md): install, first page, layout, `lyn.json`, `.env`
+- [Getting Started](https://raw.githubusercontent.com/lynjsx/lyn-dart/main/docs/getting-started.md): install, first page, `.env`
+- [Project structure](https://raw.githubusercontent.com/lynjsx/lyn-dart/main/docs/project-structure.md): folders, `lyn.json`, `lynd new`
 - [Snippets](https://raw.githubusercontent.com/lynjsx/lyn-dart/main/docs/snippets.md): forms, search, dialog, tabs, theme, paging
 - [Command Line](https://raw.githubusercontent.com/lynjsx/lyn-dart/main/docs/cli.md): every `lynd` command, CI
 - [Components](https://raw.githubusercontent.com/lynjsx/lyn-dart/main/docs/components.md): markup, props, `state()`, events, server functions, `call()`
@@ -109,3 +110,4 @@ LynNode Index() {                               // the page is the component nam
 - [Testing](https://raw.githubusercontent.com/lynjsx/lyn-dart/main/docs/testing.md): `AppTester`
 - [Building and Deploying](https://raw.githubusercontent.com/lynjsx/lyn-dart/main/docs/building-and-deploying.md): binary, files to copy, production mode
 - [Limits](https://raw.githubusercontent.com/lynjsx/lyn-dart/main/docs/limits.md): what this version doesn't do
+- [Upgrading](https://raw.githubusercontent.com/lynjsx/lyn-dart/main/docs/upgrading.md): what changes for an existing app

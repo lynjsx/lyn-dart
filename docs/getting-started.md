@@ -30,14 +30,20 @@ Add the folder to `PATH` rather than linking the script from somewhere else: `bi
 
 ```bash
 lynd new hello
-# Created Lyn Dart (default) app in ./hello
-#   cd hello && lynd serve
+# Created "Hello" (default) in hello
+#   cd hello
+#   lynd migrate
+#   lynd serve
+# Sign in at /login with admin@example.com and the password "password" (only while developing).
 cd hello
+lynd migrate
 lynd serve
 # Lyn Dart dev server running at http://127.0.0.1:8080
 #   Lyn Studio:    http://127.0.0.1:8080/_lyn/studio
 #   Admin Console: http://127.0.0.1:8080/_lyn/admin
 ```
+
+`lynd new --minimal` leaves out the accounts, `--api` the pages: [New apps](cli.md#new-apps).
 
 Open `http://127.0.0.1:8080/`. `lynd serve` serves the app in the current folder, or in the one you name:
 
@@ -91,8 +97,8 @@ Save it and reload the page. What happens here:
 hello/
   lyn.json            configuration
   .env                secrets and settings of this machine (don't commit it)
-  bootstrap.dart      optional: runs once when the app starts
-  lib/                optional: plain Dart files
+  app/                plain Dart files; app/boot.dart runs once when the app starts
+  database/           the SQLite file, and migrations/
   public/             files served as they are: /app.css is public/app.css
   ui/
     api/              JSON endpoints (any folder name will do)
@@ -104,40 +110,27 @@ Every `.lynd` file under `ui/` belongs to the app, whatever its folder. Public f
 in all the others without an import. Names must therefore be unique: two components of one name are the error
 `Duplicate component name "Card"`.
 
-## Configuration: lyn.json
-
-| Key | Default | Meaning |
-| --- | --- | --- |
-| `title` | `Lyn Dart App` | `<title>` of pages that don't call `Page.title()` |
-| `ui` | `ui` | Folder with the `.lynd` files |
-| `pages` | the folder `pages` (or `Pages`) in `ui` | Folder whose files are pages; `false` turns file-based pages off |
-| `public` | `public` | Folder with static files |
-| `cache` | `.lyn-cache` | Folder for generated code. Don't commit it |
-| `navigation` | `spa` | `ssr`: links load pages normally. `spa`: they swap the page in place. See [Navigation](pages.md#navigation) |
-| `bootstrap` | none | A Dart file with `void bootstrap(LynApp app)`, for example `bootstrap.dart` |
-| `admin` | `false` | Mount the [admin console](admin.md) with its default settings |
-| `storage` | `storage` | Available as `app.config.storageDir` |
-
-`migrations`, `services` and `dev` are read too, but `lynd serve` makes no use of them. Other keys are ignored.
+`lyn.json` names these folders, the database, the port and how links load pages. [Project structure](project-structure.md) has every key with its
+default.
 
 ## The bootstrap file
 
-Connections, channels, jobs and middleware are set up in one Dart file, which runs before the first request:
+Channels, jobs, sign-in and middleware are set up in one Dart file, which runs before the first request:
 
 ```dart
-// bootstrap.dart
+// app/boot.dart
 import 'package:lyn_dart/lyn_dart.dart';
 
 void bootstrap(LynApp app) {
-  Db.connect('sqlite:${app.config.root}/data.sqlite');
   Live.allow('table:notes');
 }
 ```
 
-Name it in `lyn.json` (`"bootstrap": "bootstrap.dart"`). `app.config.root` is the app's folder: use it for paths, so the app works
-from any working directory. `bootstrap` can't be `async`.
+The database is the SQLite file that `lyn.json` names (`"database": "database/app.sqlite"`), or another one that you
+[connect](database.md#connecting) here. `app.config.root` is the app's folder: use it for paths, so the app works from any working directory.
+`bootstrap` can't be `async`.
 
-Changing this file, or a file in `lib/`, starts the app again, like a change in a `.lynd` file (see [Hot Reloading](hot-reloading.md)).
+Changing this file, or another one in `app/`, starts the app again, like a change in a `.lynd` file (see [Hot Reloading](hot-reloading.md)).
 
 ## Environment variables
 
@@ -166,37 +159,37 @@ line.
 | `SESSION_SECURE_COOKIE` | `false` or `true` overrides when the session cookie is `Secure` |
 | `LYN_TRUSTED_PROXIES` | Proxies whose `X-Forwarded-For` is believed, as addresses or CIDR ranges, separated by commas |
 | `LYN_STUDIO_HOSTS` | More host names [Studio](studio.md) answers to |
-| `LYN_ADMIN_USER`, `LYN_ADMIN_PASSWORD`, `LYN_ADMIN_PASSWORD_HASH`, `LYN_ADMIN_HOSTS` | [Admin console](admin.md#signing-in) |
+| `LYN_ADMIN_USER` or `LYN_ADMIN_EMAIL`, `LYN_ADMIN_PASSWORD`, `LYN_ADMIN_PASSWORD_HASH`, `LYN_ADMIN_HOSTS` | [Admin console](admin.md#signing-in) |
 | `LYN_SERVICE`, `LYN_SPLIT_SERVICES`, `INTERNAL_SERVICE_KEY`, `LYN_SERVICE_SIGNING_KEY`, `LYN_SERVICE_PUBLIC_KEYS` | [Microservices](microservices.md) |
 
 ## Plain Dart files
 
-Code that has no markup can live in `lib/`. A `.lynd` file imports it by a path that starts at the generated code, three folders
+Code that has no markup can live in `app/`. A `.lynd` file imports it by a path that starts at the generated code, three folders
 below the app:
 
 ```dart
-// lib/prices.dart
+// app/prices.dart
 String money(int cents) => '\$${(cents / 100).toStringAsFixed(2)}';
 ```
 
 ```dart
 // ui/pages/shop.lynd
-import '../../../lib/prices.dart';
+import '../../../app/prices.dart';
 
 LynNode Shop() {
   return (<p>Tea: {money(450)}</p>);
 }
 ```
 
-The path is `../../../lib/…` in every `.lynd` file, also in one in a subfolder. `bootstrap.dart` imports with normal relative paths
-(`import 'lib/prices.dart';`). `dart:` libraries and `package:lyn_dart/lyn_dart.dart` (which `.lynd` files have already) work
+The path is `../../../app/…` in every `.lynd` file, also in one in a subfolder. Files in `app/` import each other with normal relative paths
+(`import 'prices.dart';`). `dart:` libraries and `package:lyn_dart/lyn_dart.dart` (which `.lynd` files have already) work
 everywhere; other packages don't work with `lynd serve` (see [Limits](limits.md#packages)).
 
 ## Checking the code
 
 ```bash
 lynd check
-# ✓ Checked 2 .lynd file(s) — 0 errors.
+# ✓ Checked 5 .lynd file(s) — 0 errors.
 dart analyze .lyn-cache/gen/b1
 # No issues found!
 ```
@@ -204,7 +197,7 @@ dart analyze .lyn-cache/gen/b1
 `lynd check` finds mistakes in markup, and code that the browser can't run. The second command finds mistakes in the Dart code, which
 `lynd check` doesn't look at. Run both in CI ([CLI](cli.md#checking-in-ci)).
 
-For errors and completion in `bootstrap.dart` and `lib/` in your editor, give the app a `pubspec.yaml` and run `dart pub get`:
+For errors and completion in `app/` in your editor, give the app a `pubspec.yaml` and run `dart pub get`:
 
 ```yaml
 name: hello
@@ -220,6 +213,7 @@ dependencies:
 
 - [Components](components.md): state, handlers, server functions
 - [Pages](pages.md): URLs, layouts, navigation
+- [Project structure](project-structure.md): folders and `lyn.json`
 - [Snippets](snippets.md): short recipes to copy
 - [Building and Deploying](building-and-deploying.md)
 - [Limits](limits.md): what this version doesn't do

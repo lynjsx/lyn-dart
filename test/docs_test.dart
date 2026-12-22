@@ -133,11 +133,10 @@ List<_Project> _projectsOf(String markdown) {
 void _buildProject(String dir, _Project project, StringBuffer js, List<String> problems) {
   _write('$dir/lyn.json', jsonEncode({
     'cache': 'lyn-cache', // (the analyzer skips folders whose names start with a dot)
-    if (project.files.containsKey('bootstrap.dart')) 'bootstrap': 'bootstrap.dart',
   }));
   project.files.forEach((path, code) {
     // (the project has to load: its bootstrap file is there before it is written again below)
-    if (path.endsWith('.lynd') || path == 'bootstrap.dart') _write('$dir/$path', code);
+    if (path.endsWith('.lynd') || path == 'app/boot.dart') _write('$dir/$path', code);
   });
   if (!project.files.keys.any((path) => path.endsWith('.lynd'))) {
     _write('$dir/ui/pages/index.lynd', 'LynNode Index() => (<p>Hello</p>);\n');
@@ -157,7 +156,7 @@ void _buildProject(String dir, _Project project, StringBuffer js, List<String> p
   project.files.forEach((path, code) {
     if (!path.endsWith('.dart')) return;
     _write('$dir/$path', code.replaceAll('.lyn-cache/gen/b1/', 'lyn-cache/gen/$bundle/'));
-    if (path.startsWith('lib/')) libs.add("import '$path';");
+    if (path.startsWith('app/') && path != 'app/boot.dart') libs.add("import '$path';");
   });
   if (project.fragments.isNotEmpty) {
     _write('$dir/fragments.dart', [

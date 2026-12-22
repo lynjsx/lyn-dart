@@ -1,0 +1,132 @@
+# Project structure and lyn.json
+
+Every Lyn port (PHP, Go, Python, Ruby, Dart and the rest) uses the same project layout and the same `lyn.json` keys, so a Lyn app looks the same
+whatever language runs it. Only the code entry and the module syntax change. In lyn-dart the code entry is `app/boot.dart`.
+
+## The layout
+
+`lynd new my-app` creates:
+
+```text
+my-app/
+├── lyn.json              the project's settings (below)
+├── .env                  APP_NAME, APP_ENV, APP_KEY (random); never committed
+├── .env.example          the same without the key, to commit
+├── .gitignore            .env, the cache, the database, storage/
+├── ui/
+│   ├── pages/            pages: ui/pages/index.lynd is /, ui/pages/layout.lynd wraps them
+│   └── components/       components the pages use
+├── public/               static files (images, CSS, favicon), served as they are
+├── database/
+│   ├── app.sqlite        the default SQLite database (made on first use, not committed)
+│   └── migrations/       migrations, run in the order of their file names
+└── app/                  plain Dart code, with the bootstrap: app/boot.dart
+```
+
+Other folders under `ui/` are yours: `ui/api/` for JSON endpoints, `ui/billing/` for a team's feature. Every `.lynd` file under a source folder
+belongs to the app, and what it declares can be used in all the others without an import. A Dart file in `app/` is
+[imported](getting-started.md#plain-dart-files).
+
+## lyn.json
+
+```json
+{
+  "name": "My App",
+  "sources": ["ui"],
+  "pages": "ui/pages",
+  "components": "ui/components",
+  "public": "public",
+  "cache": ".lyn-cache",
+  "navigation": "spa",
+  "bootstrap": "app/boot.dart",
+  "database": "database/app.sqlite",
+  "migrations": "database/migrations",
+  "port": 8080
+}
+```
+
+Every key may be left out; the default is used then, as it is for `null`. `lynd new` writes them all, so they are easy to find and change. Paths
+start at the folder of `lyn.json`; absolute ones work too.
+
+| Key | Meaning | Default |
+| --- | --- | --- |
+| `name` | The app's name: `<title>` of pages that set none, and the Admin Console's title (`<name> Admin`) | none (`Lyn Dart App`, `Lyn Admin`) |
+| `sources` | The source folders. Dart has no namespaces, so a list is all it needs; of an object, as other ports write it (`{"ui": "App\\Ui"}`), the keys are the folders | `["ui"]` |
+| `pages` | The pages folder; `false` for none (`@Route` still works) | `pages` in the first source folder |
+| `components` | Where `lynd make`, `ui:add`, Studio and the [remote components](ui-components.md#components-from-a-repository) put components | `components` in the first source folder |
+| `public` | Static files, served as they are, but never files whose names start with a dot. A folder of its own | `public` |
+| `cache` | Generated code, sessions while developing, the file cache | `.lyn-cache` |
+| `navigation` | `"spa"`: links swap the page in place and keep shared layouts; `"mpa"`: every link loads a whole page. See [Navigation](pages.md#navigation) | `"spa"` |
+| `bootstrap` | The Dart file that runs before the first request: connections, sign-in, jobs. See [below](#the-bootstrap-file) | `app/boot.dart` when that file exists |
+| `database` | The default SQLite database, or `":memory:"`: used when the bootstrap file connects none. Opened by the first query | none |
+| `migrations` | The migrations folder: `lynd migrate`, `make:migration`, Studio | `database/migrations` |
+| `port` | The port of `lynd serve` unless `--port` is given, and of the built program without `PORT` | `8080` |
+
+lyn-dart also reads:
+
+| Key | Meaning | Default |
+| --- | --- | --- |
+| `admin` | `true`: the [admin console](admin.md) with its default settings, also in production | `false` |
+| `storage` | Available as `app.config.storageDir` | `storage` |
+| `dev`, `services` | Development mode for code that loads the settings itself, and addresses of [microservices](microservices.md). `lynd serve` decides both by itself | |
+
+A key that lyn-dart doesn't know is ignored. A value of the wrong kind (`"port": "http"`) is named in the terminal, its default is used, the rest of
+the file still counts, and `lynd check` and `lynd build` fail with it. A file that isn't a JSON object stops every command, and so does a wrong
+`sources` or `bootstrap`: without the bootstrap file an app would run without its rules. Windows line endings and a byte order mark are fine.
+
+In Dart, `app.config` has them: `name`, `port`, `databaseFile`, `migrationsDir`, `componentsDir`, `pagesDir`, `publicDir`, `cacheDir`,
+`navigation`.
+
+## The bootstrap file
+
+```dart
+// app/boot.dart
+import 'package:lyn_dart/lyn_dart.dart';
+
+void bootstrap(LynApp app) {
+  Live.allow('table:notes');
+}
+```
+
+It can't be `async`. Its database is the one of `lyn.json`, unless it calls `Db.connect(...)` itself.
+
+## Folder names and case
+
+The standard folders are lowercase. Projects with `ui/Pages` or `ui/Components` keep working: the folder's name is taken as it is on disk. Page files
+are lowercase (`ui/pages/index.lynd`), component files have their component's name (`ui/components/Counter.lynd`).
+
+## What `lynd new` writes
+
+| Preset | `ui/` | Other |
+| --- | --- | --- |
+| (default) | layout, home, `/login`, `/dashboard`, `<Counter>` | A `users` table with one account, sign-in |
+| `--minimal` | layout, home, `<Counter>` | No database code (`database` still works) |
+| `--api` | `ui/api/health.lynd`, `ui/api/items.lynd` | An `items` table |
+| `--saas` | the default ones, `/projects` | `users` and `projects` tables, `app/models/project.dart` |
+
+The app's name comes from its folder: `lynd new my-shop` names it "My Shop". The folder may exist when it is empty, or has only `.git`,
+`.gitignore`, `README.md` and `LICENSE`; nothing in it is written over. After `lynd migrate` you sign in at `/login` with `admin@example.com` and
+the password `password`. That account is made while developing only.
+
+## Older projects
+
+Projects made before this layout keep working unchanged:
+
+- `"title"` and `"ui"` are read as `"name"` and `"sources"`, and `"ssr"` as `"mpa"`.
+- `migrations/` is used while there is no `database/migrations/`.
+- `bootstrap.dart` is found when `lyn.json` names it, and Dart files in `lib/` are watched and imported as before.
+
+The old names are said once at the start:
+
+```text
+lyn.json: "ui" is now "sources": ["ui"], the folder migrations/ is now database/migrations/, "title" is now "name"
+```
+
+To move to the standard layout:
+
+1. `mkdir -p app database && git mv bootstrap.dart app/boot.dart`, move `lib/` to `app/` and `migrations/` to `database/migrations/`, and correct the
+   imports: `../../../lib/x.dart` in a `.lynd` file is now `../../../app/x.dart`.
+2. Rename the keys, and take `"bootstrap": "bootstrap.dart"` out or set it to `app/boot.dart`.
+3. Name the SQLite file in `"database"`, where it is now, and take `Db.connect(...)` out of the bootstrap file.
+
+The examples in `examples/` have this layout. What else changed is in [Upgrading](upgrading.md).

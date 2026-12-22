@@ -7,7 +7,8 @@ The guides for Lyn Dart 0.5.1. New here? Read [Getting Started](getting-started.
 
 | Guide | About |
 | --- | --- |
-| [Getting Started](getting-started.md) | Install, a first page, project layout, `lyn.json`, `.env` |
+| [Getting Started](getting-started.md) | Install, a first page, `.env` |
+| [Project structure](project-structure.md) | Folders, every key of `lyn.json`, what `lynd new` writes |
 | [Snippets](snippets.md) | Short recipes to copy |
 | [Command Line](cli.md) | Every `lynd` command, and checks for CI |
 
@@ -19,7 +20,7 @@ The guides for Lyn Dart 0.5.1. New here? Read [Getting Started](getting-started.
 | [Pages, Layouts and Navigation](pages.md) | URLs, parameters, titles, layouts, 404 |
 | [Shared Context](context.md) | State that several components share; layers |
 | [Dart in the Browser](browser-stdlib.md) | What handlers and changing markup can use |
-| [UI Components](ui-components.md) | `Pagination`, `CrudPanel`, `DataTable`, `VirtualList` |
+| [UI Components](ui-components.md) | `Pagination`, `CrudPanel`, `DataTable`, `VirtualList`, components from GitHub |
 
 ## Server
 
@@ -52,3 +53,4 @@ The guides for Lyn Dart 0.5.1. New here? Read [Getting Started](getting-started.
 | [Testing](testing.md) | `AppTester`, `BrowserSession` |
 | [Building and Deploying](building-and-deploying.md) | One binary, what to copy, production mode |
 | [Limits](limits.md) | What this version doesn't do |
+| [Upgrading](upgrading.md) | What changes for an existing app |

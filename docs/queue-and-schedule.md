@@ -5,7 +5,7 @@
 A job runs after the answer has been sent, so the visitor doesn't wait. Register the jobs and run the queue in the bootstrap file:
 
 ```dart
-// bootstrap.dart
+// app/boot.dart
 import 'package:lyn_dart/lyn_dart.dart';
 
 void bootstrap(LynApp app) {
@@ -110,7 +110,7 @@ In the page, `LynQueue.isOwner(id, userId)` answers the same question.
 ## Schedules
 
 ```dart
-// lib/schedule.dart
+// app/schedule.dart
 import 'package:lyn_dart/lyn_dart.dart';
 
 void startSchedule() {

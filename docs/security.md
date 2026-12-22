@@ -49,7 +49,7 @@ Set on every response that doesn't have them already:
 Change them in the bootstrap file. An empty value leaves a header out:
 
 ```dart
-// bootstrap.dart
+// app/boot.dart
 import 'package:lyn_dart/lyn_dart.dart';
 
 void bootstrap(LynApp app) {

@@ -7,11 +7,10 @@ database for what may change meanwhile, such as a role. For passwords,
 tell `Auth` how to find the user, in the bootstrap file:
 
 ```dart
-// bootstrap.dart
+// app/boot.dart
 import 'package:lyn_dart/lyn_dart.dart';
 
 void bootstrap(LynApp app) {
-  Db.connect('sqlite:${app.config.root}/data.sqlite');
   Schema.create('users', (t) {
     t.id();
     t.string('email').unique();
@@ -281,7 +280,7 @@ GitHub, Google, Discord and Microsoft are built in: `registerGitHub`, `registerG
 `registerProvider(OAuthProviderConfig(…))` takes any other OpenID Connect provider.
 
 ```dart
-// lib/oauth.dart
+// app/oauth.dart
 import 'package:lyn_dart/lyn_dart.dart';
 
 void setUpOAuth() {
@@ -321,7 +320,7 @@ Middleware sees every request and response except those of Studio and hot reload
 the outermost:
 
 ```dart
-// lib/middleware.dart
+// app/middleware.dart
 import 'package:lyn_dart/lyn_dart.dart';
 
 class RequireSignIn implements LynMiddleware {

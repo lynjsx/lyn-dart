@@ -3,11 +3,10 @@
 `live()` is state that follows the server: when something changes there, every page that shows it is brought up to date.
 
 ```dart
-// bootstrap.dart
+// app/boot.dart
 import 'package:lyn_dart/lyn_dart.dart';
 
 void bootstrap(LynApp app) {
-  Db.connect('sqlite:${app.config.root}/data.sqlite');
   Schema.create('messages', (t) { t.id(); t.string('body'); });
   Live.allow('table:messages');
   Live.allow('chat');

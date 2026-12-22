@@ -98,9 +98,20 @@ lynd ui:crud Product name,price
 ```
 
 This writes a page `/product` with a form and a table: add, edit and delete rows with the fields you name. The rows are only in the page, so it is
-a draft to look at. It replaces a file of the same name.
+a draft to look at.
 
 For a page that keeps its rows in the database, with the migration, use [`lynd make:crud`](cli.md#a-page-for-a-table).
+
+## Components from a repository
+
+[Studio](studio.md)'s tab *UI & Generator* lists the components of a repository on GitHub, [`lynjsx/dart-components`](https://github.com/lynjsx/dart-components)
+unless you name another one, with their source, documents and a demo. **Install** puts one into your components folder.
+
+- What you install is the commit you looked at, not whatever the branch has by then. `lyn-ui.lock.json` keeps the repository, the commit and a SHA-256 of
+  each. Commit that file.
+- It is installed only if your app compiles with it, and an existing file is kept unless you say otherwise.
+- The demo runs in a process of its own, without your `.env`, database and files, in a frame that can't reach Studio.
+- A component runs on your server with all rights of your app. Read its source before you install it.
 
 ## Sharing components
 
@@ -114,18 +125,20 @@ lynd ui:install price.json
 
 ```json
 {
-  "format": "lyn-dart-ui-bundle/v1",
+  "schema": "lyn-ui/v1",
   "name": "Price",
-  "fileName": "Price.lynd",
+  "version": "1.0.0",
+  "components": ["Price"],
   "source": "LynNode Price(...) ..."
 }
 ```
 
-`ui:install` replaces a file of the same name without asking. A component runs on your server: read a bundle's source before you install it.
+`requires` names other components and functions of your app that it uses. `ui:install` checks that your app compiles with it, and keeps a file that
+is there unless you add `--force`. Read a bundle's source before you install it.
 
 | Command | |
 | --- | --- |
 | `lynd ui:list` | The four components |
 | `lynd ui:add <Name> [--dir DIR] [--force]` | Copy one. `--force` replaces yours |
-| `lynd ui:crud <Name> [fields] [--dir DIR]` | Write a page |
-| `lynd ui:export <file>`, `lynd ui:install <bundle> [--dir DIR]` | |
+| `lynd ui:crud <Name> [fields] [--dir DIR] [--force]` | Write a page |
+| `lynd ui:export <file>`, `lynd ui:install <bundle> [--dir DIR] [--force]` | |

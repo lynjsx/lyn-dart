@@ -62,7 +62,7 @@ After a failed validation `up.error` is `Validation failed`; `call()` doesn't gi
 A disk is a place for files. Register them in the bootstrap file:
 
 ```dart
-// bootstrap.dart
+// app/boot.dart
 import 'package:lyn_dart/lyn_dart.dart';
 
 void bootstrap(LynApp app) {

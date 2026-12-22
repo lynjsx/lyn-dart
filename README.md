@@ -12,11 +12,10 @@ Lyn Dart belongs to the [LynJSX](https://lynjsx.com) family, with the same ideas
 ## An example
 
 ```dart
-// bootstrap.dart
+// app/boot.dart
 import 'package:lyn_dart/lyn_dart.dart';
 
 void bootstrap(LynApp app) {
-  Db.connect('sqlite:${app.config.root}/notes.sqlite');
   Schema.create('notes', (t) {
     t.id();
     t.string('body', 140);
@@ -64,7 +63,7 @@ LynNode Index() {
 ```
 
 ```json
-{ "title": "Notes", "bootstrap": "bootstrap.dart" }
+{ "name": "Notes", "database": "database/app.sqlite" }
 ```
 
 - `listNotes` and `addNote` run on the server. The handler calls `addNote` as if it were local.
@@ -79,6 +78,7 @@ cd lyn-dart && dart pub get
 export PATH="$PWD/bin:$PATH"
 
 cd .. && lynd new hello && cd hello
+lynd migrate
 lynd serve                # http://127.0.0.1:8080
 ```
 
@@ -113,7 +113,7 @@ lynd serve examples/kanban --port 8764
 
 ## Documentation
 
-- Start: [Getting Started](docs/getting-started.md), [Snippets](docs/snippets.md), [Command Line](docs/cli.md)
+- Start: [Getting Started](docs/getting-started.md), [Project structure](docs/project-structure.md), [Snippets](docs/snippets.md), [Command Line](docs/cli.md)
 - Pages and components: [Components](docs/components.md), [Pages, Layouts and Navigation](docs/pages.md), [Shared Context](docs/context.md),
   [Dart in the Browser](docs/browser-stdlib.md), [UI Components](docs/ui-components.md)
 - Server: [JSON Endpoints and Validation](docs/endpoints.md), [Database](docs/database.md), [Cache](docs/cache.md),
@@ -122,7 +122,8 @@ lynd serve examples/kanban --port 8764
 - Live and background: [Live Updates](docs/live.md), [Jobs and Schedules](docs/queue-and-schedule.md),
   [Microservices](docs/microservices.md)
 - Working with it: [Hot Reloading](docs/hot-reloading.md), [Lyn Studio](docs/studio.md), [Editors](docs/editors.md),
-  [Testing](docs/testing.md), [Building and Deploying](docs/building-and-deploying.md), [Limits](docs/limits.md)
+  [Testing](docs/testing.md), [Building and Deploying](docs/building-and-deploying.md), [Limits](docs/limits.md),
+  [Upgrading](docs/upgrading.md)
 
 For AI assistants there is [llms.txt](llms.txt).
 

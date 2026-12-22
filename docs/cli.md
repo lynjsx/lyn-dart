@@ -8,16 +8,16 @@ another one as an argument, or with `--dir`; the others with `--dir`.
 | Command | Does |
 | --- | --- |
 | `lynd new <name> [--minimal\|--api\|--saas]` | Makes an app. See [below](#new-apps) |
-| `lynd serve [dir] [--port 8080] [--host 127.0.0.1] [--admin] [--service NAME]` | Runs the app and [compiles it again](hot-reloading.md) when a file changes |
+| `lynd serve [dir] [--port N] [--host 127.0.0.1] [--admin] [--service NAME]` | Runs the app and [compiles it again](hot-reloading.md) when a file changes. The port is `lyn.json`'s, or 8080 |
 | `lynd serve --split [--replicas N]` | The same, with each [service](microservices.md) in a process of its own |
 | `lynd check [dir]` | Finds mistakes in markup, and code that the browser can't run |
 | `lynd build [dir]` | Writes the app as Dart code, for [a binary](building-and-deploying.md) and [tests](testing.md). `lynd compile` is the same |
 | `lynd build --exe [--out dist] [--target-os linux --target-arch x64]` | Makes [a folder for the server](building-and-deploying.md): program, scripts and static files |
 | `lynd list [dir]` | Shows pages, endpoints, server functions and permissions |
 | `lynd make <Component>`, `lynd make:page <name>` | Writes `ui/components/<Component>.lynd` or `ui/pages/<name>.lynd`. An existing file is kept, here and below |
-| `lynd make:crud <Name> [field:type …] [--auth] [--force]` | Writes a [page for a table](#a-page-for-a-table), and the migration |
-| `lynd make:model <Name>` | Writes a [model](database.md#models) to `lib/models/` |
-| `lynd make:migration <name>` | Writes a [migration](database.md#migrations) to `migrations/` |
+| `lynd make:crud <Name> [field:type …] [--auth] [--virtual] [--force]` | Writes a [page for a table](#a-page-for-a-table), and the migration |
+| `lynd make:model <Name>` | Writes a [model](database.md#models) to `app/models/` |
+| `lynd make:migration <name>` | Writes a [migration](database.md#migrations) to `database/migrations/` |
 | `lynd ui:list`, `ui:add`, `ui:crud`, `ui:export`, `ui:install` | [UI components](ui-components.md) |
 | `lynd split:plan [--replicas N]`, `lynd service:keygen [name]` | [Microservices](microservices.md) |
 | `lynd lsp` | The [language server](editors.md) |
@@ -54,7 +54,7 @@ lynd serve examples/kanban --port 8764
 ```bash
 lynd make:crud Product title price:float 'note:text?' active:bool --auth
 # Created /app/ui/pages/products.lynd
-# Created /app/migrations/1797654321000_create_products.dart
+# Created /app/database/migrations/1797654321000_create_products.dart
 lynd migrate
 ```
 
@@ -69,22 +69,26 @@ is yours to change.
 | `bool` | A checkbox | `boolean` |
 | `date` | A date, kept as `2026-12-19` | `string` |
 
-A `?` at the end lets a field be empty. Put quotes around it, because many shells read `?` themselves. **Without `--auth` everyone who can open the app
+A `?` at the end lets a field be empty. Put quotes around it, because many shells read `?` themselves. With `--virtual` the page shows a long list by its visible rows
+only, instead of pages. [Studio](studio.md) makes the same page for a table that exists already.
+
+**Without `--auth` everyone who can open the app
 can change the rows.** Existing files are kept unless you add `--force`.
 
 ## New apps
 
-`lynd new shop` writes `shop/` with `lyn.json`, `.env` (with a fresh `APP_KEY`), `.env.example`, and `ui/pages/index.lynd`.
+`lynd new shop` writes `shop/` in the [standard layout](project-structure.md), with every key of `lyn.json`, `.env` (with a fresh `APP_KEY`),
+`.env.example` and `.gitignore`.
 
-| Option | Difference |
+| Option | The app has |
 | --- | --- |
-| none, or `--saas` | The home page has a counter and a form that calls the server. The admin console is on |
-| `--minimal` | The same page, admin console off |
-| `--api` | An endpoint `/api/health` and a page that mentions it. Admin console off |
+| none | A layout, a home page, sign-in at `/login` with a `users` table, and `/dashboard` for who is signed in |
+| `--minimal` | A layout and a home page |
+| `--api` | Endpoints `/api/health` and `/api/items`, with a table, and no pages |
+| `--saas` | The same as without an option, and `/projects`, where each user has their own |
 
-A folder that exists must be empty: `Target directory "shop" already exists and is not empty.`
-
-No `.gitignore` is written. Yours should have `.env`, `.lyn-cache/`, and the database.
+Run `lynd migrate` before the first `lynd serve`. A folder that exists must be empty, but for `.git`, `.gitignore`, `README.md` and `LICENSE`:
+`The folder "shop" exists already and is not empty. Name another one.`
 
 ## Checking in CI
 

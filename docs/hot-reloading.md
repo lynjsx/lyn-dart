@@ -5,7 +5,7 @@ their state, the values of `context()` and the scroll position.
 
 | Change | What happens |
 | --- | --- |
-| `.lynd` files, `bootstrap.dart`, Dart files in `lib/` and `migrations/`, `lyn.json`, `.env` | The app is compiled and started again, and open pages are updated in place |
+| `.lynd` files, Dart files in `app/`, `lib/` and the migrations folder, the bootstrap file, `lyn.json`, `.env` | The app is compiled and started again, and open pages are updated in place |
 | Stylesheets in `public/` | Only the stylesheets are loaded again |
 | Other files in `public/` | Served at once. Reload the page |
 
@@ -43,6 +43,6 @@ An exception while a page renders is shown as a page with the stack trace.
 Pages listen to `/_lyn/hmr`, a stream of server-sent events, or ask it twice a second when a proxy in between doesn't pass streams on.
 `__lyn.hmrMode()` in the console says `push` or `poll`. After an update, `document` gets the event `lyn:hot`.
 
-The address answers this computer only. With `APP_ENV=production` nothing is watched, and it is a 404. An app that listens by itself
+The address answers [this computer only](studio.md#who-can-open-it), also through tunnels and proxies. With `APP_ENV=production` nothing is watched, and it is a 404. An app that listens by itself
 ([Building](building-and-deploying.md)) can call `app.hot()` in development, which updates stylesheets; its code changes only when you start it
 again.

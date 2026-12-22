@@ -4,18 +4,17 @@ Lyn Dart talks to SQLite directly through `dart:ffi`. There is a query builder, 
 All calls are synchronous: no `await`.
 
 ```dart
-// bootstrap.dart
+// app/boot.dart
 import 'package:lyn_dart/lyn_dart.dart';
-import 'lib/notes.dart';
+import 'notes.dart';
 
 void bootstrap(LynApp app) {
-  Db.connect('sqlite:${app.config.root}/data.sqlite');
   Migrator(migrations).run();
 }
 ```
 
 ```dart
-// lib/notes.dart
+// app/notes.dart
 import 'package:lyn_dart/lyn_dart.dart';
 
 final migrations = [
@@ -58,13 +57,16 @@ To update other visitors' pages as well, see [Live Updates](live.md).
 
 ## Connecting
 
-`Db.connect('sqlite:/path/to/file.sqlite')` opens or creates the file. `sqlite::memory:` is a database in memory, for tests. Use
-an absolute path (`app.config.root`), because the working directory may be another one. The connection has foreign keys on, waits up to
+The database is the SQLite file that [`lyn.json`](project-structure.md#lynjson) names: `"database": "database/app.sqlite"`. The first query opens it, or
+creates it.
+
+To choose it in code, call `Db.connect('sqlite:/path/to/file.sqlite')` in the bootstrap file; it then counts instead. `sqlite::memory:` is a database in memory, for
+tests. Use an absolute path (`app.config.root`), because the working directory may be another one. The connection has foreign keys on, waits up to
 5 seconds for a lock, and uses a write-ahead log (WAL) for files.
 
 A second database gets a name: `Db.connect('sqlite:$path', name: 'logs', isDefault: false)`, then `Db.table('events', 'logs')`.
 
-Without a connection: `No database connection "default" configured. Call Db.connect(...) first.`
+Without either: `No database connection "default" configured. Call Db.connect(...) first.`
 
 **SQLite is the only built-in driver.** The builder can write SQL for MySQL, PostgreSQL and SQL Server, but you must bring the
 driver: a class that implements `DbDriver` (`dialect`, `select`, `execute`, `lastInsertId`, `close`, all synchronous), given to
@@ -221,13 +223,13 @@ A migration has a name, an `up` and a `down`. Make one, and change what it does:
 
 ```bash
 lynd make:migration create_orders
-# Created migration -> /app/migrations/1797533855974_create_orders.dart
+# Created migration -> /app/database/migrations/1797533855974_create_orders.dart
 lynd migrate
 # Migrated 1797533855974_create_orders
 ```
 
 ```dart
-// migrations/1797533855974_create_orders.dart
+// database/migrations/1797533855974_create_orders.dart
 import 'package:lyn_dart/lyn_dart.dart';
 
 final migration = Migration(
@@ -252,7 +254,7 @@ final migration = Migration(
 | `lynd migrate:rollback` | Undoes the last batch |
 
 The commands start your app, so the bootstrap file must be able to run before the tables exist. Applied names are kept in the table
-`_lyn_migrations`. Every file in `migrations/` with a `final migration = …` counts.
+`_lyn_migrations`. Every file in `database/migrations/` with a `final migration = …` counts.
 
 In code, the same list is `app.migrations`: `Migrator(app.migrations).run()` in the bootstrap file applies them at every start. You can also keep
 them in a list of your own, as at the top of this page; `app.migrations.addAll(migrations)` makes it known to the commands.
@@ -264,7 +266,7 @@ Add new migrations to the end, and don't change one that has run somewhere.
 A model is a class for the rows of a table:
 
 ```dart
-// lib/models.dart
+// app/models.dart
 import 'package:lyn_dart/lyn_dart.dart';
 
 class Author extends Model {
@@ -342,7 +344,7 @@ print((post['author'] as Model)['name']);
 
 A name that isn't in `relations` is an error.
 
-`lynd make:model Post` writes `lib/models/post.dart` to start from. It replaces a file of the same name.
+`lynd make:model Post` writes `app/models/post.dart` to start from.
 
 ## In the profiler
 

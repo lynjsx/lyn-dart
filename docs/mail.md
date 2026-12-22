@@ -35,7 +35,7 @@ An address that isn't valid throws at once: `Malformed email address "bad"`. So 
 ## Attachments
 
 ```dart
-// lib/invoice.dart
+// app/invoice.dart
 import 'package:lyn_dart/lyn_dart.dart';
 
 Future<void> sendInvoice(String email, List<int> pdf) async {
@@ -57,7 +57,7 @@ message is kept in the database with its files, so send large ones as a link.
 Until you choose a transport, mail is kept in memory and goes nowhere, without a warning. Set one in the bootstrap file:
 
 ```dart
-// bootstrap.dart
+// app/boot.dart
 import 'package:lyn_dart/lyn_dart.dart';
 
 void bootstrap(LynApp app) {

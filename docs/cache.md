@@ -65,7 +65,7 @@ Live.useRedis(client: redis);
 Any command works. An error of Redis is a `RedisException`:
 
 ```dart
-// lib/visits.dart
+// app/visits.dart
 import 'package:lyn_dart/lyn_dart.dart';
 
 Future<int> countVisit(RedisRespClient redis) async {
