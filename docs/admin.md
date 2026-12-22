@@ -180,8 +180,8 @@ The sign-in page is at `/_lyn/admin/login`, and `/_lyn/admin` shows it to whom i
   `admin`, `super`, `superadmin`, `super_admin` or `owner`.
 
 The last case has a **quick sign-in** too: the page lists the administrators' accounts, and one click signs you in without the password. It works
-at your own computer, at `localhost`, and only while no password, guard, ability or authenticator is set. A session made that way ends as soon
-as it is used from elsewhere, or one of these is set.
+at your own computer, at `localhost`, and only while no password, guard, ability or authenticator is set. The same goes for a session made that
+way: it opens the console nowhere else, and ends when one of these is set.
 
 A session also ends when the account's password or role changes, or it is deleted, and when `LYN_ADMIN_PASSWORD` or the name in the environment
 changes. With `authenticate:` it lasts as long as the app's [session](auth-and-middleware.md#sessions).

@@ -7,6 +7,7 @@ import 'dart:io';
 import 'dart:typed_data';
 import 'package:lyn_dart/lyn_dart.dart';
 import 'harness.dart';
+import 'served.dart';
 
 const _json = {'content-type': 'application/json'};
 const _admin = {'x-lyn-admin': '1', 'content-type': 'application/json', 'host': 'localhost:8080'};
@@ -861,7 +862,7 @@ void bootstrap(LynApp app) {
       ]) {
         final dir = Directory.systemTemp.createTempSync('lyn_fixes_');
         _write(dir, files);
-        final served = await _Served.start(dir, 8776);
+        final served = await Served.start(dir, 8776);
         try {
           expect(await served.process.exitCode.timeout(const Duration(seconds: 30)), 1);
           await served.until(line, seconds: 1);
@@ -876,7 +877,7 @@ void bootstrap(LynApp app) {
       final dir = Directory.systemTemp.createTempSync('lyn_fixes_');
       _write(dir, {'ui/pages/index.lynd': 'LynNode Index() { return (<p>x</p>); }'});
       final other = await ServerSocket.bind('127.0.0.1', 8776);
-      final served = await _Served.start(dir, 8776);
+      final served = await Served.start(dir, 8776);
       try {
         expect(await served.process.exitCode.timeout(const Duration(seconds: 30)), 1);
         await served.until("Can't listen on 127.0.0.1:8776", seconds: 1);
@@ -904,7 +905,7 @@ void bootstrap(LynApp app) {
 @Route('/api/say') Dict say() { Live.publish('news', {'n': 1}); return {}; }
 """,
       });
-      final served = await _Served.start(dir, 8776);
+      final served = await Served.start(dir, 8776);
       try {
         await served.until('running at');
         await served.until('in a timer');
@@ -940,7 +941,7 @@ void bootstrap(LynApp app) {
         'ui/pages/index.lynd': page('first'),
       });
       void edit(String path, String code) => File('${dir.path}/$path').writeAsStringSync(code);
-      final served = await _Served.start(dir, 8776);
+      final served = await Served.start(dir, 8776);
       const html = {'accept': 'text/html'};
       try {
         await served.until('running at');
@@ -1617,7 +1618,7 @@ Dict reset(String token) =>
 LynNode Button() { var r = state(''); return (<button onClick={() { r = str(call('x')); }}>go</button>); }
 """,
       });
-      final served = await _Served.start(dir, 8776);
+      final served = await Served.start(dir, 8776);
       try {
         await served.until('running at');
         final (status, page) = await served.get('/order/7?token=QUERYTOKEN');
@@ -1672,50 +1673,6 @@ LynNode Button() { var r = state(''); return (<button onClick={() { r = str(call
 }
 
 Future<int> _lynd(List<String> args) async => (await Process.run('bin/lynd', args)).exitCode;
-
-/// `lynd serve` in a process of its own.
-class _Served {
-  final Process process;
-  final int port;
-  final StringBuffer output = StringBuffer();
-  final HttpClient client = HttpClient();
-  _Served._(this.process, this.port);
-
-  static Future<_Served> start(Directory dir, int port, {List<String> args = const [], Map<String, String> env = const {}}) async {
-    final served = _Served._(
-      await Process.start('bin/lynd', ['serve', '--dir', dir.path, '--port', '$port', ...args], environment: env),
-      port,
-    );
-    served.process.stdout.transform(utf8.decoder).listen(served.output.write);
-    served.process.stderr.transform(utf8.decoder).listen(served.output.write);
-    return served;
-  }
-
-  Future<void> until(String text, {int seconds = 20}) async {
-    for (var i = 0; i < seconds * 20; i++) {
-      if ('$output'.contains(text)) return;
-      await Future<void>.delayed(const Duration(milliseconds: 50));
-    }
-    throw TestFailure('never saw "$text" in:\n$output');
-  }
-
-  Future<HttpClientResponse> open(String path, [Map<String, String> headers = const {}]) async {
-    final req = await client.getUrl(Uri.parse('http://127.0.0.1:$port$path'));
-    headers.forEach(req.headers.set);
-    return req.close();
-  }
-
-  Future<(int, String)> get(String path, [Map<String, String> headers = const {}]) async {
-    final res = await open(path, headers);
-    return (res.statusCode, await utf8.decodeStream(res));
-  }
-
-  Future<void> stop() async {
-    client.close(force: true);
-    process.kill();
-    await process.exitCode;
-  }
-}
 
 class _User extends Model {
   @override

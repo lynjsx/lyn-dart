@@ -86,6 +86,10 @@ class LynProject {
   /// Where the nodes of one service remember used tokens together.
   String? replayDir;
   String? lastBundlePath;
+
+  /// How the folder of the generated code is named, before a number. A command that runs next to another one has a name of
+  /// its own ([ownBuild]), as each removes what was in its folder.
+  String _build = 'b';
   WorkerHost? _worker;
 
   LynProject(this.config);
@@ -688,12 +692,36 @@ class LynProject {
     return made;
   }
 
+  /// Builds into a folder that no other process uses, for a command that may run while others do; [removeBuild] removes it.
+  void ownBuild() {
+    _build = 'task$pid-';
+    final gen = Directory('${config.cacheDir}/gen');
+    if (!gen.existsSync()) return;
+    // (those of commands that were killed)
+    final old = DateTime.now().subtract(const Duration(days: 1));
+    for (final dir in gen.listSync(followLinks: false).whereType<Directory>()) {
+      if (dir.uri.pathSegments.lastWhere((s) => s.isNotEmpty).startsWith('task') && dir.statSync().modified.isBefore(old)) _remove(dir);
+    }
+  }
+
+  void removeBuild() {
+    if (lastBundlePath != null) _remove(File(lastBundlePath!).parent);
+  }
+
+  static void _remove(Directory dir) {
+    try {
+      dir.deleteSync(recursive: true);
+    } on FileSystemException {
+      // (another one removed it)
+    }
+  }
+
   /// Writes compiled `.dart` modules + `lyn_bundle.dart` + `lyn_worker.dart` + `package_config.json`.
   String _writeGeneratedBundle(int buildId) {
-    final genDir = Directory('${config.cacheDir}/gen/b$buildId');
+    final genDir = Directory('${config.cacheDir}/gen/$_build$buildId');
     if (genDir.existsSync()) genDir.deleteSync(recursive: true); // (of an earlier run)
     genDir.createSync(recursive: true);
-    final outdated = Directory('${config.cacheDir}/gen/b${buildId - 3}');
+    final outdated = Directory('${config.cacheDir}/gen/$_build${buildId - 3}');
     if (buildId > 3 && outdated.existsSync()) outdated.deleteSync(recursive: true);
 
     final modFiles = <String>[];
@@ -940,7 +968,13 @@ Future<void> main(List<String> args, SendPort replyTo) => runLynWorker(args, rep
         },
       ],
     };
-    cfgFile.writeAsStringSync(const JsonEncoder.withIndent('  ').convert(cfgJson), flush: true);
+    final text = const JsonEncoder.withIndent('  ').convert(cfgJson);
+    if (!cfgFile.existsSync() || cfgFile.readAsStringSync() != text) {
+      // At once, for another process may be reading it
+      File('${cfgFile.path}.$pid')
+        ..writeAsStringSync(text, flush: true)
+        ..renameSync(cfgFile.path);
+    }
     return cfgFile;
   }
 

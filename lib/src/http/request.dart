@@ -114,11 +114,15 @@ class LynRequest {
     var total = 0;
     await for (final chunk in req.cast<List<int>>()) {
       total += chunk.length;
-      if (total > maxUploadBytes) {
-        throw const HttpException(413, 'Payload Too Large');
+      if (total <= maxUploadBytes) {
+        builder.add(chunk);
+      } else if (builder.isNotEmpty) {
+        builder.clear();
       }
-      builder.add(chunk);
+      // Read on for a while: closing the connection on somebody who still sends would lose the answer that says why
+      if (total > 2 * maxUploadBytes) break;
     }
+    if (total > maxUploadBytes) throw const HttpException(413, 'Payload Too Large');
     final peer = req.connectionInfo?.remoteAddress.address ?? '';
     final proto = hdrs['x-forwarded-proto']?.toLowerCase();
     final https = req.requestedUri.scheme == 'https' ||

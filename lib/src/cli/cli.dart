@@ -379,7 +379,7 @@ class LynCli {
 
   /// Starts the app, without serving it, and runs the command in it.
   static Future<int> _cmdAppTask(List<String> args, StringSink out, StringSink err) async {
-    final project = LynProject(_config(_opt(args, '--dir') ?? Directory.current.path, err, dev: false));
+    final project = LynProject(_config(_opt(args, '--dir') ?? Directory.current.path, err, dev: false))..ownBuild();
     final report = project.compileAll();
     if (!report.ok) {
       for (final d in report.diagnostics) {
@@ -393,7 +393,9 @@ class LynCli {
       err.writeln(e);
       return 1;
     } finally {
-      project.dispose();
+      project
+        ..dispose()
+        ..removeBuild();
     }
   }
 
