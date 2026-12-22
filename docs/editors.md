@@ -52,11 +52,12 @@ grammar = "dart"
 ## Errors in Dart code
 
 The analyzer doesn't read `.lynd` files, but it reads the code made from them. When Lyn's compiler has nothing against the
-file, the language server compiles it with the rest of the app (with the text in the editor, saved or not) and runs
+file, the language server compiles it with the rest of the app (this file with the text in the editor, saved or not; the
+other files as they are on disk) and runs
 `dart analyze` on what the file became. Names that aren't declared, syntax errors such as a `+` with nothing after it,
 and type errors then show at their lines of the `.lynd` file: errors as errors, warnings as warnings. That takes about
 half a second, after you stop typing. Without a `dart` program (the one that runs `lynd`, or one on the `PATH`) only Lyn's
-own checks are made.
+own checks are made. When you close a file, what was shown for it goes.
 
 Code that runs in the browser (event handlers) becomes JavaScript, so the analyzer doesn't see it. To check the whole app
 at once, run this in a terminal, or as a task of your editor:
@@ -75,5 +76,5 @@ help from the editor.
 printf 'Content-Length: 58\r\n\r\n{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' | lynd lsp
 # Content-Length: …
 #
-# {"jsonrpc":"2.0","id":1,"result":{"capabilities":{…},"serverInfo":{"name":"lyn-dart-lsp","version":"0.4.0"}}}
+# {"jsonrpc":"2.0","id":1,"result":{"capabilities":{…},"serverInfo":{"name":"lyn-dart-lsp","version":"0.5.0"}}}
 ```
