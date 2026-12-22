@@ -605,8 +605,8 @@ class LynStudio {
           if (!own.contains(c['name']) && !Env.isSecretName('${c['name']}')) _crudField(c),
       ];
     }
-    final made = Crud(name, fields, auth: body['auth'] == true, table: exists ? name : null);
-    final files = made.write(config, overwrite: body['force'] == true, migration: !exists);
+    final made = Crud.of(name, fields, auth: body['auth'] == true);
+    final files = made.write(config, overwrite: body['force'] == true);
     return {
       'ok': true,
       'path': _relative(files.first),

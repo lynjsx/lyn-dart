@@ -93,17 +93,20 @@ class LynProject {
   factory LynProject.fromDir(String dir, {bool? dev, bool? admin, bool? studio}) =>
       LynProject(LynConfig.load(dir, dev: dev, admin: admin, studio: studio))..compileAll();
 
+  /// Where .lynd files are: the source folders, and the pages when they are elsewhere.
+  Iterable<String> get _folders => {...config.sourceDirs, if (config.pagesDir != null) config.pagesDir!, config.componentsDir};
+
+  bool _isSource(String path) =>
+      path.endsWith('.lynd') && _folders.any((d) => path.startsWith('${Directory(d).absolute.path}${Platform.pathSeparator}'));
+
   List<String> discoverLyndFiles() {
-    final ui = Directory(config.uiDir);
-    if (!ui.existsSync()) return const [];
-    final files = ui
-        .listSync(recursive: true, followLinks: false)
-        .whereType<File>()
-        .where((f) => f.path.endsWith('.lynd'))
-        .map((f) => f.absolute.path)
-        .toList()
-      ..sort();
-    return files;
+    final files = <String>{
+      for (final folder in _folders)
+        if (Directory(folder).existsSync())
+          for (final f in Directory(folder).listSync(recursive: true, followLinks: false))
+            if (f is File && f.path.endsWith('.lynd')) f.absolute.path,
+    };
+    return files.toList()..sort();
   }
 
   /// Compiles all `.lynd` files into `.lyn-cache/gen/` and discovers pages, layouts, endpoints,
@@ -120,16 +123,22 @@ class LynProject {
     adminFunctions.clear();
     _calledByBrowser.clear();
     discoveredPermissions.clear();
-    LynSourceMap.clear();
+    // Only looked at: what the running app has registered stays as it is
+    if (writeToCache) LynSourceMap.clear();
 
-    final uiPrefix = '${Directory(config.uiDir).absolute.path}${Platform.pathSeparator}';
     final paths = {
       ...discoverLyndFiles(),
       for (final p in sources.keys)
-        if (p.startsWith(uiPrefix) && p.endsWith('.lynd')) p,
+        if (_isSource(p)) p,
     }.toList()
       ..sort();
     final diags = <Map<String, dynamic>>[];
+    // Without it an app would run without its sign-in and access rules
+    final boot = config.bootstrap;
+    if (boot != null && !File(boot).existsSync()) {
+      diags.add(CompileError('There is no file ${_relPath(boot)}: "bootstrap" in lyn.json names it', '${config.root}${Platform.pathSeparator}lyn.json', 1, 1)
+          .toDiagnostic());
+    }
     final hashes = <String>[];
     final seq = ++_buildSeq;
     var fileIdx = 0;
@@ -166,7 +175,7 @@ class LynProject {
         );
         compiledFiles[absPath] = cf;
         hashes.add(cf.hash);
-        LynSourceMap.register('$cls.dart', absPath, _relPath(absPath), cf.lineMap);
+        if (writeToCache) LynSourceMap.register('$cls.dart', absPath, _relPath(absPath), cf.lineMap);
         for (final js in cf.jsComponents.values) {
           for (final m in RegExp(r'(?:__lyn\.callServer|__pe\.server)\("([A-Za-z_][A-Za-z0-9_]*)"').allMatches(js)) {
             calledAcrossProject.add(m.group(1)!);
@@ -180,10 +189,10 @@ class LynProject {
         // Register RBAC permissions discovered from JSX/annotations/isAllowed
         for (final key in cf.analysis.discoveredPermissions) {
           discoveredPermissions.add(key);
-          Permissions.define(key, source: _relPath(absPath));
+          if (writeToCache) Permissions.define(key, source: _relPath(absPath));
         }
         for (final comp in cf.analysis.components) {
-          for (final pa in comp.permissions) {
+          for (final pa in writeToCache ? comp.permissions : const <PermissionAnn>[]) {
             Permissions.define(
               pa.key,
               label: pa.label,
@@ -204,7 +213,7 @@ class LynProject {
         }
 
         for (final fn in cf.analysis.functions) {
-          for (final pa in fn.permissions) {
+          for (final pa in writeToCache ? fn.permissions : const <PermissionAnn>[]) {
             Permissions.define(
               pa.key,
               label: pa.label,
@@ -267,6 +276,28 @@ class LynProject {
     }
 
     return CheckReport(paths.length, diags);
+  }
+
+  /// What would be wrong in the project if the file [path] had this [source], and isn't wrong now. Nothing is written.
+  List<String> problemsWith(String path, String source) {
+    String text(Map<String, dynamic> d) => '${_relPath('${d['file']}')}:${d['line']}: ${d['message']}';
+    final before = LynProject(config);
+    final known = {for (final d in before.compileAll(writeToCache: false).diagnostics) text(d)};
+    final after = LynProject(config);
+    final report = after.compileAll(writeToCache: false, sources: {path: source});
+    final urls = {for (final p in before.pages) if (p.file != path) p.pattern: p.file};
+    return [
+      for (final d in report.diagnostics) if (!known.contains(text(d))) text(d),
+      for (final p in after.pages)
+        if (p.file == path && !p.isNotFound && urls.containsKey(p.pattern)) 'the URL ${p.pattern} is taken by ${_relPath(urls[p.pattern]!)}',
+      if (!after.compiledFiles.containsKey(path) && report.diagnostics.isEmpty) '${_relPath(path)} is in none of the source folders',
+    ];
+  }
+
+  /// Whether a .lynd file of the project has a component or function by this name.
+  bool has(String name) {
+    if (compiledFiles.isEmpty) compileAll(writeToCache: false);
+    return compiledFiles.values.any((c) => c.analysis.components.any((x) => x.name == name) || c.analysis.functions.any((x) => x.name == name));
   }
 
   void _discoverPagesAndLayouts() => _findPagesAndLayouts(
@@ -562,7 +593,7 @@ class LynProject {
         if (n is JsxElement) {
           if (n.isComponent && !components.containsKey(n.tag)) {
             diags.add(CompileError(
-              'Unknown component <${n.tag} /> (not defined in project ui/)',
+              'Unknown component <${n.tag} /> (no .lynd file of this app has it)',
               path,
               n.line,
               n.col,
@@ -786,7 +817,7 @@ class LynProject {
       final svcCode = fn.service != null ? 'ServiceAnn(${LynJson.quote(fn.service!.name)})' : 'null';
       final admCode = fn.admin != null ? _emitAdminAnn(fn.admin!) : 'null';
       sb.writeln(
-        '  app.rpc.registerFn(${LynJson.quote(fn.name)}, (args, named, req) => m_$cls.${fn.name}($callArgs), params: ${_paramsCode(fn.params)}, auth: ${_authCode(fn.auth)}, permissions: ${_permissionsCode(fn.permissions)}, rateLimits: ${_rateLimitsCode(fn.rateLimits)}, middlewares: ${middlewares(['$cls.${fn.name}'])}, service: $svcCode, ${serviceOnly ? 'serviceOnly: true, ' : ''}admin: $admCode, docSummary: ${LynJson.quote(fn.docSummary)});',
+        '  app.rpc.registerFn(${LynJson.quote(fn.name)}, (args, named, req) => m_$cls.${fn.name}($callArgs), params: ${_paramsCode(fn.params)}, auth: ${_authCode(fn.auth)}, permissions: ${_permissionsCode(fn.permissions)}, rateLimits: ${_rateLimitsCode(fn.rateLimits)}, middlewares: ${middlewares(['$cls.${fn.name}'])}, service: $svcCode, ${serviceOnly ? 'serviceOnly: true, ' : ''}admin: $admCode, docSummary: ${LynJson.dartQuote(fn.docSummary)}, ${_placeCode(cls, fn)}, callers: ${_literal(callersOf(fn.name))});',
       );
     }
 
@@ -800,7 +831,7 @@ class LynProject {
               ? 'm_$cls.${fn.name}(req)'
               : '(() { final a = EndpointArgs.bind(req, ${_paramsCode(fn.params)}); return m_$cls.${fn.name}(${_emitEndpointCallArgs(fn.params)}); })()');
       sb.writeln(
-        '  app.registerEndpoint(${LynJson.quote(fn.route!.path)}, ${LynJson.quote(fn.name)}, (req) => $epCall, methods: const [$methods], params: ${_paramsCode(fn.params)}, auth: ${_authCode(fn.auth)}, permissions: ${_permissionsCode(fn.permissions)}, rateLimits: ${_rateLimitsCode(fn.rateLimits)}, middlewares: ${middlewares(['$cls.${fn.name}'])}, admin: $admCode, docSummary: ${LynJson.quote(fn.docSummary)});',
+        '  app.registerEndpoint(${LynJson.quote(fn.route!.path)}, ${LynJson.quote(fn.name)}, (req) => $epCall, methods: const [$methods], params: ${_paramsCode(fn.params)}, auth: ${_authCode(fn.auth)}, permissions: ${_permissionsCode(fn.permissions)}, rateLimits: ${_rateLimitsCode(fn.rateLimits)}, middlewares: ${middlewares(['$cls.${fn.name}'])}, admin: $admCode, docSummary: ${LynJson.dartQuote(fn.docSummary)}, ${_placeCode(cls, fn)});',
       );
     }
 
@@ -810,7 +841,8 @@ class LynProject {
 
     sb.writeln('  if (!cfg.dev) Session.useDefault();');
     sb.writeln('  if (cfg.dev) { app.hot(); if (cfg.studio) app.studio(); }');
-    sb.writeln('  if (cfg.admin && app.adminInstance == null) { app.admin(allowLoopbackDev: cfg.dev || !Env.isProduction()); }');
+    // While developing the console is there for whoever sits at this computer; on a server the app turns it on
+    sb.writeln('  if ((cfg.admin || cfg.dev) && app.adminInstance == null) { app.admin(allowLoopbackDev: cfg.dev || !Env.isProduction()); }');
     sb.writeln('  return app;');
     sb.writeln('}');
 
@@ -829,6 +861,19 @@ Future<void> main(List<String> args, SendPort replyTo) => runLynWorker(args, rep
     _ensureCachePackageConfig();
     return bundlePath;
   }
+
+  /// Where [fn] is written, for Studio and the admin console.
+  String _placeCode(String className, FnDef fn) {
+    final file = compiledFiles.values.firstWhere((c) => c.className == className).file;
+    return 'file: ${_literal(_relPath(file))}, line: ${fn.line}';
+  }
+
+  /// The components whose browser code calls the server function [name].
+  List<String> callersOf(String name) => [
+        for (final cf in compiledFiles.values)
+          for (final MapEntry(key: component, value: js) in cf.jsComponents.entries)
+            if (js.contains('callServer("$name"') || js.contains('__pe.server("$name"')) component,
+      ];
 
   String _emitCallDispatchArgs(List<ParamDef> params) {
     final parts = <String>[];
@@ -931,7 +976,7 @@ Future<void> main(List<String> args, SendPort replyTo) => runLynWorker(args, rep
       }
     }
     if (lastBundlePath == null) {
-      throw WorkerStartException('There are no .lynd files in ${config.uiDir}.', StackTrace.empty);
+      throw WorkerStartException('There are no .lynd files in ${config.sourceDirs.join(', ')}.', StackTrace.empty);
     }
     final workerUri = Uri.file(
       '${File(lastBundlePath!).parent.path}/lyn_worker.dart',
@@ -981,7 +1026,7 @@ Future<void> main(List<String> args, SendPort replyTo) => runLynWorker(args, rep
       ...discoverLyndFiles().map(File.new),
       if (config.bootstrap != null) File(config.bootstrap!),
       for (final name in const ['lyn.json', '.env']) File('${config.root}${Platform.pathSeparator}$name'),
-      for (final dir in ['${config.root}${Platform.pathSeparator}lib', config.migrationsDir])
+      for (final dir in [for (final name in const ['app', 'lib']) '${config.root}${Platform.pathSeparator}$name', config.migrationsDir])
         if (Directory(dir).existsSync())
           ...Directory(dir).listSync(recursive: true, followLinks: false).whereType<File>().where((f) => f.path.endsWith('.dart')),
     ];

@@ -1,9 +1,11 @@
-/// Environment (.env), production detection (H-02), secret length checks (H-03),
-/// Config store, and lyn.json project configuration.
+/// Environment (.env), production detection (H-02), secret length checks (H-03), and the Config store. (lyn.json:
+/// `lyn_config.dart`.)
 library;
 
 import 'dart:convert';
 import 'dart:io';
+
+export 'lyn_config.dart';
 
 class Env {
   static final Map<String, String> _values = {};
@@ -16,8 +18,8 @@ class Env {
     final file = File(target);
     if (!file.existsSync()) return;
     _loadedPath = file.absolute.path;
-    final lines = file.readAsLinesSync();
-    for (final raw in lines) {
+    final text = utf8.decode(file.readAsBytesSync(), allowMalformed: true);
+    for (final raw in const LineSplitter().convert(text)) {
       final line = raw.trim();
       if (line.isEmpty || line.startsWith('#')) continue;
       final clean = line.startsWith('export ') ? line.substring(7).trim() : line;
@@ -210,155 +212,3 @@ class Config {
 
 dynamic config(String key, [dynamic defaultValue]) =>
     Config.get(key, defaultValue);
-
-/// Project configuration loaded from `lyn.json`.
-class LynConfig {
-  final String root;
-  final String uiDir;
-  final String? pagesDir;
-  final String cacheDir;
-  final String publicDir;
-  final String storageDir;
-  final String migrationsDir;
-  final String navigation; // 'spa' or 'ssr'
-  final String? bootstrap;
-  final bool dev;
-  final bool admin;
-  final bool studio;
-  final String title;
-  final Map<String, String> services;
-
-  const LynConfig({
-    required this.root,
-    required this.uiDir,
-    this.pagesDir,
-    required this.cacheDir,
-    required this.publicDir,
-    required this.storageDir,
-    required this.migrationsDir,
-    this.navigation = 'spa',
-    this.bootstrap,
-    this.dev = false,
-    this.admin = false,
-    this.studio = false,
-    this.title = 'Lyn Dart App',
-    this.services = const {},
-  });
-
-  static String _join(String base, String rel) {
-    if (rel.startsWith('/') || RegExp(r'^[A-Za-z]:[\\/]').hasMatch(rel)) {
-      return rel;
-    }
-    final cleanBase = base.endsWith('/') || base.endsWith('\\')
-        ? base.substring(0, base.length - 1)
-        : base;
-    return '$cleanBase${Platform.pathSeparator}$rel';
-  }
-
-  static LynConfig load(String rootDir, {bool? dev, bool? admin, bool? studio}) {
-    final absRoot = Directory(rootDir).absolute.path;
-    Env.load(absRoot);
-
-    final jsonFile = File(_join(absRoot, 'lyn.json'));
-    Map<String, dynamic> raw = {};
-    if (jsonFile.existsSync()) {
-      final decoded = jsonDecode(jsonFile.readAsStringSync());
-      if (decoded is Map<String, dynamic>) raw = decoded;
-    }
-
-    var uiRel = 'ui';
-    if (raw['ui'] is String) {
-      uiRel = raw['ui'] as String;
-    } else if (raw['sources'] is Map && (raw['sources'] as Map).isNotEmpty) {
-      uiRel = (raw['sources'] as Map).keys.first.toString();
-    }
-
-    final uiDir = _join(absRoot, uiRel);
-    String? pagesDir;
-    if (raw['pages'] == false) {
-      pagesDir = null;
-    } else if (raw['pages'] is String) {
-      pagesDir = _join(absRoot, raw['pages'] as String);
-    } else {
-      final lowerPages = _join(uiDir, 'pages');
-      String? foundPages;
-      final uiDirectory = Directory(uiDir);
-      if (uiDirectory.existsSync()) {
-        for (final entity in uiDirectory.listSync(followLinks: false)) {
-          if (entity is Directory) {
-            final seg = entity.path.split(Platform.pathSeparator).where((s) => s.isNotEmpty).last;
-            if (seg.toLowerCase() == 'pages') {
-              foundPages = entity.absolute.path;
-              break;
-            }
-          }
-        }
-      }
-      pagesDir = foundPages ?? lowerPages;
-    }
-
-    final cacheRel = raw['cache'] is String ? raw['cache'] as String : '.lyn-cache';
-    final publicRel = raw['public'] is String ? raw['public'] as String : 'public';
-    final storageRel = raw['storage'] is String ? raw['storage'] as String : 'storage';
-    final migRel = raw['migrations'] is String ? raw['migrations'] as String : 'migrations';
-    final nav = raw['navigation'] == 'ssr' ? 'ssr' : 'spa';
-    final boot = raw['bootstrap'] is String
-        ? _join(absRoot, raw['bootstrap'] as String)
-        : null;
-    final title = raw['title'] is String ? raw['title'] as String : 'Lyn Dart App';
-
-    final services = <String, String>{};
-    if (raw['services'] is Map) {
-      (raw['services'] as Map).forEach((k, v) {
-        services[k.toString()] = v.toString();
-      });
-    }
-
-    final isProd = Env.isProduction();
-    final effectiveDev = isProd ? false : (dev ?? (raw['dev'] == true));
-    final effectiveStudio = isProd ? false : (studio ?? effectiveDev);
-    final effectiveAdmin = admin ?? (raw['admin'] == true);
-
-    return LynConfig(
-      root: absRoot,
-      uiDir: uiDir,
-      pagesDir: pagesDir,
-      cacheDir: _join(absRoot, cacheRel),
-      publicDir: _join(absRoot, publicRel),
-      storageDir: _join(absRoot, storageRel),
-      migrationsDir: _join(absRoot, migRel),
-      navigation: nav,
-      bootstrap: boot,
-      dev: effectiveDev,
-      admin: effectiveAdmin,
-      studio: effectiveStudio,
-      title: title,
-      services: services,
-    );
-  }
-
-  LynConfig copyWith({
-    bool? dev,
-    bool? admin,
-    bool? studio,
-    String? navigation,
-    String? title,
-    String? cacheDir,
-  }) =>
-      LynConfig(
-        root: root,
-        uiDir: uiDir,
-        pagesDir: pagesDir,
-        cacheDir: cacheDir ?? this.cacheDir,
-        publicDir: publicDir,
-        storageDir: storageDir,
-        migrationsDir: migrationsDir,
-        navigation: navigation ?? this.navigation,
-        bootstrap: bootstrap,
-        dev: dev ?? this.dev,
-        admin: admin ?? this.admin,
-        studio: studio ?? this.studio,
-        title: title ?? this.title,
-        services: services,
-      );
-}

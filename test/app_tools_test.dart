@@ -87,7 +87,7 @@ void registerAppToolsTests() {
         expectContains(said, 'With --auth only those who signed in can.');
         expectContains((await _lynd(['make:crud', 'Product', '--dir', dir.path])).$2, 'exists already');
         expect((await _lynd(['make:crud', 'Order', 'at:date', 'n:int?', '--auth', '--dir', dir.path])).$1, 0);
-        for (final bad in [['a b'], ['../x'], ['X', 'class'], ['X', 'a:money'], ['X', 'ok:bool?'], ['X', 'a', 'a:int'], ['X', "a');--"]]) {
+        for (final bad in [['a b'], ['../x'], ['X', 'id'], ['X', 'a:money'], ['X', 'ok:bool?'], ['X', 'a', 'a:int'], ['X', "a');--"]]) {
           expect((await _lynd(['make:crud', ...bad, '--dir', dir.path])).$1, 1, '$bad');
         }
         expectContains((await _lynd(['migrate', '--dir', dir.path])).$2, '_create_products');

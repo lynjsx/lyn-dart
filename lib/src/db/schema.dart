@@ -258,7 +258,7 @@ class Schema {
         return rows.isNotEmpty;
       case 'pgsql':
         final rows = conn.select(
-          'SELECT tablename FROM pg_tables WHERE tablename = ?',
+          'SELECT tablename FROM pg_tables WHERE tablename = ? AND schemaname = current_schema()',
           [tableName],
         );
         return rows.isNotEmpty;
@@ -277,30 +277,80 @@ class Schema {
     }
   }
 
+  /// The names of the tables, of the connection's own schema or database.
   static List<String> tables({String? connName}) {
     final conn = Db.connection(connName);
-    if (conn.dialect == 'sqlite') {
-      final rows = conn.select(
-        "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
-      );
-      return rows.map((r) => r['name'].toString()).toList();
-    }
-    final rows = conn.select(
-      'SELECT table_name AS name FROM information_schema.tables ORDER BY table_name',
-    );
+    final rows = conn.select(switch (conn.dialect) {
+      'sqlite' => r"SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite\_%' ESCAPE '\' ORDER BY name",
+      'mysql' => "SELECT table_name AS name FROM information_schema.tables WHERE table_schema = DATABASE() AND table_type = 'BASE TABLE' ORDER BY table_name",
+      'pgsql' =>
+        "SELECT table_name AS name FROM information_schema.tables WHERE table_schema = current_schema() AND table_type = 'BASE TABLE' ORDER BY table_name",
+      _ => "SELECT TABLE_NAME AS name FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_TYPE = 'BASE TABLE' ORDER BY TABLE_NAME",
+    });
     return rows.map((r) => r['name'].toString()).toList();
   }
 
   static List<Map<String, dynamic>> columns(String tableName, {String? connName}) {
     final conn = Db.connection(connName);
-    if (conn.dialect == 'sqlite') {
-      return conn.select('PRAGMA table_info(${conn.quoteIdentifier(tableName)})');
-    }
-    return conn.select(
-      'SELECT column_name AS name, data_type AS type FROM information_schema.columns WHERE table_name = ?',
-      [tableName],
-    );
+    // (a function rather than the PRAGMA, so that a name can be any text)
+    if (conn.dialect == 'sqlite') return conn.select('SELECT * FROM pragma_table_info(?)', [tableName]);
+    return [for (final c in describe(tableName, connName: connName)) c.toMap()];
   }
+
+  /// The columns of a table, the same for every database: with the primary key, whether they may be NULL and their defaults.
+  static List<ColumnInfo> describe(String tableName, {String? connName}) {
+    final conn = Db.connection(connName);
+    if (conn.dialect == 'sqlite') {
+      return [
+        for (final c in columns(tableName, connName: connName))
+          ColumnInfo('${c['name']}', '${c['type']}',
+              // (INTEGER PRIMARY KEY is never NULL, though it isn't declared so)
+              nullable: c['notnull'] == 0 && c['pk'] == 0,
+              defaultValue: c['dflt_value']?.toString(),
+              primaryKey: (c['pk'] as int) > 0),
+      ];
+    }
+    final rows = conn.select(switch (conn.dialect) {
+      // From the catalog: information_schema shows keys only to a table's owner, not to who may just read it
+      'pgsql' => '''
+SELECT a.attname AS name, format_type(a.atttypid, a.atttypmod) AS type, NOT a.attnotnull AS nullable,
+  pg_get_expr(d.adbin, d.adrelid) AS default_value,
+  EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid = a.attrelid AND i.indisprimary AND a.attnum = ANY (i.indkey)) AS pk
+FROM pg_attribute a
+JOIN pg_class c ON c.oid = a.attrelid
+JOIN pg_namespace n ON n.oid = c.relnamespace
+LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+WHERE c.relname = ? AND n.nspname = current_schema() AND a.attnum > 0 AND NOT a.attisdropped
+ORDER BY a.attnum''',
+      'mysql' => '''
+SELECT column_name AS name, column_type AS type, is_nullable = 'YES' AS nullable, column_default AS default_value, column_key = 'PRI' AS pk
+FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = ? ORDER BY ordinal_position''',
+      _ => '''
+SELECT c.COLUMN_NAME AS name, c.DATA_TYPE AS type, CASE c.IS_NULLABLE WHEN 'YES' THEN 1 ELSE 0 END AS nullable, c.COLUMN_DEFAULT AS default_value,
+  CASE WHEN EXISTS (SELECT 1 FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS t JOIN INFORMATION_SCHEMA.KEY_COLUMN_USAGE k
+    ON k.CONSTRAINT_NAME = t.CONSTRAINT_NAME AND k.TABLE_NAME = t.TABLE_NAME
+    WHERE t.CONSTRAINT_TYPE = 'PRIMARY KEY' AND k.TABLE_NAME = c.TABLE_NAME AND k.COLUMN_NAME = c.COLUMN_NAME) THEN 1 ELSE 0 END AS pk
+FROM INFORMATION_SCHEMA.COLUMNS c WHERE c.TABLE_NAME = ? ORDER BY c.ORDINAL_POSITION''',
+    }, [tableName]);
+    bool yes(Object? v) => v == true || v == 1 || v == '1' || v == 't' || v == 'true';
+    return [
+      for (final r in rows)
+        ColumnInfo('${r['name']}', '${r['type']}', nullable: yes(r['nullable']), defaultValue: r['default_value']?.toString(), primaryKey: yes(r['pk'])),
+    ];
+  }
+}
+
+/// A column of a table, as the database has it.
+class ColumnInfo {
+  final String name;
+  final String type;
+  final bool nullable;
+  final String? defaultValue;
+  final bool primaryKey;
+
+  const ColumnInfo(this.name, this.type, {this.nullable = true, this.defaultValue, this.primaryKey = false});
+
+  Map<String, dynamic> toMap() => {'name': name, 'type': type, 'nullable': nullable, 'default': defaultValue, 'pk': primaryKey};
 }
 
 class Migration {

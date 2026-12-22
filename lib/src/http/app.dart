@@ -45,7 +45,7 @@ class LynApp {
   final Profiler profiler = Profiler();
   final List<LynMiddleware> _middlewares = [];
 
-  /// What `lynd migrate` applies, in this order: the files of `migrations/`, and those the bootstrap file adds.
+  /// What `lynd migrate` applies, in this order: those of the migrations folder, and those the bootstrap file adds.
   final List<Migration> migrations = [];
   final Map<String, PageHandler> _components = {};
   final Map<String, LayoutRenderer> _layouts = {};
@@ -67,8 +67,10 @@ class LynApp {
               cacheDir: '${Directory.current.path}/.lyn-cache',
               publicDir: '${Directory.current.path}/public',
               storageDir: '${Directory.current.path}/storage',
-              migrationsDir: '${Directory.current.path}/migrations',
+              migrationsDir: '${Directory.current.path}/database/migrations',
             ) {
+    // For code that connects no database itself: the one lyn.json names
+    if (this.config.databaseFile != null) Db.useDefault(this.config.databaseFile);
     Permissions.wireHooks();
     Live.wireHooks();
     LynQueue.wireHooks();
@@ -224,6 +226,8 @@ class LynApp {
     List<LynMiddleware> middlewares = const [],
     AdminAnn? admin,
     String docSummary = '',
+    String file = '<dart>',
+    int line = 1,
   }) {
     router.addEndpoint(
       pattern,
@@ -237,6 +241,8 @@ class LynApp {
       middlewares: middlewares,
       admin: admin,
       docSummary: docSummary,
+      file: file,
+      line: line,
     );
   }
 

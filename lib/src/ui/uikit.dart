@@ -1,48 +1,73 @@
-/// Pre-built zero-JS UI Kit catalog, portable JSON bundle export/install, and CRUD scaffold generator.
+/// The UI kit: components that come with Lyn, and bundles (`lyn-ui/v1`) to pass components on, as `lynd ui:*` and Lyn Studio
+/// install them.
 library;
 
 import 'dart:convert';
 import 'dart:io';
+import '../compiler/analyzer.dart';
+import '../compiler/file_compiler.dart';
+import '../compiler/jsx_ast.dart';
+import '../config/env.dart';
+import '../core/errors.dart';
+import '../project.dart';
 
 class UiComponentInfo {
   final String name;
   final String summary;
   final String category;
+  final List<String> tags;
+  final String version;
 
   const UiComponentInfo({
     required this.name,
     required this.summary,
     required this.category,
+    this.tags = const [],
+    this.version = '1.0.0',
   });
 
   Map<String, dynamic> toMap() => {
         'name': name,
-        'summary': summary,
+        'version': version,
         'category': category,
+        'description': summary,
+        'tags': tags,
       };
 }
 
 class UiKit {
+  static const String schema = 'lyn-ui/v1';
+
+  /// The schema of bundles made before 0.6.
+  static const String _oldSchema = 'lyn-dart-ui-bundle/v1';
+
+  /// The most characters of a component to install. The ones here have a few thousand.
+  static const int maxSource = 200000;
+
   static const List<UiComponentInfo> catalog = [
     UiComponentInfo(
       name: 'DataTable',
       summary: 'Live search, column sorting, row selection, per-page selector, and pagination.',
       category: 'Data',
-    ),
-    UiComponentInfo(
-      name: 'VirtualList',
-      summary: '60fps windowed virtual scroller for 10,000+ rows with zero custom JS.',
-      category: 'Data',
+      tags: ['table', 'list', 'sort', 'search', 'pagination'],
     ),
     UiComponentInfo(
       name: 'Pagination',
       summary: 'Standalone reactive pagination control.',
       category: 'Navigation',
+      tags: ['pagination', 'navigation'],
+    ),
+    UiComponentInfo(
+      name: 'VirtualList',
+      summary: 'A list that renders only the rows in view, for 10,000 rows and more.',
+      category: 'Data',
+      tags: ['virtual', 'list', 'performance', 'scroll'],
     ),
     UiComponentInfo(
       name: 'CrudPanel',
       summary: 'Search, create, inline edit, and delete list panel.',
-      category: 'Forms',
+      category: 'CRUD',
+      tags: ['crud', 'table', 'form', 'admin'],
     ),
   ];
 
@@ -76,28 +101,45 @@ class UiKit {
     return f.existsSync() ? f.readAsStringSync() : null;
   }
 
-  /// Not through a link, which could lead out of the project.
-  static void _write(File file, String source) {
-    if (FileSystemEntity.isLinkSync(file.path)) throw StateError('${file.path} is a link');
-    file.writeAsStringSync(source, flush: true);
+  /// The name of a component's file and function: no path, letters and digits, a capital first.
+  static String cleanName(String name) {
+    final clean = name.replaceAll(RegExp(r'[^A-Za-z0-9_]'), '');
+    if (name.contains(RegExp(r'[/\\]|\.\.')) || !RegExp(r'^[A-Za-z]').hasMatch(clean) || clean.length > 100) {
+      throw ArgumentError('"$name" can\'t be the name of a component');
+    }
+    return clean[0].toUpperCase() + clean.substring(1);
   }
 
-  /// Copies a built-in UI Kit component into `<projectDir>/ui/components/<Name>.lynd`.
-  static String addToProject(String name, String projectDir, {bool overwrite = false}) {
-    final src = sourceOf(name);
-    if (src == null) {
-      throw ArgumentError('Unknown UI Kit component "$name"');
+  /// Writes [text] to a new file, or with [overwrite] over the one there is. Never through a link, which could lead out of
+  /// the project. Of two at once one writes it, and the other says that it exists.
+  static void writeNew(String path, String text, {bool overwrite = false, String what = 'component'}) {
+    if (FileSystemEntity.isLinkSync(path)) throw ArgumentError('$path is a symbolic link: not writing through it');
+    final file = File(path);
+    try {
+      file.parent.createSync(recursive: true);
+      if (!overwrite) file.createSync(exclusive: true);
+      file.writeAsStringSync(text, flush: true);
+    } on FileSystemException catch (e) {
+      if (!overwrite && file.existsSync()) throw ArgumentError('The $what $path exists already. Choose to overwrite it (--force)');
+      throw StateError('Can\'t write $path: ${e.osError?.message ?? e.message}');
     }
-    final clean = name.replaceAll(RegExp(r'[^A-Za-z0-9_]'), '');
-    final destDir = Directory('$projectDir/ui/components');
-    if (!destDir.existsSync()) destDir.createSync(recursive: true);
-    final dest = File('${destDir.path}/$clean.lynd');
-    if (dest.existsSync() && !overwrite) {
-      throw StateError('${dest.path} already exists (pass overwrite: true to replace)');
-    }
-    _write(dest, src);
-    return dest.path;
   }
+
+  /// Copies the built-in component [name] into the folder [destDir]. Returns the new file's path.
+  static String add(String name, String destDir, {bool overwrite = false}) {
+    final found = catalog.where((c) => c.name.toLowerCase() == name.toLowerCase()).firstOrNull;
+    final source = found == null ? null : sourceOf(found.name);
+    if (source == null) {
+      throw ArgumentError('There is no component "$name" in the UI kit. It has: ${catalog.map((c) => c.name).join(', ')}');
+    }
+    final path = '$destDir${Platform.pathSeparator}${found!.name}.lynd';
+    writeNew(path, source, overwrite: overwrite);
+    return path;
+  }
+
+  /// [add], to the components folder of the project in [projectDir].
+  static String addToProject(String name, String projectDir, {bool overwrite = false}) =>
+      add(name, LynConfig.load(projectDir).componentsDir, overwrite: overwrite);
 
   /// Generates a complete reactive CRUD page `.lynd` for [resourceName] and [fields].
   static String generateCrudPage(String resourceName, List<String> fieldNames) {
@@ -162,40 +204,106 @@ $inputs
 ''';
   }
 
-  /// Exports a `.lynd` component as a portable JSON bundle.
-  static Map<String, dynamic> exportBundle(String componentFilePath) {
+  /// The bundle of a component file: JSON to pass it on. In a [project] it may use other components of it, which the bundle
+  /// names under `requires`. [meta]: name, version, description, author, license, tags.
+  static Map<String, dynamic> exportBundle(String componentFilePath, {Map<String, dynamic> meta = const {}, LynProject? project}) {
     final file = File(componentFilePath);
-    if (!file.existsSync()) {
-      throw ArgumentError('Component file not found: $componentFilePath');
-    }
-    final name = file.uri.pathSegments.last.replaceAll('.lynd', '');
+    if (!file.existsSync()) throw ArgumentError('Component file not found: $componentFilePath');
+    final source = utf8.decode(file.readAsBytesSync(), allowMalformed: true);
+    final analysis = FileCompiler.compileSource(source, file: file.absolute.path).analysis;
+    if (analysis.components.isEmpty) throw ArgumentError('There is no component in $componentFilePath');
+    final name = cleanName('${meta['name'] ?? file.uri.pathSegments.last.replaceAll('.lynd', '')}');
+    final requires = project == null ? const <String>[] : _uses(analysis, source, file.absolute.path, project);
     return {
-      'format': 'lyn-dart-ui-bundle/v1',
+      'schema': schema,
       'name': name,
-      'fileName': '$name.lynd',
-      'source': file.readAsStringSync(),
+      'version': '${meta['version'] ?? '1.0.0'}',
+      'description': '${meta['description'] ?? 'Shareable Lyn UI component ($name)'}',
+      'author': '${meta['author'] ?? ''}',
+      'license': '${meta['license'] ?? 'MIT'}',
+      'tags': [for (final t in meta['tags'] is List ? meta['tags'] as List : const ['lyn-ui']) '$t'],
+      'components': [for (final c in analysis.components) c.name],
+      'source': source,
+      if (requires.isNotEmpty) 'requires': requires,
     };
   }
 
-  /// Installs a portable JSON bundle into `<projectDir>/ui/components/`.
-  static String installBundle(Map<String, dynamic> bundle, String projectDir) {
-    final rawName = bundle['name']?.toString() ?? '';
-    final clean = rawName.replaceAll(RegExp(r'[^A-Za-z0-9_]'), '');
-    if (clean.isEmpty) throw ArgumentError('Invalid component bundle name');
-    final source = bundle['source']?.toString() ?? '';
-    if (source.trim().isEmpty) throw ArgumentError('Empty component bundle source');
-    final destDir = Directory('$projectDir/ui/components');
-    if (!destDir.existsSync()) destDir.createSync(recursive: true);
-    final out = File('${destDir.path}/$clean.lynd');
-    _write(out, source);
-    return out.path;
+  /// What else of the [project] a file uses: components in its markup, and functions it calls.
+  static List<String> _uses(Analysis analysis, String source, String path, LynProject project) {
+    final own = {for (final c in analysis.components) c.name, for (final f in analysis.functions) f.name};
+    final tags = <String>{};
+    void walk(JsxNode node) {
+      if (node is! JsxElement) return;
+      if (node.isComponent) tags.add(node.tag);
+      node.children.forEach(walk);
+    }
+
+    analysis.jsxNodes.forEach(walk);
+    final others = <String>{};
+    for (final other in project.discoverLyndFiles()) {
+      if (other == path) continue;
+      try {
+        final a = Analyzer(File(other).readAsStringSync(), other).analyze();
+        others
+          ..addAll([for (final c in a.components) if (tags.contains(c.name)) c.name])
+          ..addAll([for (final f in a.functions) if (!f.isPrivate && RegExp('(?<![\\w.])${f.name}\\s*\\(').hasMatch(source)) f.name]);
+      } on Exception {
+        // (a file with an error has nothing to use)
+      }
+    }
+    return others.difference(own).toList()..sort();
   }
 
-  static String installBundleJson(String rawJson, String projectDir) {
-    final decoded = jsonDecode(rawJson);
-    if (decoded is! Map<String, dynamic>) {
-      throw ArgumentError('Bundle JSON must be an object');
+  /// Installs a bundle into the folder [destDir], once it compiles there. Returns the new file's path.
+  static String install(String rawJson, String destDir, {bool overwrite = false, LynProject? project}) {
+    final Object? bundle;
+    try {
+      bundle = jsonDecode(rawJson);
+    } on FormatException catch (e) {
+      throw ArgumentError('This is no bundle: ${e.message}');
     }
-    return installBundle(decoded, projectDir);
+    if (bundle is! Map) throw ArgumentError('This is no bundle: it must be a JSON object');
+    if (bundle['schema'] != schema && bundle['format'] != _oldSchema) throw ArgumentError('This is no bundle: its "schema" must be "$schema"');
+    final name = bundle['name'];
+    final source = bundle['source'];
+    if (name is! String || source is! String) throw ArgumentError('The bundle\'s "name" and "source" must be texts');
+    if (source.trim().isEmpty) throw ArgumentError('The bundle has no source');
+    final requires = bundle['requires'];
+    return installSource(cleanName(name), source, destDir,
+        overwrite: overwrite, project: project, requires: [for (final r in requires is List ? requires : const []) '$r']);
+  }
+
+  /// Writes a component from elsewhere, unless it is too large or the [project] doesn't compile with it.
+  static String installSource(String name, String source, String destDir,
+      {bool overwrite = false, LynProject? project, List<String> requires = const []}) {
+    if (source.length > maxSource) throw ArgumentError('$name is larger than $maxSource characters, the most a component to install may have');
+    final path = '$destDir${Platform.pathSeparator}$name.lynd';
+    final wrong = project == null ? _alone(path, source) : project.problemsWith(path, source);
+    if (wrong.isNotEmpty) {
+      final missing = project == null ? const <String>[] : requires.where((r) => !project.has(r)).toList();
+      throw ArgumentError(missing.isEmpty
+          ? '$name does not compile here: ${wrong.first}'
+          : '$name needs ${missing.join(', ')}, which this project doesn\'t have: install that first (${wrong.first})');
+    }
+    writeNew(path, source, overwrite: overwrite);
+    return path;
+  }
+
+  static List<String> _alone(String path, String source) {
+    try {
+      FileCompiler.compileSource(source, file: path);
+      return const [];
+    } on CompileError catch (e) {
+      return ['line ${e.line}: ${e.message}'];
+    }
+  }
+
+  /// [install], to the components folder of the project in [projectDir].
+  static String installBundle(Map<String, dynamic> bundle, String projectDir, {bool overwrite = false}) =>
+      installBundleJson(jsonEncode(bundle), projectDir, overwrite: overwrite);
+
+  static String installBundleJson(String rawJson, String projectDir, {bool overwrite = false}) {
+    final config = LynConfig.load(projectDir);
+    return install(rawJson, config.componentsDir, overwrite: overwrite, project: LynProject(config));
   }
 }

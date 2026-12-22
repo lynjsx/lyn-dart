@@ -8,6 +8,7 @@ import 'dart:convert';
 import 'dart:io' hide HttpException;
 import '../../lyn_dart.dart';
 import 'crud.dart';
+import 'scaffold.dart';
 import 'split.dart';
 
 class LynCli {
@@ -63,8 +64,7 @@ class LynCli {
             stderrSink.writeln('Usage: lynd ui:add <ComponentName> [--dir DIR] [--force]');
             return 1;
           }
-          final dir = _opt(rest, '--dir') ?? Directory.current.path;
-          final path = UiKit.addToProject(rest.first, dir, overwrite: rest.contains('--force'));
+          final path = UiKit.add(rest.first, _here(rest, stderrSink).componentsDir, overwrite: rest.contains('--force'));
           stdoutSink.writeln('Installed UI component -> $path');
           return 0;
         case 'ui:crud':
@@ -72,16 +72,14 @@ class LynCli {
             stderrSink.writeln('Usage: lynd ui:crud <ResourceName> [field1,field2,...] [--dir DIR] [--force]');
             return 1;
           }
-          final dir = _opt(rest, '--dir') ?? Directory.current.path;
+          final config = _here(rest, stderrSink);
           final fields = rest.length > 1 && !rest[1].startsWith('--')
               ? rest[1].split(',').map((s) => s.trim()).where((s) => s.isNotEmpty).toList()
               : const ['name', 'status'];
           final src = UiKit.generateCrudPage(rest.first, fields);
-          final outDir = Directory('$dir/ui/pages');
-          if (!outDir.existsSync()) outDir.createSync(recursive: true);
-          final outFile = File('${outDir.path}/${rest.first.toLowerCase()}.lynd');
+          final outFile = File('${config.pagesDir ?? '${config.uiDir}/pages'}/${_name(rest.first).toLowerCase()}.lynd');
           if (!rest.contains('--force') && _exists(outFile, stderrSink)) return 1;
-          outFile.writeAsStringSync(src, flush: true);
+          _write(outFile, src);
           stdoutSink.writeln('Generated CRUD page -> ${outFile.path}');
           return 0;
         case 'ui:export':
@@ -89,15 +87,16 @@ class LynCli {
             stderrSink.writeln('Usage: lynd ui:export <path/to/Component.lynd>');
             return 1;
           }
-          stdoutSink.writeln(const JsonEncoder.withIndent('  ').convert(UiKit.exportBundle(rest.first)));
+          stdoutSink.writeln(const JsonEncoder.withIndent('  ').convert(UiKit.exportBundle(rest.first, project: _projectOf(rest.first))));
           return 0;
         case 'ui:install':
           if (rest.isEmpty) {
-            stderrSink.writeln('Usage: lynd ui:install <bundle.json> [--dir DIR]');
+            stderrSink.writeln('Usage: lynd ui:install <bundle.json> [--dir DIR] [--force]');
             return 1;
           }
-          final dir = _opt(rest, '--dir') ?? Directory.current.path;
-          final installed = UiKit.installBundleJson(File(rest.first).readAsStringSync(), dir);
+          final config = _here(rest, stderrSink);
+          final installed = UiKit.install(File(rest.first).readAsStringSync(), config.componentsDir,
+              overwrite: rest.contains('--force'), project: LynProject(config));
           stdoutSink.writeln('Installed bundle -> $installed');
           return 0;
         case final task when appTasks.contains(task):
@@ -131,111 +130,52 @@ class LynCli {
   }
 
   static int _cmdNew(List<String> args, StringSink out, StringSink err) {
-    final pos = args.where((a) => !a.startsWith('--')).toList();
-    if (pos.isEmpty) {
-      err.writeln('Usage: lynd new <app-name> [--minimal|--api|--saas]');
+    final folder = args.where((a) => !a.startsWith('--')).firstOrNull;
+    final options = args.where((a) => a.startsWith('--')).map((a) => a.substring(2)).toList();
+    final unknown = options.where((o) => !NewApp.presets.contains(o)).firstOrNull;
+    if (folder == null || folder.trim().isEmpty || unknown != null) {
+      if (unknown != null) err.writeln('There is no option --$unknown.');
+      err.writeln('Usage: lynd new <folder> [--minimal|--api|--saas]');
       return 1;
     }
-    final name = pos.first;
-    final preset = args.contains('--api')
-        ? 'api'
-        : (args.contains('--minimal') ? 'minimal' : (args.contains('--saas') ? 'saas' : 'default'));
-    final root = Directory(name);
-    if (root.existsSync() && root.listSync().isNotEmpty) {
-      err.writeln('Target directory "$name" already exists and is not empty.');
+    final preset = options.firstOrNull ?? 'default';
+    final problem = NewApp.problem(folder);
+    if (problem != null) {
+      err.writeln('$problem Name another one.');
       return 1;
     }
-    Directory('${root.path}/ui/pages').createSync(recursive: true);
-    Directory('${root.path}/ui/components').createSync(recursive: true);
-    Directory('${root.path}/public').createSync(recursive: true);
-
-    final appKey = randomHex(32); // 64-char secret (>=32 bytes — H-03)
-    File('${root.path}/.env').writeAsStringSync(
-      'APP_ENV=local\nAPP_KEY=$appKey\n',
-    );
-    File('${root.path}/.env.example').writeAsStringSync(
-      'APP_ENV=local\nAPP_KEY=\n',
-    );
-    File('${root.path}/lyn.json').writeAsStringSync(const JsonEncoder.withIndent('  ').convert({
-      'title': name,
-      'ui': 'ui',
-      'pages': 'ui/pages',
-      'cache': '.lyn-cache',
-      'public': 'public',
-      'navigation': 'spa',
-      'admin': preset == 'saas' || preset == 'default',
-    }));
-
-    if (preset == 'api') {
-      // H-04: Health endpoint NEVER exposes Dart runtime version!
-      File('${root.path}/ui/pages/index.lynd').writeAsStringSync('''
-@Route('/api/health', methods: ['GET'])
-Dict health() {
-  return dict('ok', true, 'status', 'healthy');
-}
-
-LynNode HomePage() {
-  Page.title('$name API');
-  return (
-    <main style="max-width:720px;margin:40px auto;font-family:system-ui,sans-serif">
-      <h1>$name API</h1>
-      <p>GET <code>/api/health</code></p>
-    </main>
-  );
-}
-''');
-    } else {
-      File('${root.path}/ui/pages/index.lynd').writeAsStringSync('''
-String greet(String name) {
-  final clean = trim(name);
-  return clean.isEmpty ? 'Hello from Dart!' : 'Hello, \$clean! (verified on server)';
-}
-
-LynNode HomePage() {
-  Page.title('$name — Lyn Dart');
-  var name = state('');
-  var reply = state('');
-  var count = state(0);
-
-  return (
-    <main style="max-width:720px;margin:48px auto;font-family:system-ui,sans-serif;padding:0 20px">
-      <h1>$name</h1>
-      <p>Reactive full-stack Dart app — zero JavaScript framework, zero bundler.</p>
-      <div style="display:flex;gap:8px;margin:20px 0">
-        <button onClick={() { count = max(0, count - 1); }}>−</button>
-        <strong>{count}</strong>
-        <button onClick={() { count = count + 1; }}>+</button>
-      </div>
-      <div style="display:flex;gap:8px">
-        <input value={name} placeholder="Your name..." onInput={(e) { name = e.target.value; }} />
-        <button onClick={() { reply = greet(name); }}>Greet on Server</button>
-      </div>
-      {truthy(reply) ? <p style="color:#059669"><strong>{reply}</strong></p> : null}
-    </main>
-  );
-}
-''');
-    }
-
-    final displayDir = name.startsWith('/') || name.startsWith('.') ? name : './$name';
-    out.writeln('Created Lyn Dart ($preset) app in $displayDir');
-    out.writeln('  cd $name && lynd serve');
+    NewApp.write(folder, preset);
+    out.writeln('Created "${NewApp.titleOf(folder)}" ($preset) in $folder');
+    out.writeln('  cd $folder');
+    if (preset != 'minimal') out.writeln('  lynd migrate');
+    out.writeln('  lynd serve');
+    if (preset == 'default' || preset == 'saas') out.writeln('Sign in at /login with admin@example.com and the password "password" (only while developing).');
     return 0;
+  }
+
+  /// The app's configuration. What is wrong in lyn.json, or has another name now, is said once.
+  static LynConfig _config(String dir, StringSink err, {bool? dev, bool? admin, bool? studio}) {
+    final config = LynConfig.load(dir, dev: dev, admin: admin, studio: studio);
+    if (config.renamed.isNotEmpty) err.writeln('lyn.json: ${config.renamed.join(', ')}');
+    for (final problem in config.problems) {
+      err.writeln('lyn.json: $problem');
+    }
+    return config;
   }
 
   static int _cmdCheck(List<String> args, StringSink out, StringSink err) {
     final dir = _appDir('check', args, err);
     if (dir == null) return 1;
-    final proj = LynProject(LynConfig.load(dir));
+    final proj = LynProject(_config(dir, err));
     final report = proj.compileAll(writeToCache: true);
-    if (report.ok) {
+    if (report.ok && proj.config.problems.isEmpty) {
       out.writeln('✓ Checked ${report.fileCount} .lynd file(s) — 0 errors.');
       return 0;
     }
     for (final d in report.diagnostics) {
       err.writeln('${d['file']}:${d['line']}:${d['column']}: ${d['message']}');
     }
-    err.writeln('Found ${report.diagnostics.length} error(s).');
+    err.writeln('Found ${report.diagnostics.length + proj.config.problems.length} error(s).');
     return 1;
   }
 
@@ -248,9 +188,9 @@ LynNode HomePage() {
     }
     final dir = _appDir('build', args, err);
     if (dir == null) return 1;
-    final proj = LynProject(LynConfig.load(dir));
+    final proj = LynProject(_config(dir, err));
     final report = proj.compileAll(writeToCache: true);
-    if (!report.ok) {
+    if (!report.ok || proj.config.problems.isNotEmpty) {
       for (final d in report.diagnostics) {
         err.writeln('${d['file']}:${d['line']}:${d['column']}: ${d['message']}');
       }
@@ -261,7 +201,7 @@ LynNode HomePage() {
       return 0;
     }
     if (proj.lastBundlePath == null) {
-      err.writeln('There are no .lynd files in ${proj.config.uiDir}.');
+      err.writeln('There are no .lynd files in ${proj.config.sourceDirs.join(', ')}.');
       return 1;
     }
     final String program;
@@ -275,14 +215,14 @@ LynNode HomePage() {
     out.writeln('Copy its folder to the server and start the program there. It needs, as variables or in an .env file next to it:');
     out.writeln('  APP_KEY               a secret of your own, such as ${randomHex(32)}');
     if (proj.config.admin) out.writeln('  LYN_ADMIN_PASSWORD    for the admin console, unless your code says who may open it');
-    out.writeln('  PORT                  8080 without it');
+    out.writeln('  PORT                  ${proj.config.port} without it');
     return 0;
   }
 
   static int _cmdList(List<String> args, StringSink out, StringSink err) {
     final dir = _appDir('list', args, err);
     if (dir == null) return 1;
-    final proj = LynProject(LynConfig.load(dir))..compileAll(writeToCache: false);
+    final proj = LynProject(_config(dir, err))..compileAll(writeToCache: false);
     out.writeln('Pages (${proj.pages.length}):');
     for (final p in proj.pages) {
       out.writeln('  ${p.pattern.padRight(28)} -> ${p.componentName}');
@@ -308,7 +248,11 @@ LynNode HomePage() {
     final dir = _appDir('serve', args, err);
     if (dir == null) return 1;
     final host = _opt(args, '--host') ?? '127.0.0.1';
-    final port = int.tryParse(_opt(args, '--port') ?? '8080') ?? 8080;
+    final asked = _opt(args, '--port');
+    if (asked != null && !RegExp(r'^\d{1,5}$').hasMatch(asked) || (int.tryParse(asked ?? '') ?? 0) > 65535) {
+      err.writeln('--port takes a number from 0 to 65535 (0: any free one).');
+      return 1;
+    }
     final enableAdmin = args.contains('--admin');
     final svc = _opt(args, '--service');
     final node = _opt(args, '--node'); // (a process that --split started)
@@ -323,7 +267,9 @@ LynNode HomePage() {
       }
     }
 
-    var cfg = LynConfig.load(dir, dev: !Env.isProduction(), admin: enableAdmin ? true : null, studio: !Env.isProduction());
+    Env.load(dir); // (APP_ENV may be in the app's .env)
+    var cfg = _config(dir, node == null ? err : StringBuffer(), dev: !Env.isProduction(), admin: enableAdmin ? true : null, studio: !Env.isProduction());
+    final port = asked == null ? cfg.port : int.parse(asked);
     final shared = cfg.cacheDir;
     if (node != null) {
       SplitServices.endWithParent();
@@ -384,7 +330,7 @@ LynNode HomePage() {
     if (cfg.studio && node == null) {
       out.writeln('  Lyn Studio:    http://$host:${server.port}/_lyn/studio');
     }
-    if (cfg.admin && node == null) {
+    if ((cfg.admin || cfg.dev) && node == null) {
       out.writeln('  Admin Console: http://$host:${server.port}/_lyn/admin');
     }
 
@@ -433,7 +379,7 @@ LynNode HomePage() {
 
   /// Starts the app, without serving it, and runs the command in it.
   static Future<int> _cmdAppTask(List<String> args, StringSink out, StringSink err) async {
-    final project = LynProject(LynConfig.load(_opt(args, '--dir') ?? Directory.current.path, dev: false));
+    final project = LynProject(_config(_opt(args, '--dir') ?? Directory.current.path, err, dev: false));
     final report = project.compileAll();
     if (!report.ok) {
       for (final d in report.diagnostics) {
@@ -455,7 +401,7 @@ LynNode HomePage() {
     final dir = _appDir('split:plan', args, err);
     if (dir == null) return 1;
     final replicas = int.tryParse(_opt(args, '--replicas') ?? '1') ?? 1;
-    final proj = LynProject(LynConfig.load(dir))..compileAll(writeToCache: false);
+    final proj = LynProject(_config(dir, err))..compileAll(writeToCache: false);
     final byService = <String, List<String>>{};
     for (final (_, fn) in proj.serverFunctions) {
       if (fn.service != null) {
@@ -484,12 +430,10 @@ LynNode HomePage() {
       err.writeln('Usage: lynd make <ComponentName> [--dir DIR]');
       return 1;
     }
-    final name = args.first;
-    final dir = _opt(args, '--dir') ?? Directory.current.path;
-    final compDir = Directory('$dir/ui/components')..createSync(recursive: true);
-    final f = File('${compDir.path}/$name.lynd');
+    final name = _name(args.first);
+    final f = File('${_here(args, err).componentsDir}/$name.lynd');
     if (_exists(f, err)) return 1;
-    f.writeAsStringSync('''LynNode $name({String title = '$name'}) {
+    _write(f, '''LynNode $name({String title = '$name'}) {
   return (
     <section class="card">
       <h2>{title}</h2>
@@ -506,13 +450,12 @@ LynNode HomePage() {
       err.writeln('Usage: lynd make:page <name> [--dir DIR]');
       return 1;
     }
-    final raw = args.first;
+    final raw = _name(args.first);
     final pascal = '${raw[0].toUpperCase()}${raw.substring(1)}Page';
-    final dir = _opt(args, '--dir') ?? Directory.current.path;
-    final pagesDir = Directory('$dir/ui/pages')..createSync(recursive: true);
-    final f = File('${pagesDir.path}/${raw.toLowerCase()}.lynd');
+    final config = _here(args, err);
+    final f = File('${config.pagesDir ?? '${config.uiDir}/pages'}/${raw.toLowerCase()}.lynd');
     if (_exists(f, err)) return 1;
-    f.writeAsStringSync('''LynNode $pascal() {
+    _write(f, '''LynNode $pascal() {
   Page.title('$pascal');
   return (
     <main>
@@ -535,12 +478,12 @@ LynNode HomePage() {
       }
     }
     if (given.isEmpty) {
-      err.writeln('Usage: lynd make:crud <Name> [title price:float note:text? done:bool ...] [--auth] [--force] [--dir DIR]');
+      err.writeln('Usage: lynd make:crud <Name> [title price:float note:text? done:bool ...] [--auth] [--virtual] [--force] [--dir DIR]');
       err.writeln('Types: ${Crud.types.join(', ')}. A ? at the end: the field may be empty.');
       return 1;
     }
-    final crud = Crud(given.first, given.sublist(1), auth: args.contains('--auth'));
-    for (final path in crud.write(LynConfig.load(_opt(args, '--dir') ?? Directory.current.path), overwrite: args.contains('--force'))) {
+    final crud = Crud(given.first, given.sublist(1), auth: args.contains('--auth'), virtual: args.contains('--virtual'));
+    for (final path in crud.write(_here(args, err), overwrite: args.contains('--force'))) {
       out.writeln('Created $path');
     }
     out.writeln('Make the table with `lynd migrate`, then open /${crud.table}.');
@@ -555,13 +498,11 @@ LynNode HomePage() {
       err.writeln('Usage: lynd make:model <ModelName> [--dir DIR]');
       return 1;
     }
-    final name = args.first;
+    final name = _name(args.first);
     final table = '${name.toLowerCase()}s';
-    final dir = _opt(args, '--dir') ?? Directory.current.path;
-    final modelsDir = Directory('$dir/lib/models')..createSync(recursive: true);
-    final f = File('${modelsDir.path}/${name.toLowerCase()}.dart');
+    final f = File('${_here(args, err).root}/app/models/${name.toLowerCase()}.dart');
     if (_exists(f, err)) return 1;
-    f.writeAsStringSync('''import 'package:lyn_dart/lyn_dart.dart';
+    _write(f, '''import 'package:lyn_dart/lyn_dart.dart';
 
 /// A row of `$table`: `Model.create($name.new, {'name': 'A'})`, `Model.find($name.new, 1)`,
 /// `Model.query($name.new).where('name', 'A').get()`.
@@ -586,12 +527,10 @@ class $name extends Model {
       err.writeln('Usage: lynd make:migration <name> [--dir DIR]');
       return 1;
     }
-    final name = args.first;
-    final dir = _opt(args, '--dir') ?? Directory.current.path;
+    final name = _name(args.first);
     final ts = DateTime.now().toUtc().millisecondsSinceEpoch;
-    final migDir = Directory('$dir/migrations')..createSync(recursive: true);
-    final f = File('${migDir.path}/${ts}_$name.dart');
-    f.writeAsStringSync('''import 'package:lyn_dart/lyn_dart.dart';
+    final f = File('${_here(args, err).migrationsDir}/${ts}_$name.dart');
+    _write(f, '''import 'package:lyn_dart/lyn_dart.dart';
 
 final migration = Migration(
   name: '${ts}_$name',
@@ -610,6 +549,25 @@ final migration = Migration(
     out.writeln('Created migration -> ${f.path}');
     return 0;
   }
+
+  /// The project that a file is in: the nearest folder above it with a lyn.json.
+  static LynProject? _projectOf(String file) {
+    for (var dir = File(file).absolute.parent; dir.parent.path != dir.path; dir = dir.parent) {
+      if (File('${dir.path}/lyn.json').existsSync()) return LynProject(LynConfig.load(dir.path));
+    }
+    return null;
+  }
+
+  static LynConfig _here(List<String> args, StringSink err) => _config(_opt(args, '--dir') ?? Directory.current.path, err);
+
+  /// A name that becomes one in Dart code, and a file's.
+  static String _name(String text) => RegExp(r'^[A-Za-z][A-Za-z0-9_]{0,99}$').hasMatch(text)
+      ? text
+      : throw ArgumentError('"$text" can\'t be the name: use letters, digits and _, and start with a letter');
+
+  static void _write(File file, String text) => file
+    ..parent.createSync(recursive: true)
+    ..writeAsStringSync(text);
 
   /// Options that take the next argument as their value.
   static const _valueOptions = {'--dir', '--host', '--port', '--service', '--replicas', '--node', '--out', '--target-os', '--target-arch'};
@@ -659,8 +617,8 @@ lyn-dart $version — Full-Stack Reactive Dart Framework (.lynd)
 Usage: lynd <command> [options]
 
 Commands:
-  new <name> [--minimal|--api|--saas]  Scaffold a new Lyn Dart project
-  serve [dir] [--port 8080]            Start dev server with Isolate HMR & Studio
+  new <folder> [--minimal|--api|--saas]  Make a new app
+  serve [dir] [--port N]               Start dev server with Isolate HMR & Studio
         [--host 127.0.0.1] [--admin] [--service NAME]
         [--split [--replicas N]]       The same, with each @Service in processes of its own
   check [dir]                          Compile & type-check all .lynd files
@@ -672,7 +630,7 @@ Commands:
   make:page <name>                     Generate a .lynd page
   make:crud <Name> [field:type ...]    Generate a page that lists, adds, changes and deletes rows, and its table
         [--auth] [--force]
-  make:model <Model>                   Generate an ActiveRecord Model
+  make:model <Model>                   Generate a model in app/models/
   make:migration <name>                Generate a database migration
   ui:list | ui:add | ui:crud           Manage pre-built zero-JS UI Kit components
   ui:export | ui:install               Export / install portable component JSON bundles

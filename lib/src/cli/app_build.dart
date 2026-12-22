@@ -101,15 +101,16 @@ Future<void> runBuiltApp(List<String> args, LynApp Function(LynConfig) build) as
   Env.load(home);
   if ((Env.get('APP_ENV') ?? '').isEmpty && (Env.get('LYN_ENV') ?? '').isEmpty) Env.set('APP_ENV', 'production');
   try {
-    final app = build(LynConfig.load(home));
+    final config = LynConfig.load(home);
+    final app = build(config);
     if (args.isNotEmpty && args.first != 'serve') {
       exit(await runAppTask(app, args, out: stdout.writeln, err: stderr.writeln));
     }
     final host = Env.get('HOST', '127.0.0.1')!;
-    final server = await app.listen(host: host, port: int.parse(Env.get('PORT', '8080')!));
+    final server = await app.listen(host: host, port: int.parse(Env.get('PORT', '${config.port}')!));
     stdout.writeln('Listening on http://$host:${server.port}');
   } on SocketException catch (e) {
-    stderr.writeln("Can't listen on ${Env.get('HOST', '127.0.0.1')}:${Env.get('PORT', '8080')}: ${e.osError?.message ?? e.message}");
+    stderr.writeln("Can't listen on ${Env.get('HOST', '127.0.0.1')}:${Env.get('PORT') ?? 'the port of lyn.json'}: ${e.osError?.message ?? e.message}");
     exit(1);
   } catch (e, st) {
     stderr.writeln('The app failed while starting: $e\n$st');

@@ -119,7 +119,7 @@ Future<(int passed, int failed)> runRegisteredTests() async {
   var failed = 0;
   // TEST_NAME='Admin' dart run test/run_all.dart runs those with this in their name
   final only = Platform.environment['TEST_NAME'] ?? '';
-  final entries = _queue.where((t) => t.name.contains(only)).toList();
+  final entries = _queue.where((t) => only.split('|').any(t.name.contains)).toList();
   _queue.clear();
 
   for (final t in entries) {

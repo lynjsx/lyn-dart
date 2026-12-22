@@ -38,6 +38,9 @@ class ServerFunctionEntry {
   final String file;
   final int line;
 
+  /// The components whose browser code calls it.
+  final List<String> callers;
+
   const ServerFunctionEntry({
     required this.name,
     required this.handler,
@@ -52,6 +55,7 @@ class ServerFunctionEntry {
     this.docSummary = '',
     this.file = '<dart>',
     this.line = 1,
+    this.callers = const [],
   });
 }
 
@@ -92,6 +96,7 @@ class ServerRegistry {
     String docSummary = '',
     String file = '<dart>',
     int line = 1,
+    List<String> callers = const [],
   }) {
     register(ServerFunctionEntry(
       name: name,
@@ -107,6 +112,7 @@ class ServerRegistry {
       docSummary: docSummary,
       file: file,
       line: line,
+      callers: callers,
     ));
   }
 

@@ -6,6 +6,7 @@
 library;
 
 import 'dart:async';
+import 'dart:io' show File;
 import '../core/error_log.dart';
 import '../core/errors.dart';
 import 'query.dart';
@@ -331,6 +332,9 @@ class Db {
   static final Map<String, DbConnection Function()> _factories = {};
   static String _defaultName = 'default';
 
+  /// The file of [useDefault], until a connection by that name is made.
+  static String? _defaultFile;
+
   static final List<QueryLogHook> _queryHooks = [];
   static final List<TableReadHook> _readHooks = [];
   static final List<TableWriteHook> _writeHooks = [];
@@ -380,8 +384,12 @@ class Db {
     return conn;
   }
 
+  /// The SQLite database for code that connects none (`database` in lyn.json; null: none). Its file, and the folder it is
+  /// in, are made when something uses it first.
+  static void useDefault(String? file) => _defaultFile = file;
+
   static bool get hasConnection =>
-      _connections.containsKey(_defaultName) || _factories.containsKey(_defaultName);
+      _connections.containsKey(_defaultName) || _factories.containsKey(_defaultName) || (_defaultFile != null && _defaultName == 'default');
 
   static DbConnection connection([String? name]) {
     final key = name ?? _defaultName;
@@ -392,6 +400,11 @@ class Db {
       final created = factory();
       _connections[key] = created;
       return created;
+    }
+    final file = _defaultFile;
+    if (file != null && key == 'default') {
+      if (file != ':memory:') File(file).parent.createSync(recursive: true);
+      return _connections[key] = DbConnection(SqliteDbDriver(file), name: key);
     }
     throw StateError('No database connection "$key" configured. Call Db.connect(...) first.');
   }
@@ -476,6 +489,7 @@ class Db {
     }
     _connections.clear();
     _factories.clear();
+    _defaultFile = null;
     _defaultName = 'default';
   }
 }
