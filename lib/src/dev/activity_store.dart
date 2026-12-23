@@ -178,7 +178,8 @@ class ActivityStore {
     }
   }
 
-  static const Duration _patience = Duration(milliseconds: 100);
+  /// Enough on a busy computer; the task isn't held up for longer.
+  static const Duration _patience = Duration(milliseconds: 500);
 
   /// Notes how a run ended: with an [error], or well. [tasks] are the keys of all tasks there are; others are forgotten.
   void runEnded(RunMark? run, {required double durationMs, Object? error, required List<String> tasks}) {
@@ -231,7 +232,6 @@ class ActivityStore {
   }
 
   void _remember(Map<String, TaskRun> runs, List<String> tasks) {
-    // (the task isn't held up for this)
     final lock = PrivateFiles.lockWithin('$dir/schedule.lock', _patience);
     if (!lock.isHeld) return;
     try {

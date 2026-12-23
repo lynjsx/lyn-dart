@@ -13,6 +13,14 @@ import 'harness.dart';
 import 'served.dart';
 import 'studio_fixture.dart';
 
+/// Has a file locked for 0.2 s.
+void _holdForAMoment((String, SendPort) what) {
+  final held = PrivateFiles.lock(what.$1);
+  what.$2.send(held.isHeld);
+  sleep(const Duration(milliseconds: 200));
+  held.release();
+}
+
 /// The tasks of the app, as the process that runs one of them has them. Each run adds a line to `<name>.txt`.
 const _boot = r'''
 import 'dart:async';
@@ -279,6 +287,16 @@ void registerStudioRunsTests() {
           await LynSchedule.runNow(LynSchedule.list().first);
           expect((await _task(app, '0:a'))['lastRun']['status'], 'ran');
           expectFalse(File(app.path('.lyn-cache/studio/runs/1700000000000000-0000000a-$key.run')).existsSync());
+        }, () => LynSchedule.call('a', '* * * * *', () {})));
+
+    test('A run that ends while another process has the list for a moment is noted all the same', () => tasks((app, store) async {
+          final path = app.path('.lyn-cache/studio/schedule.lock'), key = ActivityStore.taskKeys(['a']).single;
+          final run = store.runStarted(key);
+          final messages = ReceivePort();
+          await Isolate.spawn(_holdForAMoment, (path, messages.sendPort));
+          expect(await messages.first, true, 'it is locked');
+          store.runEnded(run, durationMs: 1, tasks: [key]);
+          expect(store.runs()[key]?.last?['status'], 'ran');
         }, () => LynSchedule.call('a', '* * * * *', () {})));
 
     test('A folder that can\'t be used costs the task nothing', () => tasks((app, store) async {
