@@ -6,7 +6,7 @@ on:
   pull_request:
 
 # What can't run here: a real browser (the tests run the JavaScript in Node.js, with an imitation of the document and with
-# jsdom), Windows, and the HTTP services behind mail, S3 and OAuth (tested against fakes).
+# jsdom), Windows, and the HTTP services behind mail, S3 and OAuth (tested against fakes). Redis is a real one.
 permissions:
   contents: read
 
@@ -20,6 +20,13 @@ jobs:
       matrix:
         # The oldest that pubspec.yaml allows, and the newest
         sdk: ['3.5.0', stable]
+    services:
+      redis:
+        image: redis:7.4-alpine
+        ports: ['6379:6379']
+        options: --health-cmd "redis-cli ping" --health-interval 2s --health-timeout 3s --health-retries 15
+    env:
+      LYN_TEST_REDIS_DSN: redis://127.0.0.1:6379
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dart-lang/setup-dart@cee4e449d4fea02e63936d7de06aebedcd436e91 # v1.9.0

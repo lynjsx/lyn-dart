@@ -11,6 +11,12 @@ import 'harness.dart';
 import 'served.dart';
 import 'studio_fixture.dart';
 
+class _Late extends Migrator {
+  _Late(super.migrations);
+  @override
+  List<String> applied() => const [];
+}
+
 /// A database of another kind: it answers with [answers], and keeps what it was asked.
 class _OtherDb implements DbDriver {
   @override
@@ -231,6 +237,23 @@ void registerEdgeCaseTests() {
         expect('applied'.allMatches('${status.stdout}').length, 3, '${status.stdout}');
         expect(Directory('${dir.path}/.lyn-cache/gen').listSync(), const [], 'each removes the code it made');
       });
+    });
+  });
+
+  group('A migration that another process was faster with', () {
+    test('isn\'t applied or undone a second time', () {
+      Db.connect('sqlite::memory:');
+      try {
+        var ups = 0, downs = 0;
+        final all = [Migration(name: 'one', up: () => ups++, down: () => downs++)];
+        expect(Migrator(all).run(), ['one']);
+        // It looked before the other one was done
+        expect(_Late(all).run(), const <String>[]);
+        expect([ups, Migrator(all).applied()], [1, ['one']]);
+        expect([Migrator(all).rollback(), Migrator(all).rollback(), downs], [['one'], const <String>[], 1]);
+      } finally {
+        Db.disconnectAll();
+      }
     });
   });
 

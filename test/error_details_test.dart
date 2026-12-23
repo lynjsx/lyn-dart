@@ -119,7 +119,8 @@ void registerErrorDetailsTests() {
         expect(project.compileAll().diagnostics, const []);
         final ok = await project.handle(_from('127.0.0.1', '/'));
         expect(ok.status, 200, ok.body);
-        // (top-level variables are made once: asked last)
+        // Looking at the project meanwhile, as Studio's preview of a component does, forgets nothing of the running app
+        expect(project.problemsWith('${dir.path}/ui/pages/other.lynd', 'LynNode Other() => <p>x</p>;'), const []);
         final lines = [for (final m in RegExp(r'at\((\d+),').allMatches(_places)) int.parse(m[1]!)];
         final counted = [for (final (i, l) in _places.split('\n').indexed) if (RegExp(r'\bat\(\d').hasMatch(l)) i + 1];
         expect(lines.toSet().toList(), counted, 'the sample says its own lines');

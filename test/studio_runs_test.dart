@@ -10,6 +10,7 @@ import 'package:lyn_dart/src/core/private_files.dart';
 import 'package:lyn_dart/src/dev/activity_store.dart';
 import 'package:lyn_dart/src/dev/task_runs.dart';
 import 'harness.dart';
+import 'served.dart';
 import 'studio_fixture.dart';
 
 /// The tasks of the app, as the process that runs one of them has them. Each run adds a line to `<name>.txt`.
@@ -410,6 +411,52 @@ void registerStudioRunsTests() {
         LynSchedule.reset();
         dir.deleteSync(recursive: true);
       }
+    });
+
+    test('an answer that nobody waits for any more is not left behind', () {
+      final dir = Directory.systemTemp.createTempSync('lyn_answer_');
+      try {
+        final wait = File('${dir.path}/r.wait')..writeAsStringSync('');
+        var looked = 0;
+        const result = (status: 'ran', durationMs: 1.0, error: null);
+        // Studio stops waiting between the two looks of the task's process
+        IOOverrides.runZoned(() => TaskRuns.answer('${dir.path}/r', result), createFile: (path) {
+          if (path.endsWith('.wait') && ++looked == 2) Zone.root.run(wait.deleteSync);
+          return Zone.root.run(() => File(path));
+        });
+        expect([looked, dir.listSync().length], [2, 0]);
+        TaskRuns.answer('${dir.path}/r', result);
+        expect(dir.listSync(), const <Object>[]);
+        wait.writeAsStringSync('');
+        TaskRuns.answer('${dir.path}/r', result);
+        expect(File('${dir.path}/r.done').existsSync(), true);
+      } finally {
+        dir.deleteSync(recursive: true);
+      }
+    });
+
+    test('a server that starts, and each run, tidies up first', () async {
+      final ended = await Process.start(Platform.resolvedExecutable, ['--version']);
+      await ended.exitCode;
+      await _app((app) async {
+        final stale = File(app.path('.lyn-cache/studio/now/${ended.pid}-a.done'))..createSync(recursive: true);
+        expect((await _run(app, '0:tidy'))['status'], 'ran');
+        expect(stale.existsSync(), false);
+        final gen = Directory(app.path('.lyn-cache/gen/task${ended.pid}-1'))..createSync(recursive: true);
+        stale.createSync(recursive: true);
+        final served = await Served.start(Directory(app.dir), await freePort());
+        try {
+          await served.until('running at');
+          await _until(() => !stale.existsSync() && !gen.existsSync(), 'the files are gone');
+        } finally {
+          await served.stop();
+        }
+        // An app that serves itself does it too
+        stale.createSync(recursive: true);
+        final server = await app.app.listen(port: 0);
+        expect(stale.existsSync(), false);
+        await server.close(force: true);
+      });
     });
 
     test('what a server left that died goes when the next one starts; what one that runs has there stays', () async {

@@ -6,6 +6,7 @@ import 'dart:io';
 import 'dart:typed_data';
 import 'package:lyn_dart/lyn_dart.dart';
 import 'package:lyn_dart/src/cli/crud.dart';
+import 'package:lyn_dart/src/core/private_files.dart';
 import 'package:lyn_dart/src/dev/remote_demo.dart';
 import 'package:lyn_dart/src/ui/remote_registry.dart';
 import 'harness.dart';
@@ -457,6 +458,20 @@ void registerStudioUiTests() {
       }
     });
 
+    test('a demo that is stopped takes the programs along that it started', () => _demos((run) async {
+          final left = File('${Directory.systemTemp.path}/left-$pid');
+          final here = '"${Platform.resolvedExecutable}" "${Directory.current.path}/test/fixtures/leaves_program.dart" "${left.path}"';
+          await _withProgram('exec $here', (program) async {
+            expectContains(await run(_demo, with_: RemoteDemo(os: 'linux', sandbox: program, buildLimit: const Duration(seconds: 8))), 'took longer than 8');
+          });
+          final program = int.parse(left.readAsStringSync());
+          for (var i = 0; i < 100 && PrivateFiles.isRunning(program); i++) {
+            await Future<void>.delayed(const Duration(milliseconds: 20));
+          }
+          expect(PrivateFiles.isRunning(program), false);
+          left.deleteSync();
+        }));
+
     test('what each sandbox is told', () {
       List<String> of(String os, {String? framework}) => RemoteDemo.command(os, '/x/sandbox', '/sdk "1"/bin/dart', '/tmp/d', ['a b'], framework: framework);
       final linux = of('linux');
@@ -467,7 +482,7 @@ void registerStudioUiTests() {
       final builds = of('linux', framework: '/lyn');
       expect([after(builds, '/lyn/lib'), builds[builds.indexOf('--bind') + 1]], ['--ro-bind-try', '/tmp/d']);
       final mac = of('macos'), profile = mac[mac.indexOf('-p') + 1];
-      for (final rule in ['(deny network*)', '(deny process-fork)', '(deny file-write*)\n(allow file-write* (literal "/dev/null"))', r'(allow process-exec* (subpath "/sdk \"1\"/bin"))']) {
+      for (final rule in ['(deny network*)', '(deny process-fork)', '(deny file-write*)\n(allow file-write* (literal "/dev/null"))', r'(allow process-exec* (subpath "/sdk \"1\"/bin"))', '(deny file-map-executable (subpath "/tmp/d"))']) {
         expectContains(profile, rule);
       }
       final building = of('macos', framework: '/lyn').join('\n');
