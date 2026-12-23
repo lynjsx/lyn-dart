@@ -42,7 +42,8 @@ void bootstrap(LynApp app) {
   LynSchedule.call('who', '0 3 * * *', () => File('$root/who').writeAsStringSync('${Auth.user()}'));
   LynSchedule.call('slow </b>', '0 3 * * *', () async {
     ran('slow');
-    while (!File('$root/go').existsSync()) await Future<void>.delayed(const Duration(milliseconds: 20));
+    // (without its folder too: a test run that was stopped leaves no process behind)
+    while (Directory(root).existsSync() && !File('$root/go').existsSync()) await Future<void>.delayed(const Duration(milliseconds: 20));
   }, withoutOverlapping: true);
   LynSchedule.call('odd', 'not a cron', () => ran('odd'));
   LynSchedule.call('never', '0 0 31 2 *', () => ran('never'));
