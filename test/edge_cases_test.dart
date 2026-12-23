@@ -420,5 +420,34 @@ void registerEdgeCaseTests() {
         expect([code, err], [1, 'There are no .lynd files in ${dir.path}/ui.\n']);
       });
     });
+
+    test('a transaction inside another one is in the words of its database, and undone alone', () async {
+      for (final (dialect, save, keep, undo) in [
+        ('mysql', 'SAVEPOINT lyn_sp_1', 'RELEASE SAVEPOINT lyn_sp_1', 'ROLLBACK TO SAVEPOINT lyn_sp_1'),
+        ('sqlsrv', 'SAVE TRANSACTION lyn_sp_1', null, 'ROLLBACK TRANSACTION lyn_sp_1'),
+      ]) {
+        final db = _OtherDb(dialect, (sql, params) => <Map<String, dynamic>>[]);
+        final c = DbConnection(db);
+        final begin = dialect == 'sqlsrv' ? 'BEGIN TRANSACTION' : 'BEGIN';
+        c.transaction(() {
+          c.transaction(() => c.execute('one'));
+          expectThrows<StateError>(() => c.transaction(() {
+                c.execute('two');
+                throw StateError('no');
+              }));
+        });
+        final asked = [begin, save, 'one', if (keep != null) keep, save, 'two', undo, 'COMMIT'];
+        expect(db.asked, asked, dialect);
+        db.asked.clear();
+        await c.transactionAsync(() async {
+          await c.transactionAsync(() async => c.execute('one'));
+          await expectThrowsAsync<StateError>(() => c.transactionAsync(() async {
+                c.execute('two');
+                throw StateError('no');
+              }));
+        });
+        expect(db.asked, asked, '$dialect, awaited');
+      }
+    });
   });
 }

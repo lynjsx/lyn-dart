@@ -3,6 +3,8 @@ library;
 
 import 'dart:convert';
 import 'dart:io';
+import '../compiler/source_file.dart';
+import '../dev/mask.dart';
 import 'env.dart';
 
 /// A `lyn.json` that can't be used at all: running without it could leave an app without its sign-in and access rules.
@@ -26,6 +28,9 @@ class LynConfig {
   final String uiDir;
   final List<String>? _sourceDirs;
   final String? pagesDir;
+
+  /// What the generators name source files (`extension`): `lynd` or `ldart`. Files of both are read.
+  final String extension;
   final String? _componentsDir;
   final String cacheDir;
   final String publicDir;
@@ -53,6 +58,7 @@ class LynConfig {
     required this.uiDir,
     List<String>? sourceDirs,
     this.pagesDir,
+    this.extension = 'lynd',
     String? componentsDir,
     required this.cacheDir,
     required this.publicDir,
@@ -113,7 +119,16 @@ class LynConfig {
     }
     var bootstrap = keys.bootstrap();
     if (bootstrap == null && File(_join(root, 'app/boot.dart')).existsSync()) bootstrap = 'app/boot.dart';
-    final database = keys.path('database');
+    var database = keys.path('database');
+    final scheme = RegExp(r'^[A-Za-z][A-Za-z0-9+.-]+:').firstMatch(database ?? '')?[0];
+    if (database != null && scheme != null) {
+      final path = database.substring(scheme.length).replaceFirst(RegExp('^//'), ''); // (sqlite:///srv/app.sqlite)
+      if (scheme.toLowerCase() != 'sqlite:' || path.trim().isEmpty) {
+        throw LynConfigException('lyn.json: "database" is the path of an SQLite file, such as "database/app.sqlite", and not '
+            '${Mask.secrets(database)}. Connect any other database in the bootstrap file');
+      }
+      database = path;
+    }
 
     final isProd = Env.isProduction();
     final effectiveDev = isProd ? false : (dev ?? keys.flag('dev') ?? false);
@@ -123,6 +138,7 @@ class LynConfig {
       sourceDirs: sources,
       pagesDir: pages == '' ? null : (pages == null ? _inSource(ui, 'pages') : _join(root, pages)),
       componentsDir: switch (keys.path('components')) { final rel? => _join(root, rel), _ => _inSource(ui, 'components') },
+      extension: keys.extension(),
       cacheDir: _join(root, keys.path('cache') ?? '.lyn-cache'),
       publicDir: publicDir,
       storageDir: _join(root, keys.path('storage') ?? 'storage'),
@@ -187,6 +203,7 @@ class LynConfig {
         uiDir: uiDir,
         sourceDirs: sourceDirs,
         pagesDir: pagesDir,
+        extension: extension,
         componentsDir: componentsDir,
         cacheDir: cacheDir ?? this.cacheDir,
         publicDir: publicDir,
@@ -275,6 +292,13 @@ class _Keys {
     if (value == 'mpa' || value == 'ssr') return 'mpa'; // (its name in other places)
     _wrong('navigation', '"spa" or "mpa"', 'spa');
     return 'spa';
+  }
+
+  String extension() {
+    final value = _json['extension'];
+    if (SourceFile.extensions.contains(value)) return value as String;
+    if (value != null) _wrong('extension', SourceFile.extensions.map((e) => '"$e"').join(' or '), SourceFile.extensions.first);
+    return SourceFile.extensions.first;
   }
 
   int port() {

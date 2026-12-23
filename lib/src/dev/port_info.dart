@@ -6,6 +6,8 @@ library;
 
 import 'dart:convert';
 import 'dart:io';
+import '../compiler/source_file.dart';
+import '../config/lyn_config.dart';
 import '../core/resources.dart';
 import '../ui/remote_registry.dart';
 import '../version.dart';
@@ -26,16 +28,16 @@ abstract final class PortInfo {
 
   static const List<String> adminFeatures = ['groups', 'login', 'devLogin', 'rbac', 'rbac.inspect', 'docs', 'csv.import', 'csv.export'];
 
-  static Map<String, dynamic> framework() => {
+  static Map<String, dynamic> framework([LynConfig? config]) => {
         'name': 'Lyn Dart',
         'id': 'lyn-dart',
         'lang': 'dart',
         'version': lynVersion,
-        'fileExt': '.lynd',
+        'fileExt': '.${config?.extension ?? SourceFile.extensions.first}',
         'runtime': 'Dart',
         'runtimeVersion': Platform.version.split(' ').first,
         'componentsRepo': RemoteRegistry.defaultRepo,
-        'keywords': const ['dart', 'pub', 'lynd'],
+        'keywords': const ['dart', 'pub', ...SourceFile.extensions],
       };
 
   static const Map<String, String> studioText = {

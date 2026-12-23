@@ -3,6 +3,7 @@ library;
 
 import 'dart:convert';
 import 'dart:io';
+import '../compiler/source_file.dart';
 import '../core/crypto.dart';
 import '../core/json_util.dart';
 
@@ -29,11 +30,12 @@ class NewApp {
     return title.isEmpty ? 'App' : title;
   }
 
-  static Map<String, dynamic> settings(String title) => {
+  static Map<String, dynamic> settings(String title, [String? extension]) => {
         'name': title,
         'sources': ['ui'],
         'pages': 'ui/pages',
         'components': 'ui/components',
+        'extension': extension ?? SourceFile.extensions.first,
         'public': 'public',
         'cache': '.lyn-cache',
         'navigation': 'spa',
@@ -44,10 +46,11 @@ class NewApp {
       };
 
   /// The files of an app, by their paths in its folder. A path that ends in / is an empty folder.
-  static Map<String, String> files(String title, String preset) {
+  static Map<String, String> files(String title, String preset, [String? extension]) {
     final accounts = preset == 'default' || preset == 'saas';
+    final ext = SourceFile.checked(extension ?? SourceFile.extensions.first);
     return {
-      'lyn.json': '${const JsonEncoder.withIndent('  ').convert(settings(title))}\n',
+      'lyn.json': '${const JsonEncoder.withIndent('  ').convert(settings(title, extension))}\n',
       '.env': _env(title, randomHex(32)),
       '.env.example': _env(title, ''),
       '.gitignore': _gitignore,
@@ -57,31 +60,31 @@ class NewApp {
       'public/': '',
       'database/migrations/': '',
       if (preset == 'api') ...{
-        'ui/api/health.lynd': _health,
-        'ui/api/items.lynd': _items,
+        'ui/api/health.$ext': _health,
+        'ui/api/items.$ext': _items,
         'database/migrations/001_create_items.dart': _itemsTable,
       } else ...{
-        'ui/pages/layout.lynd': _layout(title, accounts, preset == 'saas'),
-        'ui/pages/index.lynd': _index(title),
-        'ui/components/Counter.lynd': _counter,
+        'ui/pages/layout.$ext': _layout(title, accounts, preset == 'saas'),
+        'ui/pages/index.$ext': _index(title),
+        'ui/components/Counter.$ext': _counter,
         'public/app.css': _css,
       },
       if (accounts) ...{
-        'ui/pages/login.lynd': _login,
-        'ui/pages/dashboard.lynd': _dashboard,
+        'ui/pages/login.$ext': _login,
+        'ui/pages/dashboard.$ext': _dashboard,
         'database/migrations/001_create_users.dart': _usersTable,
       },
       if (preset == 'saas') ...{
         'app/models/project.dart': _projectModel,
-        'ui/pages/projects.lynd': _projects,
+        'ui/pages/projects.$ext': _projects,
         'database/migrations/002_create_projects.dart': _projectsTable,
       },
     };
   }
 
   /// Writes [files] into [folder]. What is there already stays.
-  static void write(String folder, String preset) {
-    final all = files(titleOf(folder), preset);
+  static void write(String folder, String preset, {String? extension}) {
+    final all = files(titleOf(folder), preset, extension);
     all.forEach((path, text) {
       if (path.endsWith('/')) {
         Directory('$folder/$path').createSync(recursive: true);

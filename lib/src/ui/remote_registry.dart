@@ -17,6 +17,7 @@ library;
 
 import 'dart:convert';
 import 'dart:io';
+import '../compiler/source_file.dart';
 import '../config/env.dart';
 import '../core/crypto.dart';
 import '../core/json_util.dart';
@@ -270,7 +271,7 @@ abstract final class RemoteRegistry {
   static Future<({String path, String commit, String sha256})> install(String file, LynConfig config,
       {String repo = defaultRepo, String branch = defaultBranch, String? commit, bool overwrite = false}) async {
     final path = file.replaceFirst(RegExp('^/+'), '');
-    if (!_isComponent(path)) throw RemoteRegistryException("Only .lynd or .lyn-ui.json component files can be installed: '$path'");
+    if (!_isComponent(path)) throw RemoteRegistryException("Only .lynd, .ldart or .lyn-ui.json component files can be installed: '$path'");
     _checkBranch(branch);
     if (commit != null && !isCommit(commit)) throw RemoteRegistryException("Not a commit: '$commit'");
     final got = await preview(path, repo: repo, branch: commit ?? branch);
@@ -351,11 +352,11 @@ abstract final class RemoteRegistry {
   }
 
   static bool _isPath(String file) => file.isNotEmpty && !file.startsWith('/') && !file.contains('..') && !file.contains(r'\') && !file.contains('\u0000');
-  static bool _isComponent(String file) => _isPath(file) && (file.endsWith('.lynd') || file.endsWith('.lyn-ui.json'));
+  static bool _isComponent(String file) => _isPath(file) && (SourceFile.isSource(file) || file.endsWith('.lyn-ui.json'));
   static bool _isReadable(String file) => _isComponent(file) || (_isPath(file) && file.endsWith('.md'));
   static bool _isImage(String file) => _isPath(file) && RegExp(r'\.(svg|png|jpe?g|webp)$', caseSensitive: false).hasMatch(file);
 
-  static String _nameOf(String file) => file.split('/').last.replaceFirst(RegExp(r'(\.lyn-ui\.json|\.lynd)$'), '');
+  static String _nameOf(String file) => SourceFile.nameOf(file).replaceFirst(RegExp(r'\.lyn-ui\.json$'), '');
   static String _capital(String word) => word.isEmpty ? word : '${word[0].toUpperCase()}${word.substring(1)}';
   static String _text(Object? value, [String fallback = '']) => value is String || value is num ? '$value' : fallback;
 

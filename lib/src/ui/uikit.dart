@@ -7,6 +7,7 @@ import 'dart:io';
 import '../compiler/analyzer.dart';
 import '../compiler/file_compiler.dart';
 import '../compiler/jsx_ast.dart';
+import '../compiler/source_file.dart';
 import '../config/env.dart';
 import '../core/errors.dart';
 import '../project.dart';
@@ -126,20 +127,22 @@ class UiKit {
   }
 
   /// Copies the built-in component [name] into the folder [destDir]. Returns the new file's path.
-  static String add(String name, String destDir, {bool overwrite = false}) {
+  static String add(String name, String destDir, {bool overwrite = false, String? extension}) {
     final found = catalog.where((c) => c.name.toLowerCase() == name.toLowerCase()).firstOrNull;
     final source = found == null ? null : sourceOf(found.name);
     if (source == null) {
       throw ArgumentError('There is no component "$name" in the UI kit. It has: ${catalog.map((c) => c.name).join(', ')}');
     }
-    final path = '$destDir${Platform.pathSeparator}${found!.name}.lynd';
+    final path = SourceFile.target(destDir, found!.name, extension);
     writeNew(path, source, overwrite: overwrite);
     return path;
   }
 
   /// [add], to the components folder of the project in [projectDir].
-  static String addToProject(String name, String projectDir, {bool overwrite = false}) =>
-      add(name, LynConfig.load(projectDir).componentsDir, overwrite: overwrite);
+  static String addToProject(String name, String projectDir, {bool overwrite = false}) {
+    final config = LynConfig.load(projectDir);
+    return add(name, config.componentsDir, overwrite: overwrite, extension: config.extension);
+  }
 
   /// Generates a complete reactive CRUD page `.lynd` for [resourceName] and [fields].
   static String generateCrudPage(String resourceName, List<String> fieldNames) {
@@ -212,7 +215,7 @@ $inputs
     final source = utf8.decode(file.readAsBytesSync(), allowMalformed: true);
     final analysis = FileCompiler.compileSource(source, file: file.absolute.path).analysis;
     if (analysis.components.isEmpty) throw ArgumentError('There is no component in $componentFilePath');
-    final name = cleanName('${meta['name'] ?? file.uri.pathSegments.last.replaceAll('.lynd', '')}');
+    final name = cleanName('${meta['name'] ?? SourceFile.nameOf(file.path)}');
     final requires = project == null ? const <String>[] : _uses(analysis, source, file.absolute.path, project);
     return {
       'schema': schema,
@@ -277,7 +280,7 @@ $inputs
   static String installSource(String name, String source, String destDir,
       {bool overwrite = false, LynProject? project, List<String> requires = const []}) {
     if (source.length > maxSource) throw ArgumentError('$name is larger than $maxSource characters, the most a component to install may have');
-    final path = '$destDir${Platform.pathSeparator}$name.lynd';
+    final path = SourceFile.target(destDir, name, project?.config.extension);
     final wrong = project == null ? _alone(path, source) : project.problemsWith(path, source);
     if (wrong.isNotEmpty) {
       final missing = project == null ? const <String>[] : requires.where((r) => !project.has(r)).toList();

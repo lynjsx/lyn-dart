@@ -85,7 +85,7 @@ class DevErrorPage {
   </header>
   <main>
     <pre>${Html.escape(error is CompileError || error is DartErrors ? Mask.secrets('$error') : '$title: $msg')}</pre>
-    ${excerpt.isNotEmpty ? '<h3>Source (.lynd)</h3><pre>$excerpt</pre>' : ''}
+    ${excerpt.isNotEmpty ? '<h3>Source</h3><pre>$excerpt</pre>' : ''}
     ${'$stack'.isEmpty ? '' : '<h3>Stack Trace</h3><pre>${Html.escape(Mask.secrets('$stack'))}</pre>'}
   </main>
 </body>

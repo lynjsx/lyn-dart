@@ -11,6 +11,7 @@ import '../auth/auth.dart';
 import '../cache/cache.dart';
 import '../cli/crud.dart';
 import '../compiler/analyzer.dart';
+import '../compiler/source_file.dart';
 import '../config/env.dart';
 import '../core/errors.dart';
 import '../core/json_util.dart';
@@ -317,7 +318,7 @@ class LynStudio {
       'lastCompile': _lastCompile,
       'refreshMs': refreshMs,
       'env': Env.partlyMasked(),
-      'framework': PortInfo.framework(),
+      'framework': PortInfo.framework(config),
       'features': [for (final f in PortInfo.studioFeatures) if (f != 'activity.mail' || StudioActivity.keepsMail) f],
       'text': PortInfo.studioText,
     };
@@ -715,7 +716,7 @@ class LynStudio {
   /// (Dart files of an app have no namespaces, so components have none.)
   Map<String, dynamic> get _target => {'componentsDir': _relative(config.componentsDir), 'componentsNamespace': ''};
 
-  bool _isInstalled(Object? name) => File('${config.componentsDir}/$name.lynd').existsSync();
+  bool _isInstalled(Object? name) => File(SourceFile.target(config.componentsDir, '$name')).existsSync();
 
   Map<String, dynamic> _catalog() => {
         ..._target,
@@ -794,7 +795,7 @@ class LynStudio {
     final name = body.text('name').trim();
     final force = body.flag('force');
     if (name.isEmpty) throw const RpcError('Component name is required', 400);
-    return {'ok': true, 'path': _relative(UiKit.add(name, config.componentsDir, overwrite: force)), 'namespace': ''};
+    return {'ok': true, 'path': _relative(UiKit.add(name, config.componentsDir, overwrite: force, extension: config.extension)), 'namespace': ''};
   }
 
   Map<String, dynamic> _crud(JsonBody body) {
@@ -818,10 +819,10 @@ class LynStudio {
   Map<String, dynamic> _export(JsonBody body) {
     final file = body.text('file').trim().replaceFirst(RegExp(r'^[/\\]+'), '');
     final meta = {for (final k in const ['name', 'version', 'author', 'description']) if (body.text(k).trim() != '') k: body.text(k).trim()};
-    if (file.isEmpty || file.contains('..') || file.contains('\u0000')) throw const RpcError('Valid project .lynd file is required', 400);
+    if (file.isEmpty || file.contains('..') || file.contains('\u0000')) throw const RpcError('A source file of the project is required', 400);
     final project = LynProject(config);
     final path = '${config.root}/$file';
-    if (!project.discoverLyndFiles().contains(path)) throw const RpcError('Only .lynd files inside configured project sources can be exported', 404);
+    if (!project.discoverLyndFiles().contains(path)) throw const RpcError('Only source files inside the source folders of the project can be exported', 404);
     return {'ok': true, 'bundle': UiKit.exportBundle(path, meta: meta, project: project)};
   }
 

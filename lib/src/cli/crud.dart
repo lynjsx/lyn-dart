@@ -3,6 +3,7 @@
 library;
 
 import 'dart:io';
+import '../compiler/source_file.dart';
 import '../config/env.dart';
 import '../db/db.dart';
 import '../db/schema.dart';
@@ -178,7 +179,7 @@ class Crud {
   /// Writes the page and, for a table that isn't there, its migration unless there is one. Returns the files. A page that
   /// the project wouldn't compile with, or whose URL another page has, isn't written.
   List<String> write(LynConfig cfg, {bool overwrite = false}) {
-    final page = '${cfg.pagesDir ?? '${cfg.uiDir}/pages'}/$table.lynd';
+    final page = SourceFile.target(cfg.pagesDir ?? '${cfg.uiDir}/pages', table, cfg.extension);
     if (!overwrite && File(page).existsSync()) throw ArgumentError('The page $page exists already. Choose to overwrite it (--force)');
     final wrong = LynProject(cfg).problemsWith(page, pageSource);
     if (wrong.isNotEmpty) throw ArgumentError('The page would not work here, so it was not written: ${wrong.first}');

@@ -10,6 +10,7 @@ import 'auth/permissions.dart';
 import 'compiler/analyzer.dart';
 import 'compiler/file_compiler.dart';
 import 'compiler/jsx_ast.dart';
+import 'compiler/source_file.dart';
 import 'config/env.dart';
 import 'core/crypto.dart';
 import 'core/errors.dart';
@@ -107,14 +108,14 @@ class LynProject {
   Iterable<String> get _folders => {...config.sourceDirs, if (config.pagesDir != null) config.pagesDir!, config.componentsDir};
 
   bool _isSource(String path) =>
-      path.endsWith('.lynd') && _folders.any((d) => path.startsWith('${Directory(d).absolute.path}${Platform.pathSeparator}'));
+      SourceFile.isSource(path) && _folders.any((d) => path.startsWith('${Directory(d).absolute.path}${Platform.pathSeparator}'));
 
   List<String> discoverLyndFiles() {
     final files = <String>{
       for (final folder in _folders)
         if (Directory(folder).existsSync())
           for (final f in Directory(folder).listSync(recursive: true, followLinks: false))
-            if (f is File && f.path.endsWith('.lynd')) f.absolute.path,
+            if (f is File && SourceFile.isSource(f.path)) f.absolute.path,
     };
     return files.toList()..sort();
   }
@@ -213,8 +214,9 @@ class LynProject {
             );
           }
           if (components.containsKey(comp.name)) {
+            final first = compiledFiles.entries.firstWhere((e) => e.value.className == components[comp.name]!.$1);
             diags.add(CompileError(
-              'Duplicate component name "${comp.name}"',
+              'Duplicate component name "${comp.name}"${first.key == absPath ? '' : ': ${_relPath(first.key)}:${components[comp.name]!.$2.line} declares it too'}',
               absPath,
               comp.line,
               1,
@@ -276,6 +278,7 @@ class LynProject {
 
     // Discover file-based layouts & pages under ui/pages/
     _discoverPagesAndLayouts();
+    _checkPageFiles(diags);
 
     // Cross-file component reference check
     _checkComponentRefs(diags);
@@ -319,6 +322,31 @@ class LynProject {
         layouts,
       );
 
+  static bool _isLayout(String path) => SourceFile.nameOf(path).toLowerCase() == 'layout';
+  static bool _isNotFound(String path) => const {'not_found', 'notfound', '404'}.contains(SourceFile.nameOf(path).toLowerCase());
+
+  /// Two files of the pages folder for the same thing: which of them is shown would depend on the order they are found in.
+  void _checkPageFiles(List<Map<String, dynamic>> diags) {
+    final root = config.pagesDir;
+    if (root == null) return;
+    final absPages = Directory(root).absolute.path;
+    final first = <String, String>{};
+    for (final MapEntry(key: path, value: file) in compiledFiles.entries) {
+      if (!path.startsWith('$absPages${Platform.pathSeparator}')) continue;
+      final folder = _relPath(File(path).parent.path);
+      final what = _isLayout(path)
+          ? 'the layout of $folder'
+          : _isNotFound(path)
+              ? 'the page of $folder for an address that there isn\'t'
+              : pages.any((p) => p.file == path && p.comp.route == null)
+                  ? 'the page ${_filePathToRoutePattern(path, absPages)}'
+                  : null;
+      if (what == null || file.analysis.components.isEmpty) continue;
+      final other = first.putIfAbsent(what, () => path);
+      if (other != path) diags.add(CompileError('${_relPath(other)} is $what too: there can be one', path, 1, 1).toDiagnostic());
+    }
+  }
+
   /// The pages and layouts of [files] (path -> the class the file compiles to, and its components), into [pages] and [layouts].
   void _findPagesAndLayouts(
     Map<String, (String, List<CompDef>)> files,
@@ -332,8 +360,7 @@ class LynProject {
     // 1. Discover layouts (`layout.lynd` or `Layout.lynd`)
     for (final MapEntry(key: path, value: (className, comps)) in files.entries) {
       if (!path.startsWith(absPages)) continue;
-      final baseName = File(path).uri.pathSegments.last.toLowerCase();
-      if (baseName == 'layout.lynd' && comps.isNotEmpty) {
+      if (_isLayout(path) && comps.isNotEmpty) {
         final dir = File(path).parent.absolute.path;
         final relDir = dir == absPages ? '' : dir.substring(absPages.length + 1).replaceAll('\\', '/');
         final layoutComp = comps.firstWhere(
@@ -347,12 +374,8 @@ class LynProject {
     // 2. Discover pages
     for (final MapEntry(key: path, value: (className, comps)) in files.entries) {
       final inPages = path.startsWith(absPages);
-      final baseName = File(path).uri.pathSegments.last.toLowerCase();
-      if (inPages && baseName == 'layout.lynd') continue;
-
-      final stemLower = baseName.endsWith('.lynd')
-          ? baseName.substring(0, baseName.length - 5).replaceAll(RegExp(r'[^a-z0-9]'), '')
-          : baseName;
+      if (inPages && _isLayout(path)) continue;
+      final stemLower = SourceFile.nameOf(path).toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '');
 
       // Determine the single file-routed entry component for files in `ui/pages/`:
       // If a component name matches the file stem (e.g. `Index` in `Index.lynd`,
@@ -385,9 +408,7 @@ class LynProject {
 
       for (final comp in comps) {
         if (comp.route == null && comp != fileRouteComp) continue;
-        final isNotFound = inPages &&
-            comp == fileRouteComp &&
-            (baseName == 'not_found.lynd' || baseName == 'notfound.lynd' || baseName == '404.lynd');
+        final isNotFound = inPages && comp == fileRouteComp && _isNotFound(path);
         final pattern = comp.route != null
             ? comp.route!.path
             : _filePathToRoutePattern(path, absPages);
@@ -588,7 +609,7 @@ class LynProject {
   static String _filePathToRoutePattern(String absFile, String absPagesRoot) {
     var rel = absFile.substring(absPagesRoot.length).replaceAll('\\', '/');
     if (rel.startsWith('/')) rel = rel.substring(1);
-    if (rel.endsWith('.lynd')) rel = rel.substring(0, rel.length - 5);
+    if (SourceFile.isSource(rel)) rel = rel.substring(0, rel.lastIndexOf('.'));
     final segs = rel.split('/').map((s) {
       final lower = s.toLowerCase();
       if (lower == 'index') return '';

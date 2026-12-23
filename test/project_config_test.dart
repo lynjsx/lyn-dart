@@ -207,7 +207,7 @@ void registerProjectConfigTests() {
             expect(FileSystemEntity.typeSync('$app/$path') != FileSystemEntityType.notFound, true, '$preset $path');
           }
           final json = jsonDecode(File('$app/lyn.json').readAsStringSync()) as Map;
-          expect(json.keys.join(' '), 'name sources pages components public cache navigation bootstrap database migrations port');
+          expect(json.keys.join(' '), 'name sources pages components extension public cache navigation bootstrap database migrations port');
           expect(json['name'], 'My ${preset[0].toUpperCase()}${preset.substring(1)} Shop');
           final env = File('$app/.env').readAsStringSync();
           expectTrue(RegExp(r'^APP_KEY=[0-9a-f]{64}$', multiLine: true).hasMatch(env), env);

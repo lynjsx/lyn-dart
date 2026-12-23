@@ -260,18 +260,25 @@ class DbConnection {
     } catch (_) {}
   }
 
+  // Transactions inside a transaction. SQL Server has other words, and nothing to say when one of them went well
+  void _save(int level) => _run(dialect == 'sqlsrv' ? 'SAVE TRANSACTION lyn_sp_$level' : 'SAVEPOINT lyn_sp_$level');
+  void _undo(int level) => _quietly(dialect == 'sqlsrv' ? 'ROLLBACK TRANSACTION lyn_sp_$level' : 'ROLLBACK TO SAVEPOINT lyn_sp_$level');
+  void _keep(int level) {
+    if (dialect != 'sqlsrv') _run('RELEASE SAVEPOINT lyn_sp_$level');
+  }
+
   T _nested<T>(T Function() fn, _TransactionScope scope) {
     final level = _txDepth;
     final announced = scope.after.length;
-    _run('SAVEPOINT lyn_sp_$level');
+    _save(level);
     _txDepth++;
     try {
       final result = fn();
       _refuseFuture(result);
-      _run('RELEASE SAVEPOINT lyn_sp_$level');
+      _keep(level);
       return result;
     } catch (_) {
-      _quietly('ROLLBACK TO SAVEPOINT lyn_sp_$level');
+      _undo(level);
       scope.after.removeRange(announced, scope.after.length);
       rethrow;
     } finally {
@@ -282,15 +289,15 @@ class DbConnection {
   Future<T> _nestedAwaited<T>(Future<T> Function() fn, _TransactionScope scope) async {
     final level = _txDepth;
     final announced = scope.after.length;
-    _run('SAVEPOINT lyn_sp_$level');
+    _save(level);
     _txDepth++;
     try {
       final result = await fn();
       if (_txDepth != level + 1) throw StateError('Transactions inside one another overlap. Await one before starting the next.');
-      _run('RELEASE SAVEPOINT lyn_sp_$level');
+      _keep(level);
       return result;
     } catch (_) {
-      _quietly('ROLLBACK TO SAVEPOINT lyn_sp_$level');
+      _undo(level);
       scope.after.removeRange(announced, scope.after.length);
       rethrow;
     } finally {
