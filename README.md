@@ -4,7 +4,7 @@ Write a web app in Dart: pages, the parts that react in the browser, and server 
 HTML. Event handlers are translated to JavaScript, and a handler that calls a server function makes the HTTP request for you. Lyn Dart needs
 Dart 3.5 or newer and has no package dependencies.
 
-Version 0.5.1 is an early release. Read [Limits](docs/limits.md) and [Security](docs/security.md#check-these-first) before you put an app
+Version 0.5.0 is an early release. Read [Limits](docs/limits.md) and [Security](docs/security.md#check-these-first) before you put an app
 online.
 
 Lyn Dart belongs to the [LynJSX](https://lynjsx.com) family, with the same ideas for other languages.
