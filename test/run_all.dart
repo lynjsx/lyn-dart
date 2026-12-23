@@ -5,6 +5,7 @@ import 'admin_rbac_test.dart';
 import 'alignment_test.dart';
 import 'app_tools_test.dart';
 import 'batteries_e2e_test.dart';
+import 'batteries_test.dart';
 import 'cli_test.dart';
 import 'compiler_test.dart';
 import 'docs_test.dart';
@@ -57,6 +58,7 @@ Future<void> main() async {
   registerErrorDetailsTests();
   registerHeaderTests();
   registerSourceExtensionTests();
+  registerBatteriesTests();
 
   final sw = Stopwatch()..start();
   final (passed, failed) = await runRegisteredTests();

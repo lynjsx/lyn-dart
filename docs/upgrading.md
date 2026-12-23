@@ -99,6 +99,13 @@ A profile without an id is refused with an error that says so. Before, `person.i
 - A transaction inside another one works on SQL Server.
 - `Migrator` throws a `MigrationException` that names the migration; its `error` is the one that was thrown before.
 
+## Storage, tokens and calls
+
+- `S3Disk` signs names with a space, `(`, `!`, `'` or `*`, and links to a server with a port (MinIO), as S3 does. Those requests were refused before.
+- `FileTokenRevocations` takes a token as revoked when its note can't be read. Revoking throws when it can't be written down.
+- A server function called with arguments by name answers 400 when an optional one is missing before one that is given. Before, the later value took the place of the earlier.
+- Arguments by name also reach a function that runs in another [service](microservices.md).
+
 ## Schedules and mail
 
 - The next run of a cron expression in the hour that is skipped or repeated when the clocks change is the next real moment that fits it.

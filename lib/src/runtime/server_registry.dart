@@ -13,6 +13,7 @@ import '../core/errors.dart';
 import '../core/json_util.dart';
 import '../dev/mask.dart';
 import '../dev/profiler.dart';
+import '../http/local_visitor.dart';
 import '../http/middleware.dart';
 import '../http/request.dart';
 import '../http/response.dart';
@@ -282,18 +283,17 @@ class ServerRegistry {
       } catch (e, st) {
         // (a database that is down can't tell who may)
         ErrorLog.report('$fnName()', e, st);
-        return _failed(e);
+        return _failed(e, request);
       }
     }
 
     // Remote microservice forwarding if `@Service('...')` is split onto another node
     if (entry.service != null && Mesh.isRemoteService(entry.service!.name)) {
-      final argsList = rawArgs is List ? rawArgs : <dynamic>[];
       try {
         final remoteResult = await Mesh.forwardRpc(
           targetService: entry.service!.name,
           fnName: fnName,
-          args: argsList,
+          args: rawArgs is List || rawArgs is Map ? rawArgs as Object : const <dynamic>[],
           user: Auth.user() is Map ? Map<String, dynamic>.from(Auth.user() as Map) : null,
           clientIp: request.clientIp,
         );
@@ -390,11 +390,16 @@ class ServerRegistry {
     } catch (e, st) {
       Profiler.noteError(e);
       ErrorLog.report('$fnName()', e, st);
-      return _failed(e);
+      return _failed(e, request);
     }
   }
 
-  Map<String, dynamic> _failed(Object e) => {'ok': false, 'status': 500, 'error': isDebug ? Mask.message('$e') : 'Internal server error'};
+  /// (what went wrong is for the developer's own computer, like the error page)
+  Map<String, dynamic> _failed(Object e, LynRequest request) => {
+        'ok': false,
+        'status': 500,
+        'error': isDebug && LocalVisitor.isLocal(request.remoteAddress, request.headers) ? Mask.message('$e') : 'Internal server error',
+      };
 
   /// Strict RPC argument validation & coercion (H-24: rejects extra positional & unknown named args).
   static (List<dynamic>, Map<String, dynamic>) bindAndCoerceArgs(
@@ -455,11 +460,16 @@ class ServerRegistry {
           throw RpcError('Unknown named argument "$ks" (H-24)', 400);
         }
       }
+      String? leftOut;
       for (final p in posDefs) {
         if (rawArgs.containsKey(p.name)) {
+          // (Dart has no way to leave out one and give the next)
+          if (leftOut != null) throw RpcError('Argument "${p.name}" needs "$leftOut", which stands before it', 400);
           posOut.add(ArgumentTypes.convert(p.name, p.type, rawArgs[p.name]));
         } else if (!p.isOptionalPositional && p.defaultExpr == null) {
           throw RpcError('Missing required argument "${p.name}"', 400);
+        } else {
+          leftOut ??= p.name;
         }
       }
       for (final p in namedDefs.values) {

@@ -362,7 +362,7 @@ class Mesh {
   static Future<dynamic> forwardRpc({
     required String targetService,
     required String fnName,
-    required List<dynamic> args,
+    required Object args, // a list, or a map by the parameters' names
     Map<String, dynamic>? user,
     String? clientIp,
   }) async {

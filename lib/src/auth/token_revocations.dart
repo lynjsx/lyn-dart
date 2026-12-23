@@ -4,6 +4,7 @@ library;
 import 'dart:convert';
 import 'dart:io';
 import '../core/crypto.dart';
+import '../core/private_files.dart';
 
 abstract class TokenRevocationStore {
   void revokeJti(String jti, int expiresAtEpochSec);
@@ -66,48 +67,54 @@ class FileTokenRevocations implements TokenRevocationStore {
   File _userFile(String userId) =>
       File('$directory${Platform.pathSeparator}usr_${sha256Hex(userId)}.json');
 
-  @override
-  void revokeJti(String jti, int expiresAtEpochSec) {
-    final f = _jtiFile(jti);
-    f.writeAsStringSync(jsonEncode({'exp': expiresAtEpochSec}), flush: true);
+  static int _now() => DateTime.now().millisecondsSinceEpoch ~/ 1000;
+
+  /// Nobody sees half of the file, and a sign-out that can't be written down is an error: the token would go on working.
+  static void _write(File file, Map<String, int> content) {
+    if (!PrivateFiles.write(file.path, utf8.encode(jsonEncode(content)))) {
+      throw FileSystemException("The revoked token can't be written down", file.path);
+    }
   }
+
+  /// The number by this name in the file. Null when there is no such file, and [_unreadable] when it can't be read: what is
+  /// in it may be that the token is revoked.
+  static int? _read(File file, String name) {
+    if (!file.existsSync()) return null;
+    try {
+      final number = (jsonDecode(file.readAsStringSync()) as Map)[name];
+      return number is num ? number.toInt() : _unreadable;
+    } on PathNotFoundException {
+      return null; // (deleted in between)
+    } catch (_) {
+      return _unreadable;
+    }
+  }
+
+  static const _unreadable = -1;
+
+  @override
+  void revokeJti(String jti, int expiresAtEpochSec) => _write(_jtiFile(jti), {'exp': expiresAtEpochSec});
 
   @override
   bool isJtiRevoked(String jti) {
-    final f = _jtiFile(jti);
-    if (!f.existsSync()) return false;
-    try {
-      final map = jsonDecode(f.readAsStringSync()) as Map<String, dynamic>;
-      final exp = (map['exp'] as num?)?.toInt() ?? 0;
-      if (exp < DateTime.now().millisecondsSinceEpoch ~/ 1000) {
-        f.deleteSync();
-        return false;
-      }
-      return true;
-    } catch (_) {
-      return false;
-    }
+    final file = _jtiFile(jti);
+    final exp = _read(file, 'exp');
+    if (exp == null || exp == _unreadable) return exp != null;
+    if (exp >= _now()) return true;
+    PrivateFiles.delete(file.path);
+    return false;
   }
 
   @override
   void revokeUserBefore(String userId, int issuedBeforeMicros) {
-    final prev = userRevokedBeforeMicros(userId) ?? 0;
-    if (issuedBeforeMicros <= prev) return;
-    _userFile(userId).writeAsStringSync(
-      jsonEncode({'before': issuedBeforeMicros}),
-      flush: true,
-    );
+    final file = _userFile(userId);
+    if (issuedBeforeMicros > (_read(file, 'before') ?? 0)) _write(file, {'before': issuedBeforeMicros});
   }
 
+  /// (when the file can't be read: every token issued until now, so that the user signs in again)
   @override
-  int? userRevokedBeforeMicros(String userId) {
-    final f = _userFile(userId);
-    if (!f.existsSync()) return null;
-    try {
-      final map = jsonDecode(f.readAsStringSync()) as Map<String, dynamic>;
-      return (map['before'] as num?)?.toInt();
-    } catch (_) {
-      return null;
-    }
-  }
+  int? userRevokedBeforeMicros(String userId) => switch (_read(_userFile(userId), 'before')) {
+        _unreadable => DateTime.now().microsecondsSinceEpoch,
+        final before => before,
+      };
 }
