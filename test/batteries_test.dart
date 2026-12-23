@@ -133,6 +133,18 @@ void registerBatteriesTests() {
         }
         expect(asked, <Object>[]);
 
+        // Ten minutes later, or signed for another purpose, it is over
+        String own(Map<String, Object> claims) {
+          final body = base64UrlEncodeNoPad(utf8.encode(jsonEncode({'typ': OAuth.stateType, 'p': 'google', 's': 'n1', 'v': 'v1', 'exp': 9999999999, ...claims})));
+          return '$body.${hmacSha256Base64Url('s' * 40, body)}';
+        }
+
+        expect(OAuth.verifyState('google', 'n1', own({})), 'v1');
+        for (final claims in [{'exp': DateTime.now().millisecondsSinceEpoch ~/ 1000 - 1}, {'typ': 'access'}, {'p': 'github'}, {'s': 'n2'}]) {
+          expectThrows<StateError>(() => OAuth.verifyState('google', 'n1', own(claims)), '$claims');
+        }
+        expectThrows<StateError>(() => OAuth.verifyState('google', null, own({})));
+
         // The provider refuses, or says nothing of use
         status = (400, 200, 200);
         expectContains('${await expectThrowsAsync<StateError>(() => comeBack('google'))}', 'HTTP 400');
