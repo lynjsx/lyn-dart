@@ -7,12 +7,42 @@ What changes for an existing app in the release after 0.5.1. Older projects keep
 The layout and `lyn.json` are now those of every Lyn port: [Project structure](project-structure.md#older-projects) has the new names and
 the steps. Nothing has to change.
 
+- Files may also end in [`.ldart`](project-structure.md#file-extensions). A folder that has such files already for something else: they are read now.
+- Two pages of one address, and two layouts of one folder, are an error. Before, one of them was left out without a word.
+- `"database"` in `lyn.json` takes a file, `:memory:`, or either with `sqlite:` in front. Another kind of database is refused; `mysql:…` was the name of a
+  file before.
+- Without `lyn.json`, `config.migrationsDir` is `database/migrations`.
+
+## Mistakes that are errors now
+
+`lynd check` finds these, with file and line, and so does `lynd serve`:
+
+- An annotation that doesn't exist. A misspelled `@Auth` was ignored, and the function was open. Your own annotations work as before when they exist in Dart.
+- A Lyn annotation where it does nothing, such as `@Admin` on a component or `@Auth` above a class.
+- A `(` after the name of a function or a component that is never closed.
+
+## `.env`
+
+Look at the file once: a server whose `.env` had a comment behind `APP_ENV=production` ran in development, with Studio open.
+
+- A `#` after a space starts a comment, also behind a value. Put a value that has one in quotes.
+- `${NAME}` is the variable by that name. In single quotes it stays as it is.
+- A name of `APP_ENV` or `LYN_ENV` that Lyn doesn't know counts as production, with a warning. `development`, `dev`, `local`, `test` and `testing` are development.
+- A file in UTF-16 is refused, and one in Latin-1 can be read.
+
+## Errors
+
+The error page with source code and stack is for a browser on your own computer. Others get a page without them, also in development. Code that calls
+`DevErrorPage.render` itself must pass the `request`, or everybody gets the plain page.
+
 ## Admin Console
 
 The [console](admin.md) has a new page and a new API, the same in every port.
 
 | Before | Now |
 | --- | --- |
+| Only an app that asked for it had the console | While you develop with `lynd serve`, every app has it at `/_lyn/admin`. In production only with `"admin": true` or `app.admin(…)` |
+| An unreachable database: 500 | 503, and nobody gets in until it is back |
 | While developing, open to you without signing in | The same, unless the database has a `users` table: then an administrator's account signs in, or one click at your own computer. `requireLogin: false` is the old way |
 | Only `@Admin` functions | Also functions and endpoints that look like an administrator's, by name, path or ability. `autoDiscover: false` leaves them out |
 | `builtInLogin: false` answers 403 | It redirects to `/login` |
@@ -39,9 +69,17 @@ The [console](admin.md) has a new page and a new API, the same in every port.
 Methods of `Permissions` that change a role or a group throw an `ArgumentError` for an id that isn't there; before, `assignRoleToUser('7', 99)` stored it, and
 the next role with that id counted. They also throw when the database can't be reached, as do `allowed` and the others that read.
 
+What a user may is read once for each request, so a change of roles counts from the next request on, in every process.
+
 ## Redirects
 
 `LynResponse.redirect` and the return address after signing in take a path that starts with white space or a control character as another site's, like browsers do.
+
+A header with characters outside ASCII is sent percent-encoded: `Location: /caf%C3%A9`. Before, such an answer became an error 500.
+
+## OAuth
+
+A profile without an id is refused with an error that says so. Before, `person.id` was the text `null`, the same for everybody whose provider sent none.
 
 ## Form fields
 
@@ -50,8 +88,20 @@ the next role with that id counted. They also throw when the database can't be r
   filled in after a reload, stays when the server wrote the field for the value that the state has. The state doesn't know it until an event reports it: the
   first handler that runs gets it from `e.target`, and a re-render of that markup before then shows the state again. A `<select>` shows the state from the start.
 
+## In the browser
+
+- Markup that changes in the browser never makes a `<script>` or a `<base>` of its own. Load scripts in the layout.
+- `<object data={url}>` is checked like other addresses: `javascript:` becomes `about:blank`.
+- A component whose script fails no longer stops the others on the page. The console names it.
+
+## Database
+
+- A transaction inside another one works on SQL Server.
+- `Migrator` throws a `MigrationException` that names the migration; its `error` is the one that was thrown before.
+
 ## Schedules and mail
 
+- The next run of a cron expression in the hour that is skipped or repeated when the clocks change is the next real moment that fits it.
 - A cron expression that can't be read no longer throws where the task is registered. It fails that task when the schedule runs.
 - `LynSchedule.command` fails when its program ends with another status than 0.
 - `withoutOverlapping` counts between the processes of an app without `setLockDirectory`.
@@ -63,4 +113,13 @@ the next role with that id counted. They also throw when the database can't be r
 - `lynd make:model` writes to `app/models/`, `lynd make:migration` to the migrations folder.
 - `ui:add`, `ui:install` and `ui:crud` keep an existing file unless `--force` is given. Bundles have `"schema": "lyn-ui/v1"`; older ones can still be
   installed.
+- Every command takes the app's folder as its last argument, and refuses a word too many. `lynd migrate my-app` migrated the app in the current folder before.
 - `lynd build --exe` puts `lib/src/dev/ui/` and `lib/src/admin/admin-docs.json` in `dist/`, in place of `lib/src/admin/resources/`.
+
+## Names in Dart code
+
+- `LynRequest.isLoopbackAddress`, `LynRequest.isLocalHostName`, `LynStudio.hostError`, `LynStudio.crossOriginError` and `ProfiledQuery` are gone. `LocalVisitor.isLocal(address, headers)` tells whether
+  a request comes from this computer.
+- `AdminPanel.studioUrl` is a function that returns the address.
+- `LynIslandAdapter.handleGeneric` takes the visitor's `remoteAddr`. Pass it: without one nobody counts as this computer, so Studio, the console and the error page's
+  details stay closed.

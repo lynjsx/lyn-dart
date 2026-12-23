@@ -25,7 +25,8 @@ What Lyn Dart does by itself, and what you must do.
 | Server functions | Only `POST` with `Content-Type: application/json` and `X-Lyn-Rpc: 1`, from the same origin. At most 1 MB, 64 levels of JSON, 100 calls in a batch. Arguments are checked against their types |
 | Endpoints | Form requests from other sites are refused. At most 50 MB and 1000 form parts |
 | Redirects | `Page.redirect` and `LynResponse.redirect` stay on the site unless you pass `external: true` |
-| Headers | Line breaks in names or values are refused |
+| Headers | Line breaks in names or values are refused. Characters outside ASCII are percent-encoded, since Dart's server sends no others |
+| Error pages | Source code, paths and the stack are for a browser on the developer's own computer, never in production. Passwords in messages are hidden |
 | Caches | Answers to a request with a cookie or a token, or that set a cookie, have `Cache-Control: private, no-cache`, unless your code says otherwise. Server functions: `no-store` |
 | Static files | Only files really inside `public/`. Names that start with a dot are hidden, except `.well-known` |
 

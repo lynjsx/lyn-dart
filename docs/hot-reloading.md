@@ -5,7 +5,7 @@ their state, the values of `context()` and the scroll position.
 
 | Change | What happens |
 | --- | --- |
-| `.lynd` files, Dart files in `app/`, `lib/` and the migrations folder, the bootstrap file, `lyn.json`, `.env` | The app is compiled and started again, and open pages are updated in place |
+| `.lynd` and [`.ldart`](project-structure.md#file-extensions) files, Dart files in `app/`, `lib/` and the migrations folder, the bootstrap file, `lyn.json`, `.env` | The app is compiled and started again, and open pages are updated in place |
 | Stylesheets in `public/` | Only the stylesheets are loaded again |
 | Other files in `public/` | Served at once. Reload the page |
 
@@ -36,7 +36,9 @@ Save the fix, and the message goes away. Server functions and endpoints still an
 
 When the app has an error at the start, `lynd serve` prints it and ends with status 1.
 
-An exception while a page renders is shown as a page with the stack trace.
+An exception while a page renders is shown as a page with the message, the lines of your file and the stack trace. Only a browser on your own
+computer gets it: a visitor in your network (`--host 0.0.0.0`) or through a tunnel sees `Something went wrong`, and the terminal has the
+details. Passwords in the message are hidden from everybody.
 
 ## In the browser
 

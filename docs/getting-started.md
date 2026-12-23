@@ -108,7 +108,7 @@ hello/
 
 Every `.lynd` file under `ui/` belongs to the app, whatever its folder. Public functions, classes and components in one can be used
 in all the others without an import. Names must therefore be unique: two components of one name are the error
-`Duplicate component name "Card"`.
+`Duplicate component name "Card": ui/components/Card.lynd:3 declares it too`.
 
 `lyn.json` names these folders, the database, the port and how links load pages. [Project structure](project-structure.md) has every key with its
 default.
@@ -149,12 +149,16 @@ final live = Env.isProduction();
 print([key, port, mode, live]);
 ```
 
-Values are strings; convert them yourself (`int.parse`). Lines may start with `export`, values may be quoted, `#` starts a comment
-line.
+Values are strings; convert them yourself (`int.parse`). In the file:
+
+- Lines may start with `export`, and values may be in quotes.
+- `#` starts a comment, on a line of its own or after a space: `APP_ENV=production # the shop`. In quotes, or right after the `=`, it is part of the value.
+- `${NAME}` is the value of another variable, but not in single quotes.
+- The file is UTF-8, or Latin-1. One in UTF-16 is refused, since none of its lines could be read.
 
 | Variable | Used for |
 | --- | --- |
-| `LYN_ENV`, else `APP_ENV` | `production` or `prod` turns on [production mode](building-and-deploying.md#what-production-mode-changes) |
+| `LYN_ENV`, else `APP_ENV` | `production` or `prod` turns on [production mode](building-and-deploying.md#what-production-mode-changes). So does any name but `development`, `dev`, `local`, `test` and `testing`, with a warning in the terminal: a misspelled one mustn't open Studio on a server |
 | `APP_KEY` | Signs tokens, OAuth state and storage links. `lynd new` makes one. At least 32 bytes in production |
 | `SESSION_SECURE_COOKIE` | `false` or `true` overrides when the session cookie is `Secure` |
 | `LYN_TRUSTED_PROXIES` | Proxies whose `X-Forwarded-For` is believed, as addresses or CIDR ranges, separated by commas |

@@ -27,6 +27,19 @@ Other folders under `ui/` are yours: `ui/api/` for JSON endpoints, `ui/billing/`
 belongs to the app, and what it declares can be used in all the others without an import. A Dart file in `app/` is
 [imported](getting-started.md#plain-dart-files).
 
+## File extensions
+
+A source file ends in `.lynd` or in `.ldart`: `Card.lynd` and `Card.ldart` are the same kind of file. Use the one you like, or both in one
+project; components, pages, layouts and hot reloading work across them. To switch, rename the files: nothing in them changes, and addresses stay
+the same (`ui/pages/about.ldart` is still `/about`).
+
+`"extension"` in `lyn.json` says which one the generators write (`lynd make`, `make:crud`, `ui:add`, Studio's UI kit).
+`lynd new my-app --ext=ldart` starts an app with it. A component can't be in two files, so `Card.lynd` and `Card.ldart` that both declare `Card` are an
+error that names both, and so are two layouts of one folder and two pages of one address. The generators replace or refuse the file that is
+there, whichever extension it has.
+
+Every Lyn port has two extensions: its own `.lyn…` one, and `l` with the language's (`.lpy`, `.lrs`, `.lgo`).
+
 ## lyn.json
 
 ```json
@@ -35,6 +48,7 @@ belongs to the app, and what it declares can be used in all the others without a
   "sources": ["ui"],
   "pages": "ui/pages",
   "components": "ui/components",
+  "extension": "lynd",
   "public": "public",
   "cache": ".lyn-cache",
   "navigation": "spa",
@@ -54,11 +68,12 @@ start at the folder of `lyn.json`; absolute ones work too.
 | `sources` | The source folders. Dart has no namespaces, so a list is all it needs; of an object, as other ports write it (`{"ui": "App\\Ui"}`), the keys are the folders | `["ui"]` |
 | `pages` | The pages folder; `false` for none (`@Route` still works) | `pages` in the first source folder |
 | `components` | Where `lynd make`, `ui:add`, Studio and the [remote components](ui-components.md#components-from-a-repository) put components | `components` in the first source folder |
+| `extension` | What the generators name source files: `"lynd"` or `"ldart"`. Files of both are always read | `"lynd"` |
 | `public` | Static files, served as they are, but never files whose names start with a dot. A folder of its own | `public` |
 | `cache` | Generated code, sessions while developing, the file cache | `.lyn-cache` |
 | `navigation` | `"spa"`: links swap the page in place and keep shared layouts; `"mpa"`: every link loads a whole page. See [Navigation](pages.md#navigation) | `"spa"` |
 | `bootstrap` | The Dart file that runs before the first request: connections, sign-in, jobs. See [below](#the-bootstrap-file) | `app/boot.dart` when that file exists |
-| `database` | The default SQLite database, or `":memory:"`: used when the bootstrap file connects none. Opened by the first query | none |
+| `database` | The default SQLite database, or `":memory:"`; `sqlite:` in front of it is fine, another kind of database is refused. Used when the bootstrap file connects none. Opened by the first query | none |
 | `migrations` | The migrations folder: `lynd migrate`, `make:migration`, Studio | `database/migrations` |
 | `port` | The port of `lynd serve` unless `--port` is given, and of the built program without `PORT` | `8080` |
 

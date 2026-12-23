@@ -149,7 +149,7 @@ Db.transaction(() {
 });
 ```
 
-An exception rolls everything back and is thrown on. A transaction inside another one is a savepoint. `immediate: true` takes the
+An exception rolls everything back and is thrown on. A transaction inside another one is a savepoint, also in the words of SQL Server. `immediate: true` takes the
 write lock at the start, which avoids a failed upgrade when you read first and write later. Events for [live pages](live.md) are sent after the
 commit.
 

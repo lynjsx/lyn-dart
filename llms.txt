@@ -1,7 +1,7 @@
 # Lyn Dart (.lynd · v0.5.1)
 
 > Version: v0.5.1 · Repository: https://github.com/lynjsx/lyn-dart
-> Full-stack web framework for Dart 3.5+, without package dependencies. A `.lynd` file is Dart with markup. A top-level function that starts with a capital and returns `LynNode` is a component; others are plain Dart on the server. The server renders HTML; event handlers, derived values and changing markup are translated to JavaScript. A handler that calls a top-level function calls it on the server (`POST /_lyn/rpc`), without `await`.
+> Full-stack web framework for Dart 3.5+, without package dependencies. A `.lynd` file (or `.ldart`, the same) is Dart with markup. A top-level function that starts with a capital and returns `LynNode` is a component; others are plain Dart on the server. The server renders HTML; event handlers, derived values and changing markup are translated to JavaScript. A handler that calls a top-level function calls it on the server (`POST /_lyn/rpc`), without `await`.
 
 ## Commands
 
@@ -19,7 +19,7 @@ lynd build --exe                               # dist/ with a program `server` a
 lynd serve --split --replicas 2                # each @Service in processes of its own
 ```
 
-`lyn.json`: `{"name": "Shop", "sources": ["ui"], "pages": "ui/pages", "components": "ui/components", "public": "public", "cache": ".lyn-cache", "navigation": "spa", "bootstrap": "app/boot.dart", "database": "database/app.sqlite", "migrations": "database/migrations", "port": 8080}`: every key may be left out (`"navigation": "mpa"`: links load pages in full; `"admin": true` turns the console on). The database it names is connected by itself. Plain Dart code is in `app/`, imported from a `.lynd` file as `../../../app/x.dart`. `app/boot.dart` has `void bootstrap(LynApp app)` (not async): sign-in, `Live.allow`, jobs, `app.use(...)`.
+`lyn.json`: `{"name": "Shop", "sources": ["ui"], "pages": "ui/pages", "components": "ui/components", "public": "public", "cache": ".lyn-cache", "navigation": "spa", "bootstrap": "app/boot.dart", "database": "database/app.sqlite", "migrations": "database/migrations", "port": 8080}`: every key may be left out (`"extension": "ldart"`: new files end in `.ldart`; `"navigation": "mpa"`: links load pages in full; `"admin": true` turns the console on). The database it names is connected by itself. Plain Dart code is in `app/`, imported from a `.lynd` file as `../../../app/x.dart`. `app/boot.dart` has `void bootstrap(LynApp app)` (not async): sign-in, `Live.allow`, jobs, `app.use(...)`.
 
 ## A page
 

@@ -2,12 +2,13 @@
 
 `lynd` makes, checks, runs and builds apps. [Getting Started](getting-started.md#install) has the installation.
 
-Commands work on the app in the current folder, the one with `lyn.json`. `serve`, `check`, `build`, `list` and `split:plan` take the folder of
-another one as an argument, or with `--dir`; the others with `--dir`.
+Commands work on the app in the current folder, the one with `lyn.json`. They take the folder of another one as their last argument
+(`lynd check my-app`, `lynd make Card my-app`), or with `--dir`. A word too many is refused, so that no command works on the wrong app. Only `make:crud`
+takes nothing but `--dir`, since its words are fields.
 
 | Command | Does |
 | --- | --- |
-| `lynd new <name> [--minimal\|--api\|--saas]` | Makes an app. See [below](#new-apps) |
+| `lynd new <name> [--minimal\|--api\|--saas] [--ext=ldart]` | Makes an app. See [below](#new-apps) |
 | `lynd serve [dir] [--port N] [--host 127.0.0.1] [--admin] [--service NAME]` | Runs the app and [compiles it again](hot-reloading.md) when a file changes. The port is `lyn.json`'s, or 8080 |
 | `lynd serve --split [--replicas N]` | The same, with each [service](microservices.md) in a process of its own |
 | `lynd check [dir]` | Finds mistakes in markup, and code that the browser can't run |
@@ -23,7 +24,7 @@ another one as an argument, or with `--dir`; the others with `--dir`.
 | `lynd lsp` | The [language server](editors.md) |
 | `lynd version`, `lynd help` | |
 
-These start your app without serving it, and work with its database, jobs and tasks. They take `--dir` too:
+These start your app without serving it, and work with its database, jobs and tasks:
 
 | Command | Does |
 | --- | --- |
@@ -86,6 +87,7 @@ can change the rows.** Existing files are kept unless you add `--force`.
 | `--minimal` | A layout and a home page |
 | `--api` | Endpoints `/api/health` and `/api/items`, with a table, and no pages |
 | `--saas` | The same as without an option, and `/projects`, where each user has their own |
+| `--ext=ldart` | Files that end in [`.ldart`](project-structure.md#file-extensions). It goes with each of the others |
 
 Run `lynd migrate` before the first `lynd serve`. A folder that exists must be empty, but for `.git`, `.gitignore`, `README.md` and `LICENSE`:
 `The folder "shop" exists already and is not empty. Name another one.`
@@ -100,7 +102,7 @@ dart --packages=.lyn-cache/.dart_tool/package_config.json test/app_test.dart
 
 | Step | Finds |
 | --- | --- |
-| `lynd check` | Unclosed tags, unknown components, `onclick={…}`, Dart that the browser can't run. Ends with status 1 and lines like `/app/ui/pages/index.lynd:4:12: Mismatched closing tag </div> (expected </p>)` |
+| `lynd check` | Unclosed tags, unknown components, annotations that don't exist or do nothing where they stand, `onclick={…}`, Dart that the browser can't run. Ends with status 1 and lines like `/app/ui/pages/index.lynd:4:12: Mismatched closing tag </div> (expected </p>)` |
 | `dart analyze` | Mistakes in the Dart code, with lines of the generated files. The first line of each names the `.lynd` file |
 | Your tests | The rest, also [in a browser](testing.md#in-the-browser) |
 

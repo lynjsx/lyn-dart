@@ -107,7 +107,7 @@ It looks for `lyn.json`, `public/` and `runtime/dist/` in the folder it is start
 | | Development | Production |
 | --- | --- | --- |
 | Studio, `/_lyn/hmr` | on, for this computer | don't exist |
-| Errors | Message and stack trace | `500 Internal Server Error` |
+| Errors | Message and stack trace, for a browser on your own computer | `500 Internal Server Error` |
 | Session cookie | `Secure` over HTTPS only | always `Secure`, so signing in over plain HTTP doesn't work. `SESSION_SECURE_COOKIE=false` turns that off |
 | `APP_KEY` | any length | at least 32 bytes |
 | Admin console | open on this computer, or to an administrator of the `users` table | needs a password or rule, or the app doesn't start: `Admin Console cannot be enabled in production without guard, ability, authenticate, or LYN_ADMIN_PASSWORD*` |
