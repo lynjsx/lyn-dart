@@ -361,6 +361,63 @@ void registerEdgeCaseTests() {
       });
     });
 
+    test('a job that another worker takes between the look and the claim isn\'t taken twice', () async {
+      await withStudio((app) async {
+        final ran = <Object?>[];
+        LynQueue.register('contested', (job) async => ran.add(job.payload['n']));
+        int one(String sql, [List<Object?> values = const []]) => Db.execute(sql, values);
+        const take = "UPDATE _lyn_jobs SET status = 'running', attempts = attempts + 1, claimed_at = ? WHERE job_id = ?";
+        LynQueue.ensureTables();
+        final now = DateTime.now().millisecondsSinceEpoch;
+        // The jobs that run when [others] comes right after each time that a job was read to be claimed
+        Future<List<Object?>> claims(int jobs, String status, void Function(String id) others) async {
+          Db.execute('DELETE FROM ${LynQueue.jobsTable}');
+          ran.clear();
+          for (var n = 1; n <= jobs; n++) {
+            LynQueue.dispatch('contested', {'n': n});
+          }
+          if (status == 'running') one("UPDATE _lyn_jobs SET status = 'running', attempts = 1, claimed_at = 5");
+          var inside = false;
+          void hook(String sql, List<dynamic> bindings, double ms) {
+            if (inside || !sql.startsWith('SELECT') || !sql.contains('lyn_jobs') || !bindings.contains(status) || !sql.contains(status == 'pending' ? 'available_at' : 'claimed_at')) return;
+            inside = true;
+            final found = Db.select("SELECT job_id FROM _lyn_jobs WHERE status = ? ORDER BY id LIMIT 1", [status]);
+            if (found.isNotEmpty) others('${found.first['job_id']}');
+            inside = false;
+          }
+
+          Db.onQuery(hook);
+          try {
+            await LynQueue.work();
+          } finally {
+            Db.offQuery(hook);
+          }
+          return List.of(ran);
+        }
+
+        List<Object?> rows() => [for (final r in Db.select('SELECT status, attempts FROM _lyn_jobs ORDER BY id')) '${r['status']} ${r['attempts']}'];
+        expect(await claims(2, 'pending', (_) {}), [1, 2]);
+        expect(await claims(1, 'pending', (id) => one(take, [now, id])), const [], 'the only one');
+        expect(rows(), ['running 1']);
+        var first = true;
+        final second = await claims(3, 'pending', (id) {
+          if (first) one(take, [now, id]);
+          first = false;
+        });
+        expect(second, [2, 3], 'the first one: those behind it run');
+        expect(rows(), ['running 1', 'completed 1', 'completed 1']);
+        expect(await claims(3, 'pending', (id) => one(take, [now, id])), const [], 'every time');
+        expect(rows(), ['running 1', 'running 1', 'running 1']);
+        expect(await claims(1, 'pending', (id) => one('UPDATE _lyn_jobs SET available_at = ? WHERE job_id = ?', [now + 60000, id])), const [], 'put off');
+        expect(await claims(1, 'pending', (id) => one('DELETE FROM _lyn_jobs WHERE job_id = ?', [id])), const [], 'gone');
+        // One whose worker died, taken over by another in between, isn't put back
+        expect(await claims(1, 'running', (id) => one(take, [now, id])), const []);
+        expect(rows(), ['running 2']);
+        expect(await claims(1, 'running', (_) {}), [1]);
+        expect(rows(), ['completed 2']);
+      });
+    });
+
     test('the memory of a cache may hold what isn\'t JSON; a page still shows its size', () async {
       final store = MemoryCacheStore();
       store.put('when', DateTime.utc(2026, 1, 1));

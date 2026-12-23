@@ -289,16 +289,26 @@ class _DatabaseJobs implements _JobStore {
         job.status = job.attempts < job.maxAttempts ? 'pending' : 'failed';
         job.error = 'The process stopped while the job ran.';
         if (job.status == 'failed') job.message = 'The job failed';
-        save(job);
+        _saveIf(job, (q) => q.where('status', '=', 'running').where('claimed_at', '=', job.claimedAt));
       }
-      final job = _one(due().where('status', '=', 'pending').where('available_at', '<=', now).orderBy('priority', 'DESC').orderBy('id'));
-      if (job == null) return null;
-      save(job
-        ..status = 'running'
-        ..attempts += 1
-        ..claimedAt = now);
-      return job;
+      for (var tries = 0; tries < 100; tries++) {
+        final job = _one(due().where('status', '=', 'pending').where('available_at', '<=', now).orderBy('priority', 'DESC').orderBy('id'));
+        if (job == null) return null;
+        job
+          ..status = 'running'
+          ..attempts += 1
+          ..claimedAt = now;
+        if (_saveIf(job, (q) => q.where('status', '=', 'pending').where('available_at', '<=', now))) return job;
+      }
+      return null;
     }, immediate: true);
+  }
+
+  /// [save], only while the row is still as [still] says: another worker may have taken the job since it was read. False
+  /// when it has.
+  bool _saveIf(_Job job, Query Function(Query) still) {
+    job.updatedAt = LynQueue._now;
+    return still(_table.where('job_id', '=', job.id)).update(job.toRow()..remove('job_id')) == 1;
   }
 
   @override
