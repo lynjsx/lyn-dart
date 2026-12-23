@@ -315,6 +315,9 @@ void registerEdgeCaseTests() {
         db.asked.clear();
         expectContains(await app.refused('db/query', {'sql': 'SELECT boom FROM open'}, 500), 'no such column');
         expect(db.asked.last, 'ROLLBACK', 'also when the statement fails');
+        db.asked.clear();
+        await app.post('db/query', {'sql': 'BEGIN', 'allowWrite': true});
+        expect(db.asked, ['BEGIN', 'ROLLBACK'], 'what somebody typed leaves no transaction to the app');
       });
       await withStudio(database: false, (app) async {
         final db = _OtherDb('sqlsrv', (sql, params) => sql.contains('INFORMATION_SCHEMA')

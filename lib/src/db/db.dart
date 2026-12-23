@@ -68,6 +68,9 @@ class SqliteDbDriver implements ForkableDbDriver {
   ({List<Map<String, dynamic>> rows, int count}) readOnly(String sql, {required int keep, required Duration limit}) =>
       _current.readOnly(sql, keep: keep, limit: limit);
 
+  /// See [DbConnection.executeTyped].
+  (int affected, bool leftOpen) executeTyped(String sql, {required Duration limit}) => _current.executeTyped(sql, limit: limit);
+
   @override
   int execute(String sql, [List<dynamic> params = const []]) {
     final db = _current;
@@ -205,6 +208,29 @@ class DbConnection {
   int execute(String sql, [List<dynamic> params = const []]) {
     _validateParams(params);
     return _target(reads: false)._run(sql, params);
+  }
+
+  /// Runs a statement that somebody typed, and says how many rows it changed. A transaction that it leaves open is rolled
+  /// back, for the app's next writes would be part of it and lost; true says so (SQLite only). SQLite stops it after [limit].
+  (int affected, bool leftOpen) executeTyped(String sql, {Duration limit = const Duration(seconds: 30)}) {
+    final target = _target(reads: false);
+    final d = target.driver;
+    if (d is SqliteDbDriver) {
+      final sw = Stopwatch()..start();
+      final done = d.executeTyped(sql, limit: limit);
+      Db._notifyQuery(name, sql, const [], sw.elapsedMicroseconds / 1000.0, done.$1);
+      return done;
+    }
+    if (target._txDepth > 0) return (target._run(sql), false);
+    try {
+      return (target._run(sql), false);
+    } finally {
+      try {
+        d.execute(dialect == 'sqlsrv' ? 'IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION' : 'ROLLBACK');
+      } catch (_) {
+        // none was open
+      }
+    }
   }
 
   int _run(String sql, [List<dynamic> params = const []]) {

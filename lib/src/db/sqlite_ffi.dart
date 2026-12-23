@@ -309,23 +309,46 @@ class SqliteFfiDatabase {
   ({List<Map<String, dynamic>> rows, int count}) readOnly(String sql, {required int keep, required Duration limit}) {
     // Back to what it was afterwards: the connection is the app's, and would refuse every write from then on
     final before = select('PRAGMA query_only').first.values.first;
+    execute('PRAGMA query_only = ON');
+    try {
+      return _within(limit, () => _rows(sql, const [], keep));
+    } finally {
+      execute('PRAGMA query_only = $before');
+    }
+  }
+
+  /// [execute] for a statement that somebody typed: stopped when it takes longer than [limit]. True beside it when it left a
+  /// transaction open, which is rolled back: what the app writes next must not be part of it.
+  (int affected, bool leftOpen) executeTyped(String sql, {required Duration limit}) {
+    if (isInTransaction) return (_within(limit, () => execute(sql)), false); // (somebody else's, who ends it)
+    var leftOpen = false;
+    int affected;
+    try {
+      affected = _within(limit, () => execute(sql));
+    } finally {
+      leftOpen = isInTransaction;
+      if (leftOpen) execute('ROLLBACK');
+    }
+    return (affected, leftOpen);
+  }
+
+  /// Stops what [run] asks when it takes longer than [limit].
+  T _within<T>(Duration limit, T Function() run) {
     final watch = Stopwatch()..start();
     var stopped = false;
     final tick = NativeCallable<Int32 Function(Pointer<Void>)>.isolateLocal((Pointer<Void> _) {
       if (watch.elapsed > limit) stopped = true;
       return stopped ? 1 : 0;
     }, exceptionalReturn: 1);
-    execute('PRAGMA query_only = ON');
     _b.progressHandler(_db, 10000, tick.nativeFunction, nullptr);
     try {
-      return _rows(sql, const [], keep);
+      return run();
     } on StateError {
       if (stopped) throw StateError('The query was stopped: it took longer than ${limit.inSeconds} seconds');
       rethrow;
     } finally {
       _b.progressHandler(_db, 0, nullptr, nullptr);
       tick.close();
-      execute('PRAGMA query_only = $before');
     }
   }
 

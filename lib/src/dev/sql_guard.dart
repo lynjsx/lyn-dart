@@ -41,6 +41,9 @@ abstract final class SqlGuard {
   /// How long a read may take before SQLite stops it: the dev server answers nobody else meanwhile.
   static Duration limit = const Duration(seconds: 10);
 
+  /// The same for one that writes.
+  static Duration writeLimit = const Duration(seconds: 30);
+
   /// Why [sql] can't run as a read on a [dialect] database (sqlite, mysql, pgsql, sqlsrv), or null when it can.
   static String? problem(String sql, String dialect) {
     final (tokens, unclear) = _tokens(sql, dialect);

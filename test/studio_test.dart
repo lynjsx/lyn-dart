@@ -411,6 +411,37 @@ void registerStudioTests() {
       });
     });
 
+    test('a write in the SQL Runner that is stopped, fails or begins a transaction leaves none open for the app', () async {
+      await withStudio((app) async {
+        Db.execute('CREATE TABLE t (a INTEGER PRIMARY KEY)');
+        Db.table('t').insert({'a': 100});
+        final other = SqliteFfiDatabase.open((Db.connection().driver as SqliteDbDriver).path);
+        const endless = 'INSERT INTO t WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM c) SELECT i FROM c WHERE i < 0';
+        SqlGuard.writeLimit = const Duration(milliseconds: 200);
+        try {
+          var next = 100;
+          for (final (sql, status, why) in [
+            ('BEGIN', 422, 'was rolled back'), ('BEGIN IMMEDIATE', 422, 'was rolled back'), ('SAVEPOINT s', 422, 'was rolled back'), //
+            (endless, 500, 'longer than'), ('INSERT INTO t VALUES (100)', 500, 'UNIQUE'),
+          ]) {
+            expectContains(await app.refused('db/query', {'sql': sql, 'allowWrite': true}, status), why, sql);
+            // What the app writes next is there for everybody
+            Db.table('t').insert({'a': ++next});
+            expect(other.select('SELECT count(*) AS n FROM t WHERE a = $next').first['n'], 1, sql);
+          }
+          // In a transaction of the app's own, nothing is taken back
+          Db.transaction(() {
+            Db.table('t').insert({'a': 1});
+            expect(Db.connection().executeTyped('INSERT INTO t VALUES (2)'), (1, false));
+          });
+          expect(other.select('SELECT count(*) AS n FROM t WHERE a < 3').first['n'], 2);
+        } finally {
+          SqlGuard.writeLimit = const Duration(seconds: 30);
+          other.close();
+        }
+      });
+    });
+
     test('other databases read comments and quotes in their own way, and what is unclear is refused', () {
       for (final (dialect, sql) in [
         ('mysql', 'SELECT 1 # x'), ('mysql', 'SELECT 5--1'), ('mysql', r"SELECT 'a\' DELETE'"), ('mysql', 'SELECT /*! SLEEP(9) */ 1'), //
