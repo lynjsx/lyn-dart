@@ -104,12 +104,16 @@ LynNode Index() {
   var none = state<String?>(null);
   var n = state(0);
   var open = state(true);
+  var own = state<String?>('its own');
+  var yes = state(true);
   return (<form>
     <button type="button" id="again" onClick={() { n = n + 1; }}>+</button>
     <button type="button" id="change" onClick={() { t = 'new'; lines = 'x\r\ny'; }}>change</button>
     <button type="button" id="hide" onClick={() { open = !open; }}>hide</button>
     {open ? <b>{n}<textarea class="value" value={t} onInput={(e) { t = e.target.value; }}></textarea><textarea class="lines" value={lines}></textarea>
       <textarea class="empty" value={none}></textarea><textarea class="both" value={t}>child {n}</textarea></b> : null}
+    <div>{open ? <section><b>x</b><i>{n}</i>{t != '' ? <u><textarea class="hole" value={t}></textarea><textarea class="holechild">{t}</textarea></u> : null}</section> : null}</div>
+    <p>{own == null ? <textarea class="own">child {n}</textarea> : <textarea class="own" value={own} onInput={(e) { own = e.target.value; }}></textarea>}<textarea class="yes" value={yes}></textarea><button type="button" id="unset" onClick={() { own = null; n = n + 1; }}>-</button></p>
   </form>);
 }
 ''';

@@ -1,10 +1,10 @@
 {
-  "version": "9a73243fa0",
+  "version": "bce0bd2c43",
   "sources": {
     "lyn.js": "8fb2c8618c7618d7099cd54cb0b3201378b1a20347f8fd375d593584a1cbe32c",
     "nav.js": "430a49400f635dcbfb287db3d7518e264a74f91a4fd68743c0dc8ff17ecfd9b7",
     "hmr.js": "bf5b6f210cfe8aa8ed7af2a1f8505e25053dae3851b49d497ea7f60855a64c8a",
-    "blocks.js": "bcfb0aad7f61e162cf68e1f4a2998b7354aebc864b90af334a78a7c94d648523",
+    "blocks.js": "280b1a1d42538d5a71086a84928fe3b08f3692bfe86b975423bad2b796aac0a5",
     "components.js": "bc81ccc3df14b468d395a3fe3428814d9f5aa08eef93b5b4742bd33c62f53445",
     "context.js": "848610c87e20339b34873d4c0dea380c79de7880aecdb1198f17c95b39c9218f",
     "live.js": "0f0488f4d886e38daa2b0185926daf597edcaafe9aa608bf2ed12db3155fa82f",

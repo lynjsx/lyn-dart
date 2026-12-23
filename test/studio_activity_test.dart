@@ -509,6 +509,8 @@ void registerStudioActivityTests() {
           ]) {
             expect(await app.refused(action, body, 500), why, action);
           }
+          final catalog = await app.get('ui/catalog');
+          expect([catalog['tables'], (catalog['catalog'] as List).isEmpty], [[], false], 'components can be added without it');
           isDown = false;
           expect((await app.get('overview'))['dbConnected'], true);
           expect((await app.post('db/query', {'sql': 'SELECT 1 AS n'}))['rows'], [{'n': 1}]);

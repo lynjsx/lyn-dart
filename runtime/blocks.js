@@ -509,6 +509,8 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
     if (a.tag === '#node') return a.el === b.el;
     if (a.tag === '#tpl') return a.tpl.src === b.tpl.src; // b's may be built for elsewhere (see createTpl)
     if (a.tag === '#comp') return a.tpl.name === b.tpl.name; // (a hot reload brings new code for the same one)
+    // What a <textarea> shows once a value was set isn't its children any more: without value={...} it is another one
+    if (!isFilledTextarea(a) !== !isFilledTextarea(b)) return false;
     const ta = a.attrs && a.attrs.type !== undefined ? a.attrs.type : undefined;
     const tb = b.attrs && b.attrs.type !== undefined ? b.attrs.type : undefined;
     return ta === tb;
@@ -559,11 +561,7 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
       }
     }
     // With html={...} the string is the content; without it (again), the children are
-    if (!(b && b.html !== undefined) && !isFilledTextarea(v)) {
-      const filled = isFilledTextarea(old); // (its text isn't of old.children)
-      if (filled) el.textContent = '';
-      patchChildren(el, filled ? [] : old.children, v.children, null, null, mounts);
-    }
+    if (!(b && b.html !== undefined) && !isFilledTextarea(v)) patchChildren(el, old.children, v.children, null, null, mounts);
     if (props) {
       if (selectValue !== undefined) {
         applyAttr(el, 'value', selectValue);

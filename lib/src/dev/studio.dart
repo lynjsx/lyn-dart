@@ -720,7 +720,7 @@ class LynStudio {
   Map<String, dynamic> _catalog() => {
         ..._target,
         'catalog': [for (final c in UiKit.catalog) {...c.toMap(), 'installed': _isInstalled(c.name)}],
-        'tables': Db.hasConnection ? Schema.tables().where((t) => !t.startsWith('_lyn_')).toList() : const <String>[],
+        'tables': _tableNames(),
         'files': LynProject(config).discoverLyndFiles().map(_relative).toList()..sort(),
       };
 
@@ -737,6 +737,15 @@ class LynStudio {
       'items': [for (final item in found['items'] as List) {...item as Map<String, dynamic>, 'installed': _isInstalled(item['name'])}],
       ..._target,
     };
+  }
+
+  /// (Only suggestions for a page of rows: components can be added with the database down)
+  static List<String> _tableNames() {
+    try {
+      return Db.hasConnection ? Schema.tables().where((t) => !t.startsWith('_lyn_')).toList() : const [];
+    } catch (_) {
+      return const [];
+    }
   }
 
   Future<Map<String, dynamic>> _preview(Map<String, String> query) {

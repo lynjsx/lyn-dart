@@ -99,10 +99,10 @@ class Html {
     // value={...} on <textarea>
     if (lowerTag == 'textarea' && effectiveAttrs.containsKey('value')) {
       final v = effectiveAttrs.remove('value');
-      effectiveChildren = [
-        if (v is String && (v.startsWith('\n') || v.startsWith('\r'))) '\n', // browsers leave out the first line break after <textarea>
-        v == null || v == false ? '' : v,
-      ];
+      // (true as the browser writes it)
+      final shown = renderChildren([v == true ? '1' : v]);
+      // Browsers leave out the first line break after <textarea>
+      effectiveChildren = [LynNode(shown.startsWith('\n') || shown.startsWith('\r') ? '\n$shown' : shown)];
     }
 
     // value={...} on <select>

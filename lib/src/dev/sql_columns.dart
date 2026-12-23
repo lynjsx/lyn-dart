@@ -99,6 +99,9 @@ class SqlColumns {
   /// Nor are those with more brackets in one another.
   static const int _deepest = 500;
 
+  /// A longer text isn't looked at for the name of a secret.
+  static const int _longestName = 200;
+
   /// An expression with more columns than this has [unknown] for the rest.
   static const int _most = 50;
 
@@ -141,22 +144,51 @@ class SqlColumns {
   int _brackets = 0;
   final List<Map<int, String>> _later = [];
 
-  SqlColumns._(this._sql);
+  /// The columns that another name stands for (`SELECT token AS t`), by that name in capitals.
+  final Map<String, Map<String, int>> _aliases = {};
+
+  /// Whether something is where it can't be: a bracket or CASE that ends without a beginning or the other way round, or a
+  /// query's word in a CASE.
+  bool _isBroken = false;
+
+  /// Whether a name says that its value is a secret.
+  final bool Function(String name) _isSecret;
+
+  SqlColumns._(this._sql, this._isSecret);
 
   /// What belongs to the values of [sql], which has [bindings] of them: a statement with another number was misread, or is
-  /// wrong. Null when nothing can be said about any of them.
-  static SqlValues? of(String sql, int bindings) {
+  /// wrong. Null when nothing can be said about any of them. [isSecret] tells which names matter where they aren't a column's:
+  /// `data->>'token'`, `set_password(?)`.
+  static SqlValues? of(String sql, int bindings, {bool Function(String name) isSecret = _never}) {
     if (sql.length > _longest) return null;
-    // Whether \' ends a text depends on the server (it doesn't in MySQL)
-    for (final escapes in const [false, true]) {
+    // Whether \' ends a text depends on the server (it doesn't in MySQL): where both can be, each says something
+    final readings = <SqlValues>[];
+    for (final escapes in [false, if (sql.contains(r"\'")) true]) {
       try {
-        final found = SqlColumns._(sql)._read(escapes: escapes);
-        if (found != null && found.bindings.length == bindings) return found;
+        final found = SqlColumns._(sql, isSecret)._read(escapes: escapes);
+        if (found != null && found.bindings.length == bindings) readings.add(found);
       } on _TooMuch {
-        return null;
+        break;
       }
     }
-    return null;
+    return readings.length < 2 ? readings.firstOrNull : _either(readings.first, readings.last);
+  }
+
+  static bool _never(String name) => false;
+
+  /// Two readings in one: the columns that a value has in either. Texts that share a place are one, from the start of the
+  /// first to the end of the last.
+  static SqlValues _either(SqlValues one, SqlValues other) {
+    final texts = <SqlText>[];
+    for (final t in [...one.texts, ...other.texts]..sort((a, b) => a.start.compareTo(b.start))) {
+      if (texts.isEmpty || t.start >= texts.last.end) {
+        texts.add(t);
+      } else {
+        final last = texts.removeLast();
+        texts.add((start: last.start, end: t.end > last.end ? t.end : last.end, columns: {...last.columns, ...t.columns}.toList()));
+      }
+    }
+    return (bindings: [for (final (i, columns) in one.bindings.indexed) {...columns, ...other.bindings[i]}.toList()], texts: texts);
   }
 
   SqlValues? _read({required bool escapes}) {
@@ -165,9 +197,7 @@ class SqlColumns {
     for (var i = 0; i < _types.length; i++) {
       i = _token(i);
     }
-    while (_open.length > 1) {
-      _pop();
-    }
+    if (_isBroken || _open.length > 1) return null;
     _endOfExpression();
     return _result();
   }
@@ -229,11 +259,11 @@ class SqlColumns {
       } else if (sign == "'") {
         end = quoted(i, "'", escapes: escapes);
         if (end < 0) return false;
-        _add(_Is.text, i, end, '');
+        _add(_Is.text, i, end, end - i > _longestName ? '' : null);
       } else if (sign == '"' || sign == '`') {
-        final close = quoted(i, sign);
-        end = close < 0 ? i + 1 : close;
-        close < 0 ? _add(_Is.rest, i, end) : _add(_Is.quoted, i, end, sql.substring(i + 1, end - 1).replaceAll('$sign$sign', sign));
+        end = quoted(i, sign);
+        if (end < 0) return false;
+        _add(_Is.quoted, i, end, sql.substring(i + 1, end - 1).replaceAll('$sign$sign', sign));
       } else if (sign == '[') {
         var close = i + 1;
         while (close < length && close - i <= 512 && !const {93, 63, 58, 39, 44}.contains(sql.codeUnitAt(close))) {
@@ -259,7 +289,7 @@ class SqlColumns {
           final close = sql.indexOf(tag, end + 1);
           if (close < 0) return false;
           end = close + tag.length;
-          _add(_Is.text, i, end, '');
+          _add(_Is.text, i, end, end - i > _longestName ? '' : null);
         } else {
           _add(_isDigit(next) ? _Is.mark : _Is.named, i, end);
         }
@@ -296,17 +326,21 @@ class SqlColumns {
         top.places.add(_numbers.length);
         _numbers.add(const []);
         _tokens.add(i);
+        // The key of a secret in JSON: data->>'token' = ?, json_set(data, '$.token', ?)
+        if (_isSecret(text)) _name(top.names, text, 0);
       case _Is.quoted || _Is.word:
         return _word(i, _signs[i]);
       case _Is.rest:
         if (text == '(' || text == '[') {
           _push(text);
         } else if (text == ')' || (text == ']' && top.by == '[')) {
+          if (_open.length == 1) _isBroken = true;
           _pop();
         } else if (text == ',' && top.isQuery) {
           _endOfExpression();
           top.item++;
         } else if (text == ';') {
+          if (_open.length > 1) _isBroken = true;
           _clause('');
           top.into = null;
         } else if (text == '*' && const ['.', ',', 'SELECT', 'DISTINCT', 'ALL'].any((before) => _is(i - 1, before))) {
@@ -344,8 +378,16 @@ class SqlColumns {
       if (word == 'TABLE' && _is(i - 1, '(')) _name(top.names, unknown, 0); // (TABLE t) = ?
       // (a name before a bracket is a function's, one before a dot a table's, one after :: a type's)
       if (does == null && !_is(i + 1, '(') && !_is(i + 1, '.') && !_is(i - 1, '::')) {
+        if (top.isQuery && top.tables == null && top.names.isNotEmpty && _is(i - 1, 'AS')) {
+          final its = _aliases[_texts[i].toUpperCase()] ??= {};
+          for (final name in top.names.keys) {
+            _name(its, name, 0);
+          }
+        }
         _name(top.names, _texts[i], 0);
         top.isFresh = false;
+      } else if (does == null && _is(i + 1, '(') && _isSecret(_texts[i])) {
+        _name(top.names, _texts[i], 0); // set_password(?, ?)
       }
     } else if (word == 'AND' && top.isBetween) {
       top.isBetween = false; // BETWEEN ? AND ?
@@ -366,6 +408,7 @@ class SqlColumns {
   void _clause(String word) {
     _endOfExpression();
     final top = _top;
+    if (top.by == 'CASE') _isBroken = true;
     top
       ..isQuery = top.isQuery || const {'SELECT', 'WITH', 'UPDATE', 'DELETE', 'VALUES'}.contains(word)
       ..gives = word == 'SELECT' || word == 'VALUES' || !top.isQuery
@@ -451,6 +494,7 @@ class SqlColumns {
     }
     if (top.places.isNotEmpty || top.at != null) {
       var names = top.names;
+      if (top.tables != null && top.at != null) _name(names, unknown, 0); // FROM unnest(?, ?) AS new (id, t)
       // A value of a query that is one of the tables of another: where that puts it isn't followed. MERGE's USING calls
       // its values what the table does
       final isValue = top.source != null && top.isQuery && (row != null || top.gives);
@@ -522,10 +566,24 @@ class SqlColumns {
   static final RegExp _isLater = RegExp(r'^\u0000(\d+) (\d+)$');
 
   /// The names, each once, and those that came after the rows in their place.
-  List<String> _told(List<String> names) => {
-        for (final name in names)
-          if (_isLater.firstMatch(name) case final m?) _later[int.parse(m[1]!)][int.parse(m[2]!)] ?? unknown else name,
-      }.toList();
+  /// Then those that they are another name for.
+  List<String> _told(List<String> names) {
+    final told = <String, int>{
+      for (final name in names)
+        if (_isLater.firstMatch(name) case final m?) _later[int.parse(m[1]!)][int.parse(m[2]!)] ?? unknown: 0 else name: 0,
+    };
+    if (_aliases.isEmpty) return told.keys.toList();
+    final all = told.keys.toList();
+    for (var i = 0; i < all.length; i++) {
+      for (final name in _aliases[all[i].toUpperCase()]?.keys ?? const <String>[]) {
+        if (told.containsKey(name)) continue;
+        final before = told.length;
+        _name(told, name, 0);
+        if (told.length > before) all.add(told.keys.last);
+      }
+    }
+    return all;
+  }
 
   // ---- Rows of values ----
 
@@ -573,6 +631,7 @@ class SqlColumns {
       for (i++; i < _types.length && !(_is(i, ')') && _open.length == depth + 1); i++) {
         i = _token(i);
       }
+      if (i >= _types.length) _isBroken = true;
       _pop();
       if (!_is(i + 1, ',')) return i;
       i += 2;

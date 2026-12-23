@@ -10,13 +10,13 @@ const _mask = Redactor.mask;
 /// The columns of each binding, as `a b+c`; null when nothing is known.
 String? _columns(String sql, [int? bindings]) {
   for (var n = bindings ?? 0; n <= (bindings ?? 100); n++) {
-    final found = SqlColumns.of(sql, n);
+    final found = SqlColumns.of(sql, n, isSecret: Redactor.isSecret);
     if (found != null) return found.bindings.map((c) => c.join('+')).join(' ');
   }
   return null;
 }
 
-String? _texts(String sql, int bindings) => SqlColumns.of(sql, bindings)?.texts.map((t) => '${sql.substring(t.start, t.end)}=${t.columns.join('+')}').join(' ');
+String? _texts(String sql, int bindings) => SqlColumns.of(sql, bindings, isSecret: Redactor.isSecret)?.texts.map((t) => '${sql.substring(t.start, t.end)}=${t.columns.join('+')}').join(' ');
 
 void _soon(String what, void Function() act) {
   final watch = Stopwatch()..start();
@@ -105,12 +105,29 @@ void registerSqlColumnsTests() {
         ('INSERT INTO t (a, secret) WITH u AS (SELECT ? AS x, ? AS y WHERE n = ?), v AS (SELECT 1) SELECT x, ? FROM u', '?+x ?+y n secret'),
         ('INSERT INTO t (a, secret) WITH u (x, secret) AS (VALUES (?, 1)) VALUES (?, ?)', 'x+secret+? a secret'),
         ('UPDATE t SET secret = v.x FROM (SELECT ? AS x FROM w WHERE n = ?) v WHERE t.id = ?', '?+x n id'),
-        ('SELECT COUNT(*) FROM (SELECT * FROM t WHERE a = ? AND secret = ?) AS s JOIN unnest(?) AS token ON b = ?', 'a secret token b'),
+        ('SELECT COUNT(*) FROM (SELECT * FROM t WHERE a = ? AND secret = ?) AS s JOIN unnest(?) AS token ON b = ?', 'a secret token+? b'),
         ('WITH secrets AS (INSERT INTO t (a, secret) VALUES (?, ?) RETURNING id), d AS (UPDATE t SET a = ?, secret = ? WHERE b = ?) SELECT 1', 'a secret a secret b'),
         ('MERGE INTO t USING (SELECT 1 AS b, ?) AS s ON (t.a = s.a) WHEN MATCHED THEN UPDATE SET c = ?', '? c'),
+        // The key of a secret in JSON, and a function that says what it takes
+        ("SELECT * FROM t WHERE data->>'secret' = ? AND data->>'a' = ? AND b = 'secret'", "data+'secret' data"),
+        (r"UPDATE t SET data = json_set(data, '$.secret', ?), b = ? WHERE kind = 'secret' AND c = ?", r"data+'$.secret' b c"),
+        ('SELECT set_secret(?, ?), LOWER(?)', 'set_secret set_secret '),
+        ("SELECT '${'secret' * 40}' || ?", ''),
+        // Another name for a column
+        ('WITH u AS (SELECT LOWER(secret) AS s, b AS c FROM t AS b) SELECT * FROM u WHERE s = ? AND C = ?', 's+secret C+b'),
+        ('SELECT x AS y, CAST(b AS y) FROM (SELECT secret AS X FROM t) AS u WHERE y = ? AND b = ?', 'y+x+secret b'),
+        ('SELECT ${[for (var i = 1; i <= 60; i++) 'c$i AS k'].join(', ')} WHERE k = ?', 'k+${[for (var i = 1; i <= 49; i++) 'c$i'].join('+')}+?'),
+        // A query of all columns: which one it gives isn't said
+        ('SELECT 1 FROM t WHERE (SELECT * FROM u) = ? AND a = ?', '? a'),
+        ('SELECT 1 FROM t WHERE ? IN (SELECT u.* FROM u) AND ? = (SELECT COUNT(*) FROM u)', '? '),
+        ('SELECT 1 FROM t WHERE ? IN (SELECT a, * FROM u) OR ? IN (SELECT DISTINCT * FROM u) OR ? IN (TABLE u) OR 2 * ? = b', 'a+? ? ?+TABLE+u b'),
+        ('INSERT INTO t (a, secret, b, c) VALUES (?3, ?1, ?, ?1)', 'secret+c ? a b'),
+        ('SELECT 1 WHERE a = ?3', '? ? a'),
+        // What a function makes rows of
+        ('UPDATE t SET secret = u.s FROM unnest(?, ?) AS u (id, s) WHERE t.id = u.id AND b = ?', 'id+s+? id+s+? b'),
+        ('SELECT * FROM login(?, LOWER(?)) WHERE a = ?', '? ? a'),
         // Named ones
         ('INSERT INTO t (a, secret) VALUES (1, :v) ON CONFLICT DO UPDATE SET n = :n::int', 'secret n'),
-        (')) ] END , ? (', ''),
         // SQLite's numbers and names, PostgreSQL's numbers, SQL Server's names
         ('INSERT INTO t (a, secret) VALUES (?2, ?1)', 'secret a'),
         ('INSERT INTO t (a, secret, b) VALUES (?, ?1, ?)', 'a+secret b'),
@@ -154,6 +171,22 @@ void registerSqlColumnsTests() {
       }
     });
 
+    test('where both readings can be, a value has the columns of either, and a text is hidden for either', () {
+      expect(_columns(r"INSERT INTO t (a, secret, b) VALUES ('x\',\'', ?, 1) ON CONFLICT DO UPDATE SET c = ?", 2), 'b+secret c');
+      expect(_columns(r"INSERT INTO t (a, secret, b) VALUES ('x\',\'', :v, 1)", 1), 'b+secret');
+      expect(_texts(r"INSERT INTO t (a, secret, b) VALUES ('x\',\'', ?, 1)", 1), r"'x\',\''=a+secret");
+    });
+
+    test('words, brackets and quotes where they can\'t be: the statement is wrong, or was misread, and nothing is said', () {
+      for (final sql in [
+        'SELECT CASE a ? THEN 1 SELECT ? ; ELSE 3 END', 'CASE 0 ? ELSE UPDATE THEN USING (THEN', 'SELECT CASE a WHEN 1 THEN ? SELECT ? END', 'SELECT CASE a WHEN ? THEN 1 FROM t', //
+        'CASE [ ? ] THEN INSERT INSERT t (a) THEN', 'SELECT 1 WHERE a = ?) OR b = ?', 'SELECT 1 WHERE a = (? ; b = ?', 'INSERT INTO t (a, b) VALUES (?, ?', 'INSERT INTO t (a, b) VALUES (? ; ?)',
+        'SELECT (CASE WHEN a = ?) FROM t', ')) ] END , ? (', 'UPDATE t SET b = "x, a = ?', 'UPDATE t SET `b = 1, a = ?',
+      ]) {
+        expect(_columns(sql), null, sql);
+      }
+    });
+
     test('long statements are read, or left alone, in no time', () {
       final rows = SqlColumns.of("INSERT INTO t (a, secret) VALUES ${List.filled(5000, '(?, ?)').join(', ')} -- '${'x' * 50000}", 10000)!.bindings;
       expect([rows.length, rows[9998], rows[9999]], [10000, ['a'], ['secret']]);
@@ -186,6 +219,9 @@ void registerSqlColumnsTests() {
         ('INSERT INTO users VALUES (?, ?, ?)', [7, 'Ann', true], [7, _mask, true]),
         ("SELECT * FROM t WHERE COALESCE(token, '') = ? AND pin = ? AND b = ?", ['s3cret', 1234, 'shown'], [_mask, _mask, 'shown']),
         ('SELECT 1', ['s3cret', 3], [_mask, 3]),
+        ("SELECT * FROM t WHERE data->>'token' = ? AND a = ?", ['s3cret', 'shown'], [_mask, 'shown']),
+        ('WITH u AS (SELECT token AS t FROM s) SELECT set_password(?), a FROM u WHERE t = ? AND a = ?', ['one', 'two', 'shown'], [_mask, _mask, 'shown']),
+        ('SELECT CASE a ? THEN 1 SELECT 2 ; ELSE 3 END', ['Ann'], [_mask]),
         ("INSERT INTO t (a, b) VALUES (?, 'it", ['Ann'], [_mask]),
         ('SELECT ?, ?', ['x', null], ['x', null]),
       ]) {

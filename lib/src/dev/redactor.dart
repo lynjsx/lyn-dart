@@ -132,7 +132,7 @@ class Redactor {
 
   /// A statement and its bindings, without those that go to a secret column, and those of which nothing tells where they go.
   ({String sql, List<Object?> bindings}) query(String sql, List<Object?> bindings) {
-    final found = SqlColumns.of(sql, bindings.length);
+    final found = SqlColumns.of(sql, bindings.length, isSecret: isSecret);
     final known = <String, bool>{}; // (thousands of values can have the same column)
     bool secret(String column) => known[column] ??= isSecret(column);
     final out = [
