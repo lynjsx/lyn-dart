@@ -103,7 +103,8 @@ A profile without an id is refused with an error that says so. Before, `person.i
 
 ## Storage, tokens and calls
 
-- `S3Disk` signs names with a space, `(`, `!`, `'` or `*`, and links to a server with a port (MinIO), as S3 does. Those requests were refused before.
+- `S3Disk` signs names with `(`, `)`, `!`, `'` or `*`, a `list` prefix with a space, and links to a server with a port (MinIO) as S3 does. Those requests
+  were refused before.
 - `FileTokenRevocations` takes a token as revoked when its note can't be read. Revoking throws when it can't be written down.
 - A server function called with arguments by name answers 400 when an optional one is missing before one that is given. Before, the later value took the place of the earlier.
 - Arguments by name also reach a function that runs in another [service](microservices.md).
@@ -122,7 +123,8 @@ A profile without an id is refused with an error that says so. Before, `person.i
 - `lynd make:model` writes to `app/models/`, `lynd make:migration` to the migrations folder.
 - `ui:add`, `ui:install` and `ui:crud` keep an existing file unless `--force` is given. Bundles have `"schema": "lyn-ui/v1"`; older ones can still be
   installed.
-- Every command takes the app's folder as its last argument, and refuses a word too many. `lynd migrate my-app` migrated the app in the current folder before.
+- Commands take the app's folder as their last argument (`make:crud` with `--dir`), and refuse a word too many. Before, `lynd migrate my-app` migrated the app in
+  the current folder.
 - `lynd build --exe` puts `lib/src/dev/ui/` and `lib/src/admin/admin-docs.json` in `dist/`, in place of `lib/src/admin/resources/`.
 
 ## Names in Dart code
