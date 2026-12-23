@@ -39,19 +39,20 @@ class AdminItem {
 
   /// With [autoDiscover], also what isn't marked but [looksLikeAdmin]; with [includeAll], every endpoint and public function.
   static List<AdminItem> all(LynRouter router, ServerRegistry rpc, {bool autoDiscover = true, bool includeAll = false}) {
+    bool looksIt(String name, String path, AuthAnn? auth) => autoDiscover && looksLikeAdmin(name, path: path, auth: auth);
     AdminAnn? found(String name, String path, AuthAnn? auth, String Function() group) =>
-        includeAll || (autoDiscover && looksLikeAdmin(name, path: path, auth: auth)) ? AdminAnn(group: group()) : null;
+        includeAll || looksIt(name, path, auth) ? AdminAnn(group: group()) : null;
     return [
       for (final e in router.endpoints)
         if (e.admin ?? found(e.name, e.pattern, e.auth, () => _groupOfPath(e.pattern)) case final meta?)
-          AdminItem._('endpoint:${_methodOf(e)}:${e.pattern}', 'endpoint', _by(e.admin), e.name, meta, e.params,
+          AdminItem._('endpoint:${_methodOf(e)}:${e.pattern}', 'endpoint', _by(e.admin, looksIt(e.name, e.pattern, e.auth)), e.name, meta, e.params,
               auth: e.auth, permissions: e.permissions, attributes: LynStudio.endpointGuards(e), docSummary: e.docSummary, //
               file: e.file, line: e.line, endpoint: e),
       for (final f in rpc.all.values)
         // (what only runs for another node of the app isn't for a page)
         if (!f.serviceOnly)
           if (f.admin ?? found(f.name, '', f.auth, () => _groupOfFile(f.file)) case final meta?)
-            AdminItem._('${f.admin == null ? 'rpc' : 'admin_rpc'}:${f.name}', f.admin == null ? 'rpc' : 'admin_rpc', _by(f.admin), f.name, meta,
+            AdminItem._('${f.admin == null ? 'rpc' : 'admin_rpc'}:${f.name}', f.admin == null ? 'rpc' : 'admin_rpc', _by(f.admin, looksIt(f.name, '', f.auth)), f.name, meta,
                 f.params,
                 auth: f.auth, permissions: f.permissions, attributes: LynStudio.functionGuards(f), docSummary: f.docSummary, //
                 file: f.file, line: f.line),
@@ -60,7 +61,7 @@ class AdminItem {
     ]..removeWhere((i) => i.meta.hidden);
   }
 
-  static String _by(AdminAnn? marked) => marked == null ? 'convention' : 'attribute';
+  static String _by(AdminAnn? marked, bool looksIt) => marked != null ? 'attribute' : (looksIt ? 'convention' : 'all');
   static String _methodOf(EndpointRoute e) => e.methods.contains('GET') ? 'GET' : e.methods.first;
 
   /// `/admin`, `/api/admin/...`, `admin_x`, `adminX`, or `@Auth('...admin...')`.
@@ -164,8 +165,9 @@ class AdminItem {
               ? 'Are you sure you want to run $title?'
               : null,
       'danger': danger,
-      // Only what reads, and has all it needs, runs by itself when its tab opens
-      'autoLoad': meta.autoLoad ?? (_reads.contains(type) && (endpoint == null || _method == 'GET') && !waits),
+      // Only what reads, and has all it needs, runs by itself when its tab opens. (The page's Refresh repeats what has this,
+      // so what changes something never has it, whatever the app says)
+      'autoLoad': _reads.contains(type) && (meta.autoLoad ?? ((endpoint == null || _method == 'GET') && !waits)),
       'submitLabel': label.isNotEmpty && label != 'Run'
           ? label
           : switch (type) {

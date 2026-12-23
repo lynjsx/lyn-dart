@@ -104,7 +104,7 @@ class TableBlueprint {
       }
       out.add([
         'ALTER TABLE $qTable ADD ${conn.dialect == 'sqlsrv' ? '' : 'COLUMN '}${conn.quoteIdentifier(col.name)} ${_sqlType(col, conn.dialect)}',
-        if (col.hasDefault) 'DEFAULT ${_formatDefault(col.defaultVal)}',
+        if (col.hasDefault) 'DEFAULT ${_formatDefault(col.defaultVal, conn.dialect)}',
         if (!col.isNullable) 'NOT NULL',
       ].join(' '));
       if (col.isUnique || col.isIndexed) indexes.add(([col.name], col.isUnique));
@@ -146,7 +146,7 @@ class TableBlueprint {
       final sqlType = _sqlType(col, conn.dialect);
       final parts = <String>[qCol, sqlType];
       if (!col.isNullable) parts.add('NOT NULL');
-      if (col.hasDefault) parts.add('DEFAULT ${_formatDefault(col.defaultVal)}');
+      if (col.hasDefault) parts.add('DEFAULT ${_formatDefault(col.defaultVal, conn.dialect)}');
       if (col.isUnique) parts.add('UNIQUE');
       defs.add(parts.join(' '));
 
@@ -207,9 +207,9 @@ class TableBlueprint {
     }
   }
 
-  static String _formatDefault(dynamic v) {
+  static String _formatDefault(dynamic v, String dialect) {
     if (v == null) return 'NULL';
-    if (v is bool) return v ? '1' : '0';
+    if (v is bool) return dialect == 'pgsql' ? (v ? 'TRUE' : 'FALSE') : (v ? '1' : '0');
     if (v is num) return v.toString();
     return "'${v.toString().replaceAll("'", "''")}'";
   }

@@ -682,5 +682,160 @@ void registerAdminContractTests() {
         expect((await app.call('rbac/inspect?userId=tom')).$1, 404);
       });
     });
+
+    test('a role or group that isn\'t there is refused, and all of a change is taken back', () async {
+      for (final database in [true, false]) {
+        await withStudio(database: database, setUp: (app) => app.admin(allowLoopbackDev: true), (app) async {
+          Future<String> state() async => jsonEncode((await app.call('rbac')).$2);
+          final role = (await app.call('rbac/roles', body: {'name': 'Desk', 'permissions': ['a.b']})).$2['role']['id'] as int;
+          final group = (await app.call('rbac/groups', body: {'name': 'Sales', 'roleIds': [role], 'memberIds': ['sam']})).$2['group']['id'] as int;
+          final before = await state();
+          for (final (action, body, why) in <(String, Object, String)>[
+            ('rbac/roles', {'id': 9, 'name': 'x', 'permissions': ['c']}, 'Role #9 not found.'), ('rbac/groups', {'id': 9, 'name': 'x'}, 'User group #9 not found.'), //
+            ('rbac/groups', {'id': group, 'name': 'Other', 'roleIds': [role, 9], 'memberIds': <String>[]}, 'Role #9 not found.'),
+            ('rbac/groups', {'name': 'New', 'roleIds': [9]}, 'Role #9 not found.'),
+          ]) {
+            final (status, answer) = await app.call(action, body: body);
+            expect([status, answer['error']], [422, why], '$action $body');
+          }
+          // Each with row "role" there, which a careless comparison would find
+          for (final id in ['$role.0', '${role}x', '+$role', role + 0.5, true, [role], {'id': role}]) {
+            expect((await app.call('rbac/roles', body: {'id': id, 'name': 'Odd'})).$1, 422, '$id');
+            expect((await app.call('rbac/roles', method: 'DELETE', body: {'id': id})).$1, 422, '$id');
+            expect((await app.call('rbac/groups', body: {'id': group, 'name': 'Sales', 'roleIds': [id]})).$1, 422, '$id');
+          }
+          expect((await app.call('rbac/roles', method: 'DELETE', body: {'id': 9})).$2['deleted'], false);
+          expect(await state(), before);
+
+          for (final (act, why) in <(void Function(), String)>[
+            (() => Permissions.assignRoleToUser('sam', 9), 'Role #9'), (() => Permissions.setRolePermissions(9, ['x']), 'Role #9'), (() => Permissions.updateRole(9, name: 'x'), 'Role #9'), //
+            (() => Permissions.setGroupMembers(9, ['sam']), 'User group #9'), (() => Permissions.setGroupRoles(9, []), 'User group #9'), (() => Permissions.updateUserGroup(9, name: 'x'), 'User group #9'),
+          ]) {
+            expect('${expectThrows(act)}'.contains(why), true, why);
+          }
+          expect(await state(), before);
+          expect(Permissions.deleteUserGroup(9), false);
+          // In a change that is taken back, nobody keeps what it gave
+          expectThrows(() => Permissions.atomically(() {
+                if (Db.hasConnection) Permissions.setRolePermissions(role, ['a.b', 'much.more']);
+                Permissions.effectivePermissions(user: {'id': 'sam'});
+                throw StateError('no');
+              }));
+          expect(Permissions.effectivePermissions(user: {'id': 'sam'}), ['a.b']);
+        });
+      }
+    });
+
+    test('what an earlier role or group left behind belongs to nobody', () async {
+      await _withConsole(users: false, (app) async {
+        final role = (await app.call('rbac/roles', body: {'name': 'Desk', 'permissions': ['a.b']})).$2['role']['id'] as int;
+        final group = (await app.call('rbac/groups', body: {'name': 'Sales', 'roleIds': [role], 'memberIds': ['sam']})).$2['group']['id'] as int;
+        // (as an app does that deletes the row by itself; without the second line SQLite never gives an id again)
+        void delete(String table, int id) {
+          Db.table(table).where('id', id).delete();
+          Db.execute('DELETE FROM sqlite_sequence WHERE name = ?', [table]);
+          Permissions.clearCache();
+        }
+
+        delete(Permissions.tableGroups, group);
+        expect(Permissions.effectivePermissions(user: {'id': 'sam'}), const []);
+        expect((await app.call('rbac')).$2['roles'].single['groupIds'], const []);
+        final next = (await app.call('rbac/groups', body: {'name': 'Guests'})).$2['group'];
+        expect([next['id'], next['roleIds'], next['memberIds']], [group, [], []]);
+
+        Permissions.assignRoleToUser('sam', role);
+        Permissions.setGroupRoles(group, [role]);
+        delete(Permissions.tableRoles, role);
+        expect(Permissions.effectivePermissions(user: {'id': 'sam'}), const []);
+        expect((await app.call('rbac')).$2['groups'].single['roleIds'], const []);
+        final other = (await app.call('rbac/roles', body: {'name': 'Other'})).$2['role'];
+        expect([other['id'], other['permissions'], other['groupIds']], [role, [], []]);
+        expect(Permissions.effectivePermissions(user: {'id': 'sam'}), const []);
+      });
+    });
+
+    test('reading makes no tables; a key deleted elsewhere is gone here', () async {
+      await _withConsole(users: false, (app) async {
+        await app.call('rbac');
+        await app.call('schema');
+        expect(Permissions.isActive, false);
+        expect(Schema.tables(), const []);
+        await app.call('rbac/permissions', body: {'key': 'billing.pay'});
+        Db.table(Permissions.tablePermissions).delete();
+        expect((await app.call('rbac')).$2['permissions'], const []);
+      });
+    });
   });
+
+  group('The console while the database is down', () {
+    test('lets nobody in, and says why without the password; its sign-in page opens', () async {
+      const why = "can't open mysql://••••••••@db.example/x";
+      for (final error in <Object>[StateError("can't open mysql://app:S3cr/et@1@db.example/x"), DbDriverError("can't open mysql://app:S3cr/et@1@db.example/x")]) {
+        await withStudio(database: false, config: {'name': 'Tea'}, setUp: (app) {
+          RateLimiter.reset();
+          app.rpc.registerFn('listOrders', _ok, admin: const AdminAnn());
+          app.admin(allowLoopbackDev: true);
+        }, (app) async {
+          var isDown = true;
+          Db.register('default', () => isDown ? throw error : DbConnection(SqliteDbDriver(':memory:')), isDefault: true, dialect: 'mysql');
+          for (final (action, body) in <(String, Object?)>[
+            ('schema', null), ('docs', null), ('rbac', null), ('rbac/inspect?userId=1', null), ('invoke', {'id': 'admin_rpc:listOrders'}), ('export', {'id': 'admin_rpc:listOrders'}), //
+            ('rbac/roles', {'name': 'x'}), ('rbac/groups', {'name': 'x'}), ('rbac/permissions', {'key': 'x'}), ('login', {'email': 'a', 'password': 'b'}),
+          ]) {
+            final (status, answer) = await app.call(action, body: body);
+            expect([status, answer['error']], [500, why], action);
+          }
+          for (final action in ['rbac/roles', 'rbac/groups', 'rbac/permissions']) {
+            expect((await app.call(action, method: 'DELETE', body: {'id': 1, 'key': 'x'})).$1, 500, action);
+          }
+          final page = await app.tester.get(_console);
+          expect([page.status, jsonDecode(page.body)['error']], [500, why]);
+          expect([(await app.tester.get('$_console/login')).status, (await app.loginData())['devAccounts']], [200, const []]);
+          expect((await app.call('dev-login', body: {'id': 1})).$1, 403);
+          // The function itself, called by its own address
+          final direct = await app.tester.request('POST', '/_lyn/rpc', headers: {..._call, 'x-lyn-rpc': '1'}, body: utf8.encode('{"fn":"listOrders","args":[]}'));
+          expect([direct.status, jsonDecode(direct.body)['error']], [500, 'Internal server error']);
+
+          isDown = false;
+          expect((await app.call('schema')).$1, 200, 'it works again');
+        });
+      }
+    });
+
+    test('an item\'s own error is masked; numbers that a browser would change arrive as text', () async {
+      await _withConsole(users: false, more: (app) {
+        AdminRegistry.register('fails', (args, r) => throw StateError("can't open mysql://app:S3cr/et@1@db.example/x"));
+        AdminRegistry.register('refuses', (args, r) => throw const RpcError('no redis://app:S3cr@h/0', 409));
+        AdminRegistry.register('big', (args, r) => [{'id': 9007199254740993, 'share': double.nan, 'n': 1.5}]);
+      }, (app) async {
+        expect((await app.call('invoke', body: {'id': 'registered:fails'})).$2['error'], "can't open mysql://••••••••@db.example/x");
+        final (status, answer) = await app.call('invoke', body: {'id': 'registered:refuses'});
+        expect([status, answer['error']], [409, 'no redis://••••••••@h/0']);
+        final row = (await app.call('invoke', body: {'id': 'registered:big'})).$2['result'][0];
+        expect([row['id'], row['n']], ['9007199254740993', 1.5]);
+        final csv = await app.tester.request('POST', '$_console/api/export', headers: _call, body: utf8.encode('{"id":"registered:big"}'));
+        expectContains(csv.body, '9007199254740993');
+      });
+    });
+
+    test('with includeAll it says which items nothing pointed to; what changes something never starts by itself', () async {
+      await _withConsole(users: false, admin: (app) => app.admin(allowLoopbackDev: true, includeAll: true), more: (app) {
+        app.rpc
+          ..registerFn('ping', _ok)
+          ..registerFn('adminTotals', _ok)
+          ..registerFn('purge', _ok, admin: const AdminAnn(view: 'action', autoLoad: true))
+          ..registerFn('listOrders', _ok, admin: const AdminAnn(view: 'table', autoLoad: true));
+      }, (app) async {
+        final items = {for (final i in (await app.call('schema')).$2['items'] as List) i['fn']: [i['discovery'], i['autoLoad']]};
+        expect([items['ping']![0], items['adminTotals']![0], items['purge'], items['listOrders']], ['all', 'convention', ['attribute', false], ['attribute', true]]);
+      });
+    });
+  });
+}
+
+class DbDriverError implements Exception {
+  final String message;
+  const DbDriverError(this.message);
+  @override
+  String toString() => message;
 }

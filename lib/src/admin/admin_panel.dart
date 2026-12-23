@@ -20,6 +20,7 @@ import '../core/errors.dart';
 import '../core/resources.dart';
 import '../db/db.dart';
 import '../db/schema.dart';
+import '../dev/mask.dart';
 import '../dev/port_info.dart';
 import '../dev/profiler.dart';
 import '../dev/studio.dart';
@@ -199,13 +200,8 @@ class AdminPanel {
   /// Nothing says who may come in, so whoever is at this computer may.
   bool get _opensLocally => allowLoopbackDev && !_hasExplicitAccess && !Env.isProduction();
 
-  static bool get _hasUsersTable {
-    try {
-      return Db.hasConnection && Schema.hasTable('users');
-    } catch (_) {
-      return false; // (a database that can't be reached)
-    }
-  }
+  /// Throws when the database can't be reached: whether to sign in is needed isn't known then, so nobody comes in.
+  static bool get _hasUsersTable => Db.hasConnection && Schema.hasTable('users');
 
   /// `Auth.configure(credentialsResolver: ...)` finds the accounts, for an app that has some to find.
   bool get _asksResolver => Auth.canAttempt && (ability != null || _hasUsersTable);
@@ -243,12 +239,14 @@ class AdminPanel {
   }
 
   static LynResponse _refused(String error, [int status = 403, Map<String, String> headers = const {}]) =>
-      LynResponse.json({'ok': false, 'error': error}, status: status, headers: headers);
+      LynResponse.json({'ok': false, 'error': Mask.message(error)}, status: status, headers: headers);
 
   static LynResponse? _only(LynRequest request, List<String> methods) =>
       methods.contains(request.method) ? null : _refused('Method Not Allowed', 405, {'Allow': methods.join(', ')});
 
-  Future<LynResponse> _answer(LynRequest request) async {
+  Future<LynResponse> _answer(LynRequest request) => _guarded(() => _route(request));
+
+  Future<LynResponse> _route(LynRequest request) async {
     final refused = _hostError(request) ?? _notLocalError(request);
     if (refused != null) return refused;
     final sub = request.path.substring(prefix.length);
@@ -260,16 +258,16 @@ class AdminPanel {
     if (const {'/api/login', '/api/logout', '/api/dev-login'}.contains(sub)) {
       return _callError(request) ??
           _only(request, const ['POST']) ??
-          await _guarded(() => switch (sub) {
-                '/api/login' => _login(visit),
-                '/api/dev-login' => _devLogin(visit),
-                _ => _logout(),
-              });
+          await switch (sub) {
+            '/api/login' => _login(visit),
+            '/api/dev-login' => _devLogin(visit),
+            _ => _logout(),
+          };
     }
     final denied = _accessError(visit, isApi);
     if (denied != null) return denied;
     if (sub.isEmpty || sub == '/') return _only(request, read) ?? LynResponse.html(Resources.page('dev/ui/admin.html', _places));
-    if (isApi) return _callError(request) ?? await _guarded(() => _api(sub.substring(5), visit));
+    if (isApi) return _callError(request) ?? await _api(sub.substring(5), visit);
     return LynResponse.text('Not Found', status: 404);
   }
 
@@ -282,7 +280,7 @@ class AdminPanel {
       return _refused('${e.message}', 422);
     } catch (e, st) {
       ErrorLog.report('Admin Console', e, st);
-      return _refused(Env.isProduction() ? 'Internal Server Error' : '$e', 500);
+      return _refused(Env.isProduction() ? 'Internal Server Error' : Mask.error(e), 500);
     }
   }
 
@@ -509,6 +507,14 @@ class AdminPanel {
     }
   }
 
+  static bool get _mayHaveAccounts {
+    try {
+      return _hasUsersTable;
+    } catch (_) {
+      return false; // (the sign-in page still opens)
+    }
+  }
+
   LynResponse _devLogin(_Visit visit) {
     if (!_quickSignInWorks(visit.request)) return _refused('Quick admin picker is only available on localhost in development');
     final id = JsonBody.of(visit.request).id();
@@ -574,7 +580,7 @@ class AdminPanel {
 
   FutureOr<LynResponse> _api(String action, _Visit visit) {
     final request = visit.request;
-    LynResponse read(Map<String, dynamic> Function() answer) => _only(request, const ['GET', 'HEAD']) ?? LynResponse.json(answer());
+    LynResponse read(Map<String, dynamic> Function() answer) => _only(request, const ['GET', 'HEAD']) ?? LynResponse.json(jsonSafe(answer()));
     LynResponse change(Map<String, dynamic> Function(JsonBody body, _RbacAccess access) save, Map<String, dynamic> Function(JsonBody body, _RbacAccess access) delete) {
       final refused = _only(request, const ['POST', 'DELETE']);
       if (refused != null) return refused;
@@ -587,7 +593,7 @@ class AdminPanel {
     return switch (action) {
       'schema' => read(() => _schema(visit)),
       'docs' => read(() => {'ok': true, ...PortInfo.adminDocs()}),
-      'invoke' => _only(request, const ['POST']) ?? _invoke(visit).then((r) => LynResponse.json(r, status: r['status'] as int)),
+      'invoke' => _only(request, const ['POST']) ?? _invoke(visit).then((r) => LynResponse.json(jsonSafe(r), status: r['status'] as int)),
       'export' => _only(request, const ['POST']) ?? _export(visit),
       'rbac' => read(() => _rbac(_rbacAccess(visit))),
       'rbac/inspect' => read(() => _inspect(_rbacAccess(visit), request.query)),
@@ -667,7 +673,7 @@ class AdminPanel {
       return {
         'ok': false,
         'status': status,
-        'error': error,
+        'error': Mask.message(error),
         if (errors != null) 'errors': errors,
         if (data != null) 'data': data,
         'durationMs': ms(),
@@ -709,7 +715,7 @@ class AdminPanel {
     } catch (e, st) {
       Profiler.noteError(e);
       ErrorLog.report('Admin item $id', e, st);
-      return refuse(500, Env.isProduction() ? 'Internal Server Error' : '$e');
+      return refuse(500, Env.isProduction() ? 'Internal Server Error' : Mask.error(e));
     }
   }
 
@@ -733,8 +739,8 @@ class AdminPanel {
 
   Future<LynResponse> _export(_Visit visit) async {
     final answer = await _invoke(visit);
-    if (answer['ok'] != true) return LynResponse.json(answer, status: answer['status'] as int);
-    final data = jsonDecode(LynResponse.json(answer['result']).body);
+    if (answer['ok'] != true) return LynResponse.json(jsonSafe(answer), status: answer['status'] as int);
+    final data = jsonDecode(LynResponse.json(jsonSafe(answer['result'])).body);
     final rows = data is Map ? ['items', 'rows', 'data'].map((k) => data[k]).whereType<List<dynamic>>().firstOrNull : data;
     return LynResponse(
       status: 200,
@@ -847,11 +853,9 @@ class AdminPanel {
 
   static int _idToDelete(JsonBody body) => body.rowId() ?? (throw const RpcError('Missing id', 400));
 
-  static T _stored<T>(T Function() act) => Db.hasConnection ? Db.transaction(act) : act();
-
   /// The name and the slug to save: the given ones, or a slug of the name, which no other role or group has.
   static (String, String?) _named(JsonBody body, int? id, List<Map<String, dynamic>> all, String what) {
-    if (id != null && !all.any((o) => o['id'] == id)) throw ArgumentError('There is no $what with the id $id');
+    if (id != null && !all.any((o) => o['id'] == id)) throw ArgumentError('${what == 'role' ? 'Role' : 'User group'} #$id not found.');
     final name = body.text('name').trim();
     if (name.isEmpty) throw ArgumentError('A name is required');
     final given = body.text('slug').trim();
@@ -879,53 +883,55 @@ class AdminPanel {
     return {'ok': true, 'deleted': Permissions.deleteCustom(key)};
   }
 
+  // (What is asked and what is changed belong together: else a role could get a permission between the two.)
+
   static Map<String, dynamic> _saveRole(JsonBody body, _RbacAccess access) {
     final id = body.rowId();
     final permissions = body.has('permissions') ? body.texts('permissions') : null;
-    if (id != null) access.role(id);
-    access.permissions(permissions ?? const []);
-    final (name, slug) = _named(body, id, Permissions.listRoles(), 'role');
-    final role = _stored(() => id == null
-        ? Permissions.createRole(slug!, name, description: body.text('description'), permissions: permissions ?? const [])
-        : Permissions.updateRole(id,
-            name: name, slug: slug, description: body.has('description') ? body.text('description') : null, permissions: permissions));
-    return {'ok': true, 'role': _roleView(role, Permissions.listUserGroups())};
+    return Permissions.atomically(() {
+      if (id != null) access.role(id);
+      access.permissions(permissions ?? const []);
+      final (name, slug) = _named(body, id, Permissions.listRoles(), 'role');
+      final role = id == null
+          ? Permissions.createRole(slug!, name, description: body.text('description'), permissions: permissions ?? const [])
+          : Permissions.updateRole(id,
+              name: name, slug: slug, description: body.has('description') ? body.text('description') : null, permissions: permissions);
+      return {'ok': true, 'role': _roleView(role, Permissions.listUserGroups())};
+    });
   }
 
   static Map<String, dynamic> _deleteRole(JsonBody body, _RbacAccess access) {
     final id = _idToDelete(body);
-    access.role(id);
-    return {'ok': true, 'deleted': _stored(() => Permissions.deleteRole(id))};
+    return Permissions.atomically(() {
+      access.role(id);
+      return {'ok': true, 'deleted': Permissions.deleteRole(id)};
+    });
   }
 
   static Map<String, dynamic> _saveGroup(JsonBody body, _RbacAccess access) {
-    var id = body.rowId();
+    final given = body.rowId();
     final roles = body.has('roleIds') ? body.rowIds('roleIds') : null;
     final members = body.has('memberIds') ? body.texts('memberIds') : null;
-    if (id != null) access.group(id);
-    roles?.forEach(access.role);
-    final (name, slug) = _named(body, id, Permissions.listUserGroups(), 'group');
-    // All or nothing: a role that doesn't exist leaves no half a group behind
-    for (final role in roles ?? const <int>[]) {
-      if (!Permissions.listRoles().any((r) => r['id'] == role)) throw ArgumentError('There is no role with the id $role');
-    }
-    _stored(() {
-      final description = body.has('description') ? body.text('description') : null;
-      if (id == null) {
-        id = Permissions.createUserGroup(slug!, name, description: description ?? '')['id'] as int;
-      } else {
-        Permissions.updateUserGroup(id!, name: name, slug: slug, description: description);
-      }
-      if (roles != null) Permissions.setGroupRoles(id!, roles);
-      if (members != null) Permissions.setGroupMembers(id!, members);
+    final description = body.has('description') ? body.text('description') : null;
+    return Permissions.atomically(() {
+      if (given != null) access.group(given);
+      roles?.forEach(access.role);
+      final (name, slug) = _named(body, given, Permissions.listUserGroups(), 'group');
+      Permissions.requireRoles(roles ?? const []);
+      final id = given ?? Permissions.createUserGroup(slug!, name, description: description ?? '')['id'] as int;
+      if (given != null) Permissions.updateUserGroup(id, name: name, slug: slug, description: description);
+      if (roles != null) Permissions.setGroupRoles(id, roles);
+      if (members != null) Permissions.setGroupMembers(id, members);
+      return {'ok': true, 'group': _groupView(Permissions.listUserGroups().firstWhere((g) => g['id'] == id), Permissions.listRoles())};
     });
-    return {'ok': true, 'group': _groupView(Permissions.listUserGroups().firstWhere((g) => g['id'] == id), Permissions.listRoles())};
   }
 
   static Map<String, dynamic> _deleteGroup(JsonBody body, _RbacAccess access) {
     final id = _idToDelete(body);
-    access.group(id);
-    return {'ok': true, 'deleted': _stored(() => Permissions.deleteUserGroup(id))};
+    return Permissions.atomically(() {
+      access.group(id);
+      return {'ok': true, 'deleted': Permissions.deleteUserGroup(id)};
+    });
   }
 
   // ---- CSV ----
@@ -1021,7 +1027,7 @@ class AdminPanel {
               {'id': '${a['id']}', for (final k in const ['name', 'email', 'role']) k: a[k]?.toString()},
           ],
           // The developer, at a name such as myapp.test
-          if (_isDeveloper(visit.request) && !_asksForThisComputer(visit.request) && _hasUsersTable) 'openAtLocalhost': true,
+          if (_isDeveloper(visit.request) && !_asksForThisComputer(visit.request) && _mayHaveAccounts) 'openAtLocalhost': true,
         }),
       });
 }

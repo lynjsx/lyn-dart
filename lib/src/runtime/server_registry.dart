@@ -11,6 +11,7 @@ import '../config/env.dart';
 import '../core/error_log.dart';
 import '../core/errors.dart';
 import '../core/json_util.dart';
+import '../dev/mask.dart';
 import '../dev/profiler.dart';
 import '../http/middleware.dart';
 import '../http/request.dart';
@@ -278,6 +279,10 @@ class ServerRegistry {
         AdminAccess.check(adminAccess, request, entry.admin!, auth: entry.auth, permissions: entry.permissions);
       } on RpcError catch (e) {
         return {'ok': false, 'status': e.status, 'error': e.message};
+      } catch (e, st) {
+        // (a database that is down can't tell who may)
+        ErrorLog.report('$fnName()', e, st);
+        return _failed(e);
       }
     }
 
@@ -385,13 +390,11 @@ class ServerRegistry {
     } catch (e, st) {
       Profiler.noteError(e);
       ErrorLog.report('$fnName()', e, st);
-      return {
-        'ok': false,
-        'status': 500,
-        'error': isDebug ? e.toString() : 'Internal server error',
-      };
+      return _failed(e);
     }
   }
+
+  Map<String, dynamic> _failed(Object e) => {'ok': false, 'status': 500, 'error': isDebug ? Mask.message('$e') : 'Internal server error'};
 
   /// Strict RPC argument validation & coercion (H-24: rejects extra positional & unknown named args).
   static (List<dynamic>, Map<String, dynamic>) bindAndCoerceArgs(
