@@ -597,14 +597,18 @@ class LynStudio {
       for (final f in given is List ? given : '${given ?? ''}'.split(RegExp('[, ]'))) '$f'.trim(),
     ].where((f) => f.isNotEmpty).toList();
     final exists = Db.hasConnection && Schema.hasTable(name);
+    var needed = const <String>[];
     if (fields.isEmpty && exists) {
       const own = {'id', 'created_at', 'updated_at', 'deleted_at'};
-      fields = [
-        for (final c in Schema.columns(name))
-          if (!own.contains(c['name']) && !Env.isSecretName('${c['name']}')) _crudField(c),
-      ];
+      final columns = Schema.columns(name).where((c) => !own.contains(c['name'])).toList();
+      final (leftOut, shown) = (columns.where((c) => Crud.isKeptOff('${c['name']}')), columns.where((c) => !Crud.isKeptOff('${c['name']}')));
+      if (shown.isEmpty && leftOut.isNotEmpty) {
+        throw ArgumentError('The columns of "$name" hold secrets or rights by their names (${leftOut.map((c) => c['name']).join(', ')}): name the ones that the page shows');
+      }
+      fields = [for (final c in shown) _crudField(c)];
+      needed = [for (final c in leftOut) if (c['notnull'] == 1 && c['dflt_value'] == null) '${c['name']}'.replaceAll(RegExp(r'\W'), '_')];
     }
-    final made = Crud(name, fields, auth: body['auth'] == true, table: exists ? name : null);
+    final made = Crud(name, fields, auth: body['auth'] == true, table: exists ? name : null, needed: needed);
     final files = made.write(config, overwrite: body['force'] == true, migration: !exists);
     return {
       'ok': true,
