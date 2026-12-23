@@ -15,7 +15,7 @@ rm -rf coverage/parts coverage/lcov.info
 mkdir coverage/parts
 log=coverage/test.log
 
-LYN_COVERAGE_DIR="$PWD/coverage/parts" DART_BIN="$PWD/tool/covered-dart.sh" \
+COVERAGE_PARTS="$PWD/coverage/parts" DART_BIN="$PWD/tool/covered-dart.sh" \
   dart run --pause-isolates-on-exit --disable-service-auth-codes --enable-vm-service=0 test/run_all.dart > "$log" 2>&1 &
 tests=$!
 uri=""

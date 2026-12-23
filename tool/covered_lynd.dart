@@ -1,5 +1,5 @@
 /// `lynd` for tool/coverage.sh: runs the command given, and writes the lines of lib/ that ran, in the form of the package
-/// `coverage`, to a file in the folder LYN_COVERAGE_DIR. When it ends by itself or by SIGTERM: then also the lines of the
+/// `coverage`, to a file in the folder COVERAGE_PARTS. When it ends by itself or by SIGTERM: then also the lines of the
 /// app's isolate that runs at that moment.
 library;
 
@@ -60,5 +60,5 @@ Future<void> _report() async {
   }
   await socket.close();
   await Service.controlWebServer(enable: false, silenceOutput: true);
-  File('${Platform.environment['LYN_COVERAGE_DIR']}/lynd-$pid.json').writeAsStringSync(jsonEncode({'type': 'CodeCoverage', 'coverage': coverage}));
+  File('${Platform.environment['COVERAGE_PARTS']}/lynd-$pid.json').writeAsStringSync(jsonEncode({'type': 'CodeCoverage', 'coverage': coverage}));
 }

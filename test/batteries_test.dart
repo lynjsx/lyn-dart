@@ -437,7 +437,7 @@ void registerBatteriesTests() {
       try {
         Auth.useRevocationStore(FileTokenRevocations('${dir.path}/revoked'));
         Map<String, dynamic>? read(String token) => Auth.verifyToken(token, secret: secret);
-        final (one, two, other) = (Auth.issueToken({'sub': 7}, secret: secret), Auth.issueToken({'sub': 7}, secret: secret), Auth.issueToken({'sub': 8}, secret: secret));
+        final (one, two, other) = (Auth.issueToken({'sub': 9}, secret: secret), Auth.issueToken({'sub': 7}, secret: secret), Auth.issueToken({'sub': 8}, secret: secret));
         Auth.revokeToken(one);
         Auth.useRevocationStore(FileTokenRevocations('${dir.path}/revoked'));
         expect([read(one), read(two)?['sub'], read(other)?['sub']], [null, 7, 8]);
@@ -576,6 +576,8 @@ void registerBatteriesTests() {
       });
       final registry = ServerRegistry()
         ..registerFn('charge', (args, named, r) => 'here $args', params: const [ParamDef(type: 'int', name: 'euro')], service: const ServiceAnn('billing'));
+      Env.reset();
+      Mesh.reset();
       try {
         Env.set('INTERNAL_SERVICE_KEY', 'k' * 40);
         expect((await _call(registry, {'fn': 'charge', 'args': [5]})).$2['result'], 'here [5]');
