@@ -88,7 +88,7 @@ class JsonBody {
 /// round (past 2^53) as text.
 Object? jsonCell(Object? value) => switch (value) {
       null || bool() || String() => value,
-      int() => value.abs() > 9007199254740991 ? '$value' : value,
+      int() => LynJson.exact(value),
       double() => value.isFinite ? value : '$value',
       List<int>() => 'binary, ${value.length} bytes: 0x'
           '${value.take(32).map((b) => b.toRadixString(16).padLeft(2, '0')).join()}${value.length > 32 ? '...' : ''}',

@@ -83,6 +83,9 @@ class Crud {
 
   /// Whether ids are texts, which whoever adds a row types in.
   final bool textIds;
+
+  /// Whether the database says of an UPDATE that wrote the values that were there already that it changed 0 rows.
+  final bool _countsChangesOnly;
   final bool _timestamps;
   final List<_Field> _fields;
 
@@ -90,8 +93,9 @@ class Crud {
   final Map<String, bool> leftOut;
 
   Crud._(this.name, this.table, this._fields,
-      {required this.auth, required this.virtual, this.exists = false, this.textIds = false, bool timestamps = true, this.leftOut = const {}})
-      : _timestamps = timestamps {
+      {required this.auth, required this.virtual, this.exists = false, this.textIds = false, bool timestamps = true, bool countsChangesOnly = false, this.leftOut = const {}})
+      : _timestamps = timestamps,
+        _countsChangesOnly = countsChangesOnly {
     if (_fields.isEmpty) throw ArgumentError('The table "$table" has no column to show besides its id');
     if (_fields.length > _maxFields) throw ArgumentError('A page takes at most $_maxFields fields');
     final names = <String>{};
@@ -125,7 +129,7 @@ class Crud {
           leftOut[c.name] = !c.nullable && c.defaultValue == null;
           continue;
         }
-        chosen.add(_Field(c.name, type, type != 'bool' && (c.nullable || c.defaultValue != null)));
+        chosen.add(_Field(c.name, type, type != 'bool' && c.nullable)); // (an empty field is a NULL, also where the column has a default)
       }
       if (chosen.isEmpty && leftOut.isNotEmpty) {
         throw ArgumentError('The columns of "$table" hold secrets or rights by their names (${leftOut.keys.join(', ')}): name the ones that the page shows');
@@ -139,7 +143,7 @@ class Crud {
     return Crud._(pascal, table, chosen,
         auth: auth, virtual: virtual, exists: true, //
         textIds: id.type.isNotEmpty && !RegExp('INT|SERIAL|NUMERIC').hasMatch(id.type.toUpperCase()),
-        timestamps: columns.containsKey('created_at') && columns.containsKey('updated_at'), leftOut: leftOut);
+        timestamps: columns.containsKey('created_at') && columns.containsKey('updated_at'), countsChangesOnly: Db.connection().dialect == 'mysql', leftOut: leftOut);
   }
 
   /// The table that [name] means: by that name, or that of the model (Person: person, persons), in any case.
@@ -254,43 +258,48 @@ ${[for (final (i, t) in texts.indexed) "      g.${i == 0 ? 'where' : 'orWhere'}(
         ? """
 ${guard}Dict list$name(String search) {
   final q = Db.table('$table').select([$columns]).orderBy('id', 'DESC');
-$find  return {'data': q.limit(5000).get(), 'total': Db.table('$table').count()};
+$find  return LynJson.exact({'data': q.limit(5000).get(), 'total': Db.table('$table').count()}) as Dict;
 }"""
         : """
 ${guard}Dict list$name(String search, int page) {
   final q = Db.table('$table').select([$columns]).orderBy('id', 'DESC');
-$find  return q.paginate(page: page, perPage: 20);
+$find  return LynJson.exact(q.paginate(page: page, perPage: 20)) as Dict;
 }""";
     final add = textIds
         ? """
   if (isNew) {
     if (trim(id) == '' || Db.table('$table').where('id', id).exists()) throw RpcError('Give the row an id that no other has', 422);
-    Db.table('$table').insert({...clean, 'id': id$made});
+    if (Db.table('$table').insert({...clean, 'id': id$made}) == 0) throw RpcError("The database didn't take this row", 422);
     return id;
   }"""
         : """
-  if (isNew) return Db.table('$table').insertGetId({...clean$made});""";
+  if (isNew) {
+    if (Db.table('$table').insert({...clean$made}) == 0) throw RpcError("The database didn't take this row", 422);
+    return LynJson.exact(Db.connection().lastInsertId);
+  }""";
     final needed = [for (final MapEntry(:key, :value) in leftOut.entries) if (value) key];
     final notes = needed.isEmpty ? '' : '// Left out, but the table wants a value in a new row, so set it in save$name(): ${needed.join(', ')}\n';
+    final change = "Db.table('$table').where('id', id).update({...clean${_timestamps ? ", 'updated_at': now" : ''}})";
     return """
 /// The rows of `$table`: list, add, change and delete. Made by `lynd make:crud`, and yours to change.
+/// (LynJson.exact: whole numbers that a browser would round are texts there, an id too. They come back as they were.)
 $notes$list
 
 /// Adds a row when [isNew], or changes the one with this [id].
 $guard@RateLimit(max: 60, perSeconds: 60)
-$idType save$name($idType id, Dict row, bool isNew) {
+${textIds ? 'String' : 'dynamic'} save$name($idType id, Dict row, bool isNew) {
   final clean = validate(row, {
 ${_fields.map((f) => "    '${f.name}': r'${f.rules}',").join('\n')}
   });
 ${_timestamps ? '  final now = DateTime.now().toUtc().toIso8601String();\n' : ''}$add
   if (!Db.table('$table').where('id', id).exists()) throw RpcError('This row is gone', 404);
-  Db.table('$table').where('id', id).update({...clean${_timestamps ? ", 'updated_at': now" : ''}});
-  return id;
+${_countsChangesOnly ? '  $change;' : "  if ($change == 0) throw RpcError(\"The database didn't take this change\", 422);"}
+  return ${textIds ? 'id' : 'LynJson.exact(id)'};
 }
 
 $guard@RateLimit(max: 60, perSeconds: 60)
 void delete$name($idType id) {
-  Db.table('$table').where('id', id).delete();
+  if (Db.table('$table').where('id', id).delete() == 0) throw RpcError('This row is gone, or the database keeps it', 404);
 }
 """;
   }
@@ -306,7 +315,12 @@ void delete$name($idType id) {
                 <button type="button" onClick={() { draft = row; editing = true; error = ''; }}>Edit</button>
                 <button type="button" onClick={() {
                   if (!confirm('Delete this row?')) return;
-                  delete$name(row['id']);
+                  try {
+                    delete$name(row['id']);
+                    error = '';
+                  } catch (err) {
+                    error = err.message;
+                  }
                   list = $again;
                 }}>Delete</button>
               </td>

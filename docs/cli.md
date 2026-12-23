@@ -75,6 +75,9 @@ only, instead of pages. [Studio](studio.md) makes the same page for a table that
 that hold secrets by their names (`password_hash`, `api_key`, ...) and those that decide who may do what (`role`, `is_admin`, `permissions`, ...),
 and names in a comment those that a new row needs. Name them as fields if the page should show and change them.
 
+Whole numbers past 9007199254740991, which a browser would round, are texts in the page: an id like that is still the row's own, and a form saves them as they were
+([`LynJson.exact`](browser-stdlib.md#small-differences) in the page's functions). When the database keeps a row or leaves one out, the page says so.
+
 **Without `--auth` everyone who can open the app
 can change the rows.** Existing files are kept unless you add `--force`.
 

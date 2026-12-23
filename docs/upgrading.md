@@ -143,6 +143,7 @@ A profile without an id is refused with an error that says so. Before, `person.i
 - **Make pages that `make:crud` or Studio wrote again**, or name the columns in their `list…()` functions yourself: the pages of 0.5.1 send every column
   of the table to the browser, a password's hash included, also those that the page doesn't show. Pages written now ask for their own columns only, and a page made from a
   table leaves out those that hold secrets or decide who may do what ([A page for a table](cli.md#a-page-for-a-table)).
+  The old pages also change or delete the wrong row when ids are larger than 9007199254740991, because a browser rounds them; new ones don't.
 
 ## Names in Dart code
 
