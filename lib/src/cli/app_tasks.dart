@@ -4,6 +4,7 @@ library;
 
 import 'dart:async';
 import 'dart:convert';
+import '../core/error_log.dart';
 import '../db/schema.dart';
 import '../dev/mask.dart';
 import '../dev/task_runs.dart';
@@ -44,8 +45,15 @@ Future<int> _run(LynApp app, List<String> args, {required void Function(String l
           return 0;
         }
         out('Working on the queue. Stop with Ctrl+C.');
-        while (true) {
-          final n = await LynQueue.work(queue: queue);
+        for (var isFirst = true;; isFirst = false) {
+          var n = 0;
+          try {
+            n = await LynQueue.work(queue: queue);
+          } catch (e, st) {
+            // A database that is away for a moment doesn't end the worker; one that was never there does
+            if (isFirst) rethrow;
+            ErrorLog.report('The queue', e, st);
+          }
           if (n > 0) out('Processed $n job(s).');
           if (n == 0) await Future<void>.delayed(const Duration(seconds: 1));
         }

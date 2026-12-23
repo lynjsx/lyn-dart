@@ -193,6 +193,42 @@ void registerBrokenFilesTests() {
     }
   });
 
+  test('queue:work --watch goes on after the database was away; one that isn\'t there at the start ends it', () async {
+    final dir = Directory.systemTemp.createTempSync('lyn_broken_');
+    final file = File('${dir.path}/w.sqlite');
+    Db.register('default', () => DbConnection(SqliteDbDriver(file.path)), isDefault: true);
+    LynQueue.reset();
+    try {
+      final ran = <Object?>[], errors = <String>[];
+      LynQueue.register('tea', (job) async => ran.add(job.payload['cup']));
+      LynQueue.dispatch('tea', {'cup': 1});
+      void away(bool isAway) => File('${file.path}${isAway ? '' : '.away'}').renameSync('${file.path}${isAway ? '.away' : ''}');
+      ErrorLog.handler = (where, error, stack) {
+        errors.add('$error');
+        away(false);
+        LynQueue.dispatch('tea', {'cup': 2});
+      };
+      // (what `out` throws ends the endless command)
+      await runAppTask(LynApp(), ['queue:work', '--watch'], err: (_) {}, out: (line) {
+        if (!line.startsWith('Processed')) return;
+        if (ran.length == 2) throw StateError('enough');
+        away(true);
+      });
+      expect(ran, [1, 2]);
+      expect([for (final e in errors) e.contains('is gone')], [true]);
+
+      away(true);
+      final said = <String>[];
+      expect(await runAppTask(LynApp(), ['queue:work', '--watch'], err: said.add, out: (_) {}), 1);
+      expect([said.single.contains('is gone'), errors.length], [true, 1]);
+    } finally {
+      ErrorLog.handler = null;
+      LynQueue.reset();
+      Db.disconnectAll();
+      dir.deleteSync(recursive: true);
+    }
+  });
+
   test('a .env that is there and can\'t be read is an error, and means production from then on', () {
     if (Platform.isWindows || Process.runSync('id', ['-u']).stdout.toString().trim() == '0') return; // (root reads everything)
     if (Platform.environment['APP_ENV'] != null || Platform.environment['LYN_ENV'] != null) return;

@@ -124,6 +124,7 @@ A profile without an id is refused with an error that says so. Before, `person.i
 ## Jobs, schedules and mail
 
 - A job whose payload can't be read fails like any other, and is listed with those that failed. Before, it held up every job behind it.
+- `queue:work --watch` logs an error of the database and goes on. Before, it ended with exit code 1. It still does when the first look at the queue fails.
 - The next run of a cron expression in the hour that is skipped or repeated when the clocks change is the next real moment that fits it.
 - A cron expression that can't be read no longer throws where the task is registered. It fails that task when the schedule runs.
 - `LynSchedule.command` fails when its program ends with another status than 0.
