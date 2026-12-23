@@ -182,13 +182,29 @@ void registerGeneratedPagesTests() {
         for (final line in [
           'APP_ENV="production" # live', "APP_ENV='production' # live", 'APP_ENV = "production"\t# live', 'APP_ENV="production" #', //
           'APP_ENV="production" # the "live" one', "APP_ENV='production' # it's 'live'", 'APP_ENV=production # live', 'APP_ENV=production\t# live',
-          'export APP_ENV="production" # live\r', 'LYN_ENV="production" # live',
+          'export APP_ENV="production" # live\r', 'LYN_ENV="production" # live', 'export APP_ENV=production',
         ]) {
           expect(_read('\uFEFF$line\nNEXT=1\n', line.contains('LYN') ? 'LYN_ENV' : 'APP_ENV'), 'production', line);
           expect(Env.isProduction(), true, line);
         }
+        // Without a byte order mark, and with Windows line endings
+        for (final text in ['APP_ENV=production # x', 'A=1\r\nAPP_ENV=production\r\nB=1\r\n', 'A=1\r\nAPP_ENV="production" # x\r\nB=1\r\n']) {
+          expect(_read(text, 'APP_ENV'), 'production', text);
+          expect(Env.isProduction(), true, text);
+        }
       } finally {
         Env.reset();
+      }
+    });
+
+    test('a file with a letter that is not UTF-8 stops the app, which does not run without its settings', () {
+      final dir = Directory.systemTemp.createTempSync('lyn_env_');
+      try {
+        File('${dir.path}/.env').writeAsBytesSync(latin1.encode('NAME=Caf\u00e9\nAPP_ENV=production\n'));
+        expectThrows<FileSystemException>(() => LynConfig.load(dir.path));
+      } finally {
+        Env.reset();
+        dir.deleteSync(recursive: true);
       }
     });
 
