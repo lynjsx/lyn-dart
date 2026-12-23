@@ -24,18 +24,27 @@ class Env {
       final idx = clean.indexOf('=');
       if (idx <= 0) continue;
       final key = clean.substring(0, idx).trim();
-      var val = clean.substring(idx + 1).trim();
-      if (val.length >= 2 &&
-          ((val.startsWith('"') && val.endsWith('"')) ||
-              (val.startsWith("'") && val.endsWith("'")))) {
-        val = val.substring(1, val.length - 1);
-      }
+      final val = _value(clean.substring(idx + 1));
       if (!override &&
           (_values.containsKey(key) || Platform.environment.containsKey(key))) {
         continue;
       }
       _values[key] = val;
     }
+  }
+
+  /// What a line says after its `=`, without quotes and a comment behind it.
+  static String _value(String given) {
+    final text = given.trim();
+    final quote = text.isEmpty ? '' : text[0];
+    if (quote == '"' || quote == "'") {
+      for (var end = text.indexOf(quote, 1); end > 0; end = text.indexOf(quote, end + 1)) {
+        if (RegExp(r'^\s*(?:#.*)?$').hasMatch(text.substring(end + 1))) return text.substring(1, end);
+      }
+    }
+    // (#fff right after the = is a value)
+    final comment = RegExp(r'[ \t]#').firstMatch(given);
+    return (comment == null ? given : given.substring(0, comment.start)).trim();
   }
 
   static String? get(String key, [String? defaultValue]) {

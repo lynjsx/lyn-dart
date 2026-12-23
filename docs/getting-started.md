@@ -21,7 +21,7 @@ git clone https://github.com/lynjsx/lyn-dart
 cd lyn-dart && dart pub get
 export PATH="$PWD/bin:$PATH"
 lynd version
-# lyn-dart 0.5.1 (.lynd)
+# lyn-dart 0.5.2 (.lynd)
 ```
 
 Add the folder to `PATH` rather than linking the script from somewhere else: `bin/lynd` finds the framework from its own location.
@@ -157,7 +157,8 @@ print([key, port, mode, live]);
 ```
 
 Values are strings; convert them yourself (`int.parse`). Lines may start with `export`, values may be quoted, `#` starts a comment
-line.
+line. A comment may also stand behind a value, after a blank (`APP_ENV="production" # live`): put a value that has ` #` in it in quotes. Before 0.5.2 such a comment was
+part of the value, so that this line did not turn on production mode.
 
 | Variable | Used for |
 | --- | --- |

@@ -91,5 +91,6 @@ LynNode Filter() {
 ## Small differences
 
 - JavaScript has one kind of number: a whole `double` that came from a row or JSON shows without `.0`, and integers are exact up to 2^53.
+  A server function whose rows may have larger ones (ids, for example) returns `LynJson.exact(rows)`: those are texts then, and an `int` parameter takes such a text.
 - In a map, keys such as `'10'` come first, in order of size.
 - `==` on lists and maps compares identity, as in Dart.

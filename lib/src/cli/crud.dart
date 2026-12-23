@@ -67,10 +67,13 @@ class Crud {
   final String name;
   final String table;
   final bool auth;
+
+  /// Columns of a table that is there which the page leaves out, though a new row needs a value for them.
+  final List<String> needed;
   final List<_Field> _fields;
 
   /// [fields] as `title`, `price:float` or `note:text?`. [table] is for one that exists by another name.
-  Crud(String name, List<String> fields, {this.auth = false, String? table})
+  Crud(String name, List<String> fields, {this.auth = false, String? table, this.needed = const []})
       : name = _pascal(name),
         table = table ?? '${_pascal(name).toLowerCase()}s',
         _fields = [for (final f in fields.isEmpty ? const ['name'] : fields) _field(f)] {
@@ -79,6 +82,13 @@ class Crud {
       if (!names.add(f.name)) throw ArgumentError('The field ${f.name} is there twice');
     }
   }
+
+  /// Whether a page made from a table leaves this column out: it holds a secret by its name, or decides who may do what, which
+  /// a form for everybody mustn't change. A page can name it among its fields.
+  static bool isKeptOff(String column) =>
+      Env.isSecretName(column) ||
+      RegExp(r'(?:^|_)(?:salt|otp|pwd|pin|ssn|cvv|session_?id|credit_?card|card_?number)(?:_|$)|^roles?$|^is_(?:admin|staff|superuser)$|^admin$|permissions?$', caseSensitive: false)
+          .hasMatch(column);
 
   static String _pascal(String name) {
     if (!RegExp(r'^[A-Za-z][A-Za-z0-9_]{0,39}$').hasMatch(name)) throw ArgumentError('"$name" can\'t be the name: use letters, digits and _');
@@ -150,28 +160,35 @@ ${[for (final (i, t) in texts.indexed) "      g.${i == 0 ? 'where' : 'orWhere'}(
   }
 """;
     final empty = "{'id': 0, ${_fields.map((f) => "'${f.name}': ${f.empty}").join(', ')}}";
+    final columns = ['id', ..._fields.map((f) => f.name)].map((c) => "'$c'").join(', ');
+    final missing = needed.isEmpty ? '' : '// Left out, but the table wants a value in a new row, so set it in save$name(): ${needed.join(', ')}\n';
     return '''
 /// The rows of `$table`: list, add, change and delete. Made by `lynd make:crud`, and yours to change.
-${guard}Dict list$name(String search, int page) {
-  final q = Db.table('$table').orderBy('id', 'DESC');
-$find  return q.paginate(page: page, perPage: 20);
+/// The browser gets every column that is selected here. LynJson.exact: whole numbers that JavaScript would round (past
+/// 9007199254740991) are texts there, an id too, and come back as they were.
+$missing${guard}Dict list$name(String search, int page) {
+  final q = Db.table('$table').select([$columns]).orderBy('id', 'DESC');
+$find  return LynJson.exact(q.paginate(page: page, perPage: 20)) as Dict;
 }
 
 /// Adds a row when [id] is 0, or changes that one.
 $guard@RateLimit(60, 60)
-int save$name(int id, Dict row) {
+dynamic save$name(int id, Dict row) {
   final clean = validate(row, {
 ${_fields.map((f) => "    '${f.name}': r'${f.rules}',").join('\n')}
   });
   final now = DateTime.now().toUtc().toIso8601String();
-  if (id == 0) return Db.table('$table').insertGetId({...clean, 'created_at': now, 'updated_at': now});
-  if (Db.table('$table').where('id', id).update({...clean, 'updated_at': now}) == 0) throw RpcError('This row is gone', 404);
-  return id;
+  if (id == 0) {
+    if (Db.table('$table').insert({...clean, 'created_at': now, 'updated_at': now}) == 0) throw RpcError("The database didn't take this row", 422);
+    return LynJson.exact(Db.connection().lastInsertId);
+  }
+  if (Db.table('$table').where('id', id).update({...clean, 'updated_at': now}) == 0) throw RpcError('This row is gone, or the database keeps it', 404);
+  return LynJson.exact(id);
 }
 
 $guard@RateLimit(60, 60)
 void delete$name(int id) {
-  Db.table('$table').where('id', id).delete();
+  if (Db.table('$table').where('id', id).delete() == 0) throw RpcError('This row is gone, or the database keeps it', 404);
 }
 
 ${guard}LynNode ${name}Crud() {
@@ -199,7 +216,12 @@ ${texts.isEmpty ? '' : '''
                 <button type="button" onClick={() { draft = row; error = ''; }}>Edit</button>
                 <button type="button" onClick={() {
                   if (!confirm('Delete this row?')) return;
-                  delete$name(row['id']);
+                  try {
+                    delete$name(row['id']);
+                    error = '';
+                  } catch (err) {
+                    error = err.message;
+                  }
                   list = list$name(search, list['current_page']);
                 }}>Delete</button>
               </td>

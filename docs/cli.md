@@ -72,6 +72,16 @@ is yours to change.
 A `?` at the end lets a field be empty. Put quotes around it, because many shells read `?` themselves. **Without `--auth` everyone who can open the app
 can change the rows.** Existing files are kept unless you add `--force`.
 
+The page's functions ask the database for its own columns only, because the browser gets everything they return: a column that you add to the page goes
+into the `select([…])` of its `list…()` function too. Whole numbers past 9007199254740991, which a browser would round, are texts in the page
+([`LynJson.exact`](browser-stdlib.md#small-differences)), so that such an id is still the row's own. [Studio](studio.md) makes the same page for a table that
+is there. It leaves out columns that hold secrets by their names (`password_hash`, `api_key`, …) and those that decide who may do what (`role`, `is_admin`,
+`permissions`, …), unless you name them.
+
+**Make pages again that a version before 0.5.2 wrote** (`--force`, with the same fields), or put `.select(['id', 'title', …])` after `Db.table(…)` in their `list…()`
+functions. They send every column of the table to the browser, also a password's hash that the page doesn't show, and change or delete the wrong row when ids are larger than
+9007199254740991.
+
 ## New apps
 
 `lynd new shop` writes `shop/` with `lyn.json`, `.env` (with a fresh `APP_KEY`), `.env.example`, and `ui/pages/index.lynd`.

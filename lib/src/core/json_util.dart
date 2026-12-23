@@ -23,6 +23,15 @@ class LynJson {
         .replaceAll('\u2029', r'\u2029');
   }
 
+  /// [value] with every whole number in it that JavaScript would round (past 9007199254740991, either way) as a text: large
+  /// ids, for example. A parameter of the type `int` takes such a text.
+  static dynamic exact(dynamic value) => switch (value) {
+        int() => value > 9007199254740991 || value < -9007199254740991 ? '$value' : value,
+        Map() => <String, dynamic>{for (final e in value.entries) '${e.key}': exact(e.value)},
+        Iterable() => [for (final v in value) exact(v)],
+        _ => value,
+      };
+
   static String quote(String s) => encodeEmbedded(s);
 
   /// Quotes a string for embedding as a Dart double-quoted string literal (escapes `$` -> `\$`).

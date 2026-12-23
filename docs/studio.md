@@ -60,7 +60,7 @@ curl -H 'X-Lyn-Studio: 1' -H 'Content-Type: application/json' \
 | `impersonation/start`, `impersonation/stop` | `{"id": 7}`, or `{"user": {"id": 7, "name": "Ada"}}` for a user who isn't in the table |
 | `migrations/run`, `migrations/rollback` | Like `lynd migrate` and `migrate:rollback` |
 | `ui/add` | `{"name": "Pagination"}`. `"force": true` replaces an existing file, also in the next ones |
-| `ui/crud` | `{"model": "users", "fields": "name, email", "auth": true}`: a page for a table, like [`lynd make:crud`](cli.md#a-page-for-a-table). Without `fields`, the table's columns |
+| `ui/crud` | `{"model": "users", "fields": "name, email", "auth": true}`: a page for a table, like [`lynd make:crud`](cli.md#a-page-for-a-table). Without `fields`, the table's columns, except those that hold secrets or decide who may do what |
 | `ui/export`, `ui/install` | `{"file": "ui/components/Card.lynd"}`, `{"bundle": {…}}` |
 
 ## The component graph
