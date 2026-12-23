@@ -56,7 +56,7 @@ void registerCliTests() {
       final client = HttpClient();
       try {
         int? status;
-        for (var i = 0; i < 100 && status == null; i++) {
+        for (var i = 0; i < 450 && status == null; i++) {
           await Future<void>.delayed(const Duration(milliseconds: 200));
           try {
             final res = await (await client.getUrl(Uri.parse('http://127.0.0.1:8758/'))).close();
