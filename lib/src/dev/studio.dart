@@ -584,7 +584,7 @@ class LynStudio {
           return {'type': 'select', 'rows': rows.map(jsonRow).toList(), 'count': count, 'durationMs': _ms(watch)};
         }
         final (affected, leftOpen) = db.executeTyped(sql, limit: SqlGuard.writeLimit);
-        if (leftOpen) throw const RpcError("Nothing was kept: this began a transaction and didn't end it, so it was rolled back", 422);
+        if (leftOpen) throw const RpcError("This began a transaction and didn't end it, so what it did since then was rolled back", 422);
         return {'type': 'statement', 'affected': affected, 'durationMs': _ms(watch)};
       });
 
