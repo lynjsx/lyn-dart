@@ -434,10 +434,10 @@ void registerAlignmentTests() {
       }
     });
 
-    // The other tests ask an imitation, which doesn't run Lua. CI has the real one (LYN_TEST_REDIS_DSN=redis://127.0.0.1:6379)
+    // The other tests ask an imitation, which doesn't run Lua. CI has the real one (TEST_REDIS_DSN=redis://127.0.0.1:6379)
     test('a real Redis: the script gives each event its id, keeps the newest and tells everybody, in one step', () async {
-      final dsn = Platform.environment['LYN_TEST_REDIS_DSN'] ?? '';
-      if (dsn.isEmpty) return print('  (without a real Redis: set LYN_TEST_REDIS_DSN)');
+      final dsn = Platform.environment['TEST_REDIS_DSN'] ?? '';
+      if (dsn.isEmpty) return print('  (without a real Redis: set TEST_REDIS_DSN)');
       final redis = RedisRespClient.url(dsn);
       final prefix = 'lyn-test-$pid-${DateTime.now().microsecondsSinceEpoch}:';
       final heard = <String>[];
