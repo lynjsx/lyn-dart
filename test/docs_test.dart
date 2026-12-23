@@ -13,6 +13,8 @@ import 'package:lyn_dart/lyn_dart.dart';
 import 'package:lyn_dart/src/dev/port_info.dart';
 import 'harness.dart';
 
+const _annotations = {'Route', 'Auth', 'RateLimit', 'Service', 'Middleware', 'Permission', 'Admin', 'AdminField'};
+
 void registerDocsTests() {
   group('Guides', () {
     test('the code blocks of README.md, llms.txt and docs/*.md compile', () {
@@ -39,6 +41,10 @@ void registerDocsTests() {
           ..._consoleSamples(),
         };
         for (final MapEntry(key: name, value: text) in texts.entries) {
+          // (the compiler leaves out annotations it doesn't know, so a sample with one compiles and does something else)
+          for (final m in RegExp(r'''(?<![\w.'"])@([A-Z]\w+)\(''').allMatches(text)) {
+            if (!_annotations.contains(m[1])) problems.add('$name: there is no @${m[1]}');
+          }
           final projects = _projectsOf(text);
           for (var i = 0; i < projects.length; i++) {
             if (projects[i].files.isEmpty && projects[i].fragments.isEmpty) continue;

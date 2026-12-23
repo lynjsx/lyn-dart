@@ -63,11 +63,11 @@ abstract final class PortInfo {
 
   static const Map<String, String> adminText = {
     'emptyTitle': 'Quickstart — Annotate Endpoints &amp; RPCs with @Admin',
-    'emptyIntro': 'No admin endpoints or RPCs were discovered yet. Add <code>@Admin(...)</code> to any <code>@Get</code>/<code>@Post</code> '
+    'emptyIntro': 'No admin endpoints or RPCs were discovered yet. Add <code>@Admin(...)</code> to any <code>@Route</code> '
         'endpoint or server function of a <code>.lynd</code> file (or create routes under <code>/api/admin/*</code>):',
     'emptyCode': '''
 @Admin(group: 'Users', view: 'table', label: 'All Users')
-@Get('/api/admin/users')
+@Route('/api/admin/users')
 Dict listAdminUsers({String search = ''}) {
   return {'items': Db.table('users').select(['id', 'name', 'email']).where('name', 'LIKE', '%\$search%').limit(200).get()};
 }
@@ -89,7 +89,7 @@ AdminRegistry.group({nameJson}, icon: {iconJson}, order: {order}, description: {
 
 // Add another endpoint or admin-only RPC to this tab:
 @Admin(group: {nameJson}, view: 'table', label: 'New Panel', order: {nextOrder})
-@Get('/api/admin/{slug}/example')
+@Route('/api/admin/{slug}/example')
 Dict example_{slugIdent}() => {'items': []};''',
     'permissionAttr': '@Permission',
     'rbacDbWarn': '<strong>Database not connected:</strong> Discovered Permission Objects from <code>.lynd</code> files are shown read-only. '
