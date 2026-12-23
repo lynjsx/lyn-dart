@@ -61,6 +61,66 @@ import vm from 'node:vm';
 const distDir = ${jsonEncode(runtimeDistDir)};
 const htmls = JSON.parse(readFileSync(${jsonEncode(htmlFile.path)}, 'utf8'));
 
+/** As in a browser: a textarea shows its text until its value is set (also to the same), and from then on that one. */
+function textareaValue(el) {
+  let value = '';
+  el.dirty = false;
+  Object.defineProperty(el, 'value', {
+    get: () => (el.dirty ? value : el.textContent),
+    set: (v) => { el.dirty = true; value = String(v).replace(/\\r\\n?/g, '\\n'); },
+  });
+  Object.defineProperty(el, 'defaultValue', { get: () => el.textContent, set: (v) => { el.textContent = v; } });
+}
+
+/**
+ * As in a browser: an input shows its value attribute, and is checked when it has that attribute, until its value or
+ * checked is set. (What a type makes of a value, as a number or a date, is left out.)
+ */
+function inputState(el) {
+  let value = '';
+  let checked = false;
+  el.dirty = false;
+  el.dirtyChecked = false;
+  const attribute = (name) => ({ get: () => el.getAttribute(name) || '', set: (v) => { el.setAttribute(name, v); } });
+  Object.defineProperty(el, 'type', { get: () => (el.getAttribute('type') || 'text').toLowerCase(), set: (v) => { el.setAttribute('type', v); } });
+  Object.defineProperty(el, 'name', attribute('name'));
+  Object.defineProperty(el, 'defaultValue', attribute('value'));
+  Object.defineProperty(el, 'defaultChecked', {
+    get: () => el.hasAttribute('checked'),
+    set: (v) => { if (v) el.setAttribute('checked', ''); else el.removeAttribute('checked'); },
+  });
+  const hasChoice = () => el.type === 'checkbox' || el.type === 'radio';
+  Object.defineProperty(el, 'value', {
+    configurable: true, // for tests of a chosen file
+    get: () => (hasChoice() ? el.getAttribute('value') ?? 'on' : el.dirty ? value : el.defaultValue),
+    set: (v) => {
+      if (hasChoice() || el.type === 'hidden') {
+        el.setAttribute('value', v);
+        return;
+      }
+      el.dirty = true;
+      value = String(v).replace(/[\\r\\n]/g, '');
+    },
+  });
+  Object.defineProperty(el, 'checked', {
+    get: () => (el.dirtyChecked ? checked : el.defaultChecked),
+    set: (v) => {
+      el.dirtyChecked = true;
+      checked = !!v;
+      if (checked && el.type === 'radio' && el.name !== '') uncheckOthers(el);
+    },
+  });
+}
+
+/** Of radio buttons with the same name in a form (or outside one), only one is checked. */
+function uncheckOthers(el) {
+  let root = el;
+  while (root.parentNode && root.tagName !== 'FORM') root = root.parentNode;
+  for (const n of root.querySelectorAll('input')) {
+    if (n !== el && n.type === 'radio' && n.name === el.name && n.checked) n.checked = false;
+  }
+}
+
 // Minimal faithful DOM shim supporting lyn.js, blocks.js, context.js, server.js, call.js, live.js
 class FakeNode {
   static ELEMENT_NODE = 1;
@@ -77,8 +137,12 @@ class FakeNode {
     this._attrs = Object.create(null);
     this._listeners = Object.create(null);
     this.style = {};
-    this.value = '';
-    this.checked = false;
+    if (this.tagName === 'TEXTAREA') textareaValue(this);
+    else if (this.tagName === 'INPUT') inputState(this);
+    else {
+      this.value = '';
+      this.checked = false;
+    }
     this.disabled = false;
     this.isConnected = true;
     this.namespaceURI = 'http://www.w3.org/1999/xhtml';
@@ -107,8 +171,10 @@ class FakeNode {
   setAttribute(k, v) {
     const val = String(v);
     this._attrs[k] = val;
-    if (k === 'value') this.value = val;
-    if (k === 'checked') this.checked = true;
+    if (this.tagName !== 'INPUT' && this.tagName !== 'TEXTAREA') { // (see inputState and textareaValue)
+      if (k === 'value') this.value = val;
+      if (k === 'checked') this.checked = true;
+    }
     if (k === 'disabled') this.disabled = true;
     const idx = this.attributes.findIndex(a => a.name === k);
     if (idx >= 0) this.attributes[idx].value = val;
@@ -118,7 +184,7 @@ class FakeNode {
   hasAttribute(k) { return Object.prototype.hasOwnProperty.call(this._attrs, k); }
   removeAttribute(k) {
     delete this._attrs[k];
-    if (k === 'checked') this.checked = false;
+    if (k === 'checked' && this.tagName !== 'INPUT') this.checked = false;
     if (k === 'disabled') this.disabled = false;
     this.attributes = this.attributes.filter(a => a.name !== k);
   }
@@ -164,8 +230,17 @@ class FakeNode {
   cloneNode(deep) {
     const c = new FakeNode(this.nodeType, this.tagName, this.nodeValue);
     for (const a of this.attributes) c.setAttribute(a.name, a.value);
+    if (this.dirty) c.value = this.value;
+    if (this.dirtyChecked) c.checked = this.checked;
     if (deep) for (const ch of this.childNodes) c.appendChild(ch.cloneNode(true));
     return c;
+  }
+  // As in a browser: this node keeps the text before offset, a new one after it gets the rest
+  splitText(offset) {
+    const rest = new FakeNode(3, null, this.nodeValue.slice(offset));
+    this.nodeValue = this.nodeValue.slice(0, offset);
+    if (this.parentNode) this.parentNode.insertBefore(rest, this.nextSibling);
+    return rest;
   }
   addEventListener(type, fn) {
     (this._listeners[type] || (this._listeners[type] = [])).push(fn);
@@ -215,6 +290,8 @@ class FakeNode {
   }
 }
 
+const decode = (s) => s.replace(/&quot;/g,'"').replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&#0?39;/g,"'").replace(/&amp;/g,'&');
+
 function parseSimpleHtml(str) {
   const root = new FakeNode(1, 'html');
   const head = new FakeNode(1, 'head');
@@ -231,7 +308,7 @@ function parseSimpleHtml(str) {
     if (m[1] !== undefined) {
       parent.appendChild(new FakeNode(8, null, m[1]));
     } else if (m[4] !== undefined) {
-      parent.appendChild(new FakeNode(3, null, m[4].replace(/&quot;/g,'"').replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&#0?39;/g,"'").replace(/&amp;/g,'&')));
+      parent.appendChild(new FakeNode(3, null, decode(m[4])));
     } else {
       const full = m[0];
       const tag = m[2].toLowerCase();
@@ -252,10 +329,12 @@ function parseSimpleHtml(str) {
         parent.appendChild(el);
         const selfClose = full.endsWith('/>') || VOID.has(tag);
         if (!selfClose) {
-          if (tag === 'script' || tag === 'style') {
+          if (tag === 'script' || tag === 'style' || tag === 'textarea') {
             const closeIdx = str.indexOf('</' + tag + '>', re.lastIndex);
             if (closeIdx >= 0) {
-              el.textContent = str.slice(re.lastIndex, closeIdx);
+              const text = str.slice(re.lastIndex, closeIdx);
+              // (a textarea's first line break isn't part of its text)
+              el.textContent = tag === 'textarea' ? decode(text.replace(/^(?:\\r\\n?|\\n)/, '')) : text;
               re.lastIndex = closeIdx + tag.length + 3;
             }
           } else {

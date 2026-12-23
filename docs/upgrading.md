@@ -43,6 +43,13 @@ the next role with that id counted. They also throw when the database can't be r
 
 `LynResponse.redirect` and the return address after signing in take a path that starts with white space or a control character as another site's, like browsers do.
 
+## Form fields
+
+- A `<textarea value={text}>` behind a condition or in a list no longer loses its text when the page starts. A value that starts with a line break keeps it.
+- What a visitor typed or chose in an `<input>` (also a checkbox or a radio button) or a `<textarea>` before the page's JavaScript ran, or what the browser
+  filled in after a reload, stays when the server wrote the field for the value that the state has. The state doesn't know it until an event reports it: the
+  first handler that runs gets it from `e.target`, and a re-render of that markup before then shows the state again. A `<select>` shows the state from the start.
+
 ## Schedules and mail
 
 - A cron expression that can't be read no longer throws where the task is registered. It fails that task when the schedule runs.

@@ -49,6 +49,9 @@ Functions that start with a small letter are [server functions](#server-function
 | `<!-- note -->`, `{/* note */}` | Comments, left out of the page |
 | `className`, `htmlFor` | Accepted as `class` and `for` |
 
+What a visitor typed or chose in an `<input>` or `<textarea>` before the page's JavaScript ran stays when it starts. The next re-render of that markup shows
+the state again, so give the field a handler that stores what it holds. A `<select>` shows the state from the start.
+
 Tags must be closed. Mistakes are reported with their place:
 
 ```text
