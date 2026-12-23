@@ -140,6 +140,9 @@ A profile without an id is refused with an error that says so. Before, `person.i
 - Commands take the app's folder as their last argument (`make:crud` with `--dir`), and refuse a word too many. Before, `lynd migrate my-app` migrated the app in
   the current folder.
 - `lynd build --exe` puts `lib/src/dev/ui/` and `lib/src/admin/admin-docs.json` in `dist/`, in place of `lib/src/admin/resources/`.
+- **Make pages that `make:crud` or Studio wrote again**, or name the columns in their `list…()` functions yourself: the pages of 0.5.1 send every column
+  of the table to the browser, a password's hash included, also those that the page doesn't show. Pages written now ask for their own columns only, and a page made from a
+  table leaves out those that hold secrets or decide who may do what ([A page for a table](cli.md#a-page-for-a-table)).
 
 ## Names in Dart code
 

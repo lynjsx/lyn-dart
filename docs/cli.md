@@ -71,7 +71,9 @@ is yours to change.
 | `date` | A date, kept as `2026-12-19` | `string` |
 
 A `?` at the end lets a field be empty. Put quotes around it, because many shells read `?` themselves. With `--virtual` the page shows a long list by its visible rows
-only, instead of pages. [Studio](studio.md) makes the same page for a table that exists already.
+only, instead of pages. [Studio](studio.md) makes the same page for a table that exists already. That page leaves out the columns
+that hold secrets by their names (`password_hash`, `api_key`, ...) and those that decide who may do what (`role`, `is_admin`, `permissions`, ...),
+and names in a comment those that a new row needs. Name them as fields if the page should show and change them.
 
 **Without `--auth` everyone who can open the app
 can change the rows.** Existing files are kept unless you add `--force`.

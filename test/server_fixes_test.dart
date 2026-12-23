@@ -1107,8 +1107,8 @@ LynNode Index() { var r = state(null); return (<button onClick={() { r = charge(
 import 'package:lyn_dart/lyn_dart.dart';
 void bootstrap(LynApp app) {
   Db.connect('sqlite:\${app.config.root}/s.sqlite');
-  Schema.create('users', (t) { t.id(); t.string('name'); t.string('role'); });
-  if (Db.table('users').count() == 0) Db.table('users').insert({'name': 'Ada', 'role': 'boss'});
+  Schema.create('users', (t) { t.id(); t.string('name'); t.string('role'); t.string('password_hash'); });
+  if (Db.table('users').count() == 0) Db.table('users').insert({'name': 'Ada', 'role': 'boss', 'password_hash': 'hash-of-ada'});
   LynQueue.register('bad', (j) => throw StateError('broken'));
   LynQueue.register('good', (j) => {'rows': 3});
   if (LynQueue.stats()['total'] == 0) { LynQueue.dispatch('bad', {}, maxAttempts: 1); LynQueue.dispatch('good', {}); }
@@ -1159,7 +1159,7 @@ final migration = Migration(name: '1_tags', up: () => Schema.create('tags', (t) 
         expect(routes['serverFunctions'].single['params'].first['name'], 'a');
 
         final users = (await api('db/tables'))['tables'].firstWhere((t) => t['name'] == 'users');
-        expect([users['rows'], for (final c in users['columns']) c['name']], [1, 'id', 'name', 'role']);
+        expect([users['rows'], for (final c in users['columns']) c['name']], [1, 'id', 'name', 'role', 'password_hash']);
         expect((await api('db/rows?table=users'))['items'].single['name'], 'Ada');
 
         expect((await api('migrations'))['migrations'].single['status'], 'pending');
@@ -1184,6 +1184,29 @@ final migration = Migration(name: '1_tags', up: () => Schema.create('tags', (t) 
         File('${app.dir.path}/ui/bad.lynd').deleteSync();
         expect((await api('ui/crud', {'model': 'users'}))['path'], 'ui/pages/users.lynd');
         expectContains((await api('ui/crud', {'model': 'users'}))['error'], 'exists already', 'an existing file is kept');
+
+        // The page of a table with secrets: neither what it sends nor what it saves has them, or who may do what
+        final source = File('${app.dir.path}/ui/pages/users.lynd').readAsStringSync();
+        expectContains(source, '// Left out, but the table wants a value in a new row, so set it in saveUsers(): role, password_hash\n');
+        final made = LynProject(LynConfig.load(app.dir.path)); // (as after a reload)
+        Future<LynResponse> ask(String method, String uri, [Map<String, Object?>? body]) => made.handleInWorker(LynRequest(
+              method: method, rawUri: uri, rawBody: utf8.encode(body == null ? '' : jsonEncode(body)), //
+              headers: const {'host': 'localhost', 'content-type': 'application/json', 'x-lyn-rpc': '1'},
+            ));
+        final sent = [(await ask('GET', '/users')).body, (await ask('POST', '/_lyn/rpc', {'fn': 'listUsers', 'args': ['', 1]})).body];
+        for (final body in sent) {
+          expectContains(body, 'Ada');
+          for (final kept in ['hash-of-ada', 'boss']) {
+            expect(body.contains(kept), false, '$kept in $body');
+          }
+        }
+        final saved = await ask('POST', '/_lyn/rpc', {'fn': 'saveUsers', 'args': [1, {'name': 'Ada L.', 'role': 'member', 'password_hash': 'x'}, false]});
+        expect(jsonDecode(saved.body)['result'], 1);
+        final file = Db.connect('sqlite:${app.dir.path}/s.sqlite', name: 'the-file', isDefault: false);
+        final ada = Db.table('users', 'the-file').where('id', 1).first()!;
+        file.close();
+        expect([ada['name'], ada['role'], ada['password_hash']], ['Ada L.', 'boss', 'hash-of-ada']);
+        made.dispose();
       });
     });
 

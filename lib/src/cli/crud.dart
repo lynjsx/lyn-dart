@@ -4,9 +4,10 @@ library;
 
 import 'dart:io';
 import '../compiler/source_file.dart';
-import '../config/env.dart';
+import '../config/lyn_config.dart';
 import '../db/db.dart';
 import '../db/schema.dart';
+import '../dev/redactor.dart';
 import '../project.dart';
 import '../ui/uikit.dart';
 
@@ -85,8 +86,11 @@ class Crud {
   final bool _timestamps;
   final List<_Field> _fields;
 
+  /// What the page leaves out of a table that is there, and whether a new row needs it.
+  final Map<String, bool> leftOut;
+
   Crud._(this.name, this.table, this._fields,
-      {required this.auth, required this.virtual, this.exists = false, this.textIds = false, bool timestamps = true})
+      {required this.auth, required this.virtual, this.exists = false, this.textIds = false, bool timestamps = true, this.leftOut = const {}})
       : _timestamps = timestamps {
     if (_fields.isEmpty) throw ArgumentError('The table "$table" has no column to show besides its id');
     if (_fields.length > _maxFields) throw ArgumentError('A page takes at most $_maxFields fields');
@@ -112,11 +116,19 @@ class Crud {
     final id = columns['id'];
     if (id == null) throw ArgumentError('The table "$table" has no column "id", by which the page changes and deletes rows');
     final chosen = <_Field>[];
+    final leftOut = <String, bool>{};
     if (fields.isEmpty) {
       for (final c in columns.values) {
         final type = _typeOf(c);
-        if (_own.contains(c.name) || Env.isSecretName(c.name) || type == null || !_isName(c.name)) continue;
+        if (_own.contains(c.name) || type == null || !_isName(c.name)) continue;
+        if (_isKeptOff(c.name)) {
+          leftOut[c.name] = !c.nullable && c.defaultValue == null;
+          continue;
+        }
         chosen.add(_Field(c.name, type, type != 'bool' && (c.nullable || c.defaultValue != null)));
+      }
+      if (chosen.isEmpty && leftOut.isNotEmpty) {
+        throw ArgumentError('The columns of "$table" hold secrets or rights by their names (${leftOut.keys.join(', ')}): name the ones that the page shows');
       }
     } else {
       for (final f in fields.map(_field)) {
@@ -127,7 +139,7 @@ class Crud {
     return Crud._(pascal, table, chosen,
         auth: auth, virtual: virtual, exists: true, //
         textIds: id.type.isNotEmpty && !RegExp('INT|SERIAL|NUMERIC').hasMatch(id.type.toUpperCase()),
-        timestamps: columns.containsKey('created_at') && columns.containsKey('updated_at'));
+        timestamps: columns.containsKey('created_at') && columns.containsKey('updated_at'), leftOut: leftOut);
   }
 
   /// The table that [name] means: by that name, or that of the model (Person: person, persons), in any case.
@@ -141,6 +153,12 @@ class Crud {
     }
     return null;
   }
+
+  /// Whether a page made from a table leaves this column out: it holds a secret by its name (the names that Studio masks
+  /// by), or decides who may do what, which a form for everybody mustn't change. A page can name it among its fields.
+  static bool _isKeptOff(String column) =>
+      Redactor.isSecret(column) ||
+      RegExp(r'(?:^|_)(?:salt|otp)(?:_|$)|^roles?$|^is_(?:admin|staff|superuser)$|^admin$|permissions?$', caseSensitive: false).hasMatch(column);
 
   static String? _typeOf(ColumnInfo column) {
     final type = column.type.toUpperCase();
@@ -252,9 +270,11 @@ $find  return q.paginate(page: page, perPage: 20);
   }"""
         : """
   if (isNew) return Db.table('$table').insertGetId({...clean$made});""";
+    final needed = [for (final MapEntry(:key, :value) in leftOut.entries) if (value) key];
+    final notes = needed.isEmpty ? '' : '// Left out, but the table wants a value in a new row, so set it in save$name(): ${needed.join(', ')}\n';
     return """
 /// The rows of `$table`: list, add, change and delete. Made by `lynd make:crud`, and yours to change.
-$list
+$notes$list
 
 /// Adds a row when [isNew], or changes the one with this [id].
 $guard@RateLimit(max: 60, perSeconds: 60)
