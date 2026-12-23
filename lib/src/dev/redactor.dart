@@ -39,7 +39,18 @@ class Redactor {
       value.forEach((k, v) => isSecret('$k') ? remember(v) : collect(v));
     } else if (value is Iterable) {
       value.forEach(collect);
+    } else if (value is String && value.contains(_queryLike)) {
+      Mask.secretsOf(value, isSecret).forEach(remember); // (/login?next=/reset?token=...)
     }
+  }
+
+  static final _queryLike = RegExp('=|%(?:25)*3D', caseSensitive: false);
+
+  /// A value of its own: an address in it keeps its secrets to itself, however often it is encoded.
+  static String _address(String text) {
+    if (!text.contains(_queryLike)) return text;
+    final shown = Mask.addresses(text, isSecret);
+    return Mask.holdsSecret(shown, isSecret) ? mask : shown;
   }
 
   /// Without the values under secret names, and shorter where it is long.
@@ -55,7 +66,7 @@ class Redactor {
       case Iterable():
         return [for (final v in value.take(100)) this.value(v, depth + 1), if (value.length > 100) '… (${value.length - 100} more)'];
       case String():
-        final text = forget(value);
+        final text = _address(forget(value));
         return text.length > _maxText ? '${_cut(text, _maxText)}…' : text;
       case null || num() || bool():
         return value;
@@ -82,16 +93,22 @@ class Redactor {
 
   static final RegExp _pair = RegExp(r'(?<before>"(?<key>(?:[^"\\]|\\.)*)"\s*:\s*)(?:"(?:[^"\\]|\\.)*"?|[^\s,}\]"\[{]+)', dotAll: true);
   static final RegExp _open = RegExp(r'"((?:[^"\\]|\\.)*)"\s*:\s*[\[{]', dotAll: true);
-  static final RegExp _form = RegExp(r'(?<before>(?:^|[?&;#\s])(?<key>[^=&?;#\s"<>]{1,200})=)[^&;\s"<>#]+');
-  static final RegExp _part = RegExp(r'(?<before>\bname="(?<key>[^"]*)"[^\r\n]*(?:\r?\n[^\r\n]+)*\r?\n\r?\n)(?:(?!\r?\n--)[\s\S])+');
-  static final RegExp _field = RegExp(r'(?<before>\bname="(?<key>[^"]*)"[^<>]*?\s(?:value|content)=")[^"]+');
+  static final RegExp _form = RegExp(r'(?<before>(?:^|[?&;#\s])(?<key>[^=&?;#\s"<>]{1,200})=)(?<value>[^&;\s"<>#]+)');
+  static final RegExp _part = RegExp(
+    r'(?<before>^content-disposition:[^\r\n]{0,500}?\bname="(?<key>[^"\r\n]*)"[^\r\n]*(?:\r?\n[^\r\n]+){0,20}\r?\n\r?\n)(?:(?!\r?\n--)[\s\S])+',
+    multiLine: true,
+    caseSensitive: false,
+  );
+  static final RegExp _attribute = RegExp(r'<|\b(name|value|content)="([^"]*)');
   static final RegExp _known = RegExp(r'''pbkdf2\$[^\s"'<>&]+|\$(?:2[abxy]|argon2id?)\$[^\s"'<>&]+|\beyJ[\w-]+\.[\w-]+(?:\.[\w-]*)?''');
 
   /// Text that isn't parsed: JSON that is cut off or broken, a form or the query of a URL, the parts of a multipart body,
   /// the fields of a page; and tokens and password hashes anywhere.
   String text(String given) {
     var text = forget(given);
-    String hide(Match m) => isSecret(_name((m as RegExpMatch).namedGroup('key')!)) ? '${m.namedGroup('before')}$mask' : m[0]!;
+    String hide(Match m) => isSecret(_name((m as RegExpMatch).namedGroup('key')!)) || m.groupNames.contains('value') && Mask.holdsSecret(m.namedGroup('value')!, isSecret)
+        ? '${m.namedGroup('before')}$mask'
+        : m[0]!;
     text = text.replaceAllMapped(_pair, hide);
     // "tokens": [... or "args": [...: where it ends isn't known, and arguments go by position. All that follows goes
     for (final m in _open.allMatches(text)) {
@@ -99,7 +116,37 @@ class Redactor {
       text = '${text.substring(0, m.end)}$mask';
       break;
     }
-    return [_form, _part, _field].fold(text, (t, pattern) => t.replaceAllMapped(pattern, hide)).replaceAll(_known, mask);
+    return _fields([_form, _part].fold(text, (t, pattern) => t.replaceAllMapped(pattern, hide))).replaceAll(_known, mask);
+  }
+
+  /// A page without the values of its fields that have a secret name: `<input name="token" value="...">`, `<meta name="csrf-token"
+  /// content="...">`. It goes through the text once, for a page can have thousands of them.
+  static String _fields(String text) {
+    final hidden = <(int, int)>[];
+    var secret = false;
+    (int, int)? value;
+    for (final m in _attribute.allMatches(text)) {
+      if (m[1] == null) {
+        secret = false;
+        value = null;
+      } else if (m[1] == 'name') {
+        secret = isSecret(_name(m[2]!));
+      } else if (m[2]!.isNotEmpty) {
+        value = (m.end - m[2]!.length, m.end);
+      }
+      if (secret && value != null) {
+        hidden.add(value);
+        value = null;
+      }
+    }
+    if (hidden.isEmpty) return text;
+    final out = StringBuffer();
+    var from = 0;
+    for (final (start, end) in hidden) {
+      out.write('${text.substring(from, start)}$mask');
+      from = end;
+    }
+    return '$out${text.substring(from)}';
   }
 
   /// A name as it was meant: `pass%77ord` and `pass\u0077ord` are password.
@@ -113,7 +160,7 @@ class Redactor {
 
   /// A URL, also one in the middle of a header: without the secrets in its query, and in its path where the route names them.
   String url(String given) {
-    final hidden = given.replaceAllMapped(RegExp(r'(?<origin>[a-z][a-z0-9+.-]*://[^/?#\s"<>;,]*)?(?<path>/[^?#\s"<>;,]*)', caseSensitive: false), (m) {
+    final hidden = given.replaceAllMapped(RegExp(r'(?<origin>[a-z][a-z0-9+.-]{0,30}://[^/?#\s"<>;,]*)?(?<path>/[^?#\s"<>;,]*)', caseSensitive: false), (m) {
       final origin = ((m as RegExpMatch).namedGroup('origin') ?? '').replaceFirst(RegExp('//[^@]*@'), '//$mask@');
       final path = m.namedGroup('path')!;
       final secrets = [

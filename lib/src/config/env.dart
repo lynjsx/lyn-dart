@@ -18,26 +18,62 @@ class Env {
     final file = File(target);
     if (!file.existsSync()) return;
     _loadedPath = file.absolute.path;
-    final text = utf8.decode(file.readAsBytesSync(), allowMalformed: true);
-    for (final raw in const LineSplitter().convert(text)) {
+    final given = <String, (String, bool)>{};
+    for (final raw in const LineSplitter().convert(_decode(file.readAsBytesSync(), target))) {
       final line = raw.trim();
       if (line.isEmpty || line.startsWith('#')) continue;
-      final clean = line.startsWith('export ') ? line.substring(7).trim() : line;
+      final clean = line.replaceFirst(RegExp(r'^export[ \t]+'), '');
       final idx = clean.indexOf('=');
       if (idx <= 0) continue;
-      final key = clean.substring(0, idx).trim();
-      var val = clean.substring(idx + 1).trim();
-      if (val.length >= 2 &&
-          ((val.startsWith('"') && val.endsWith('"')) ||
-              (val.startsWith("'") && val.endsWith("'")))) {
-        val = val.substring(1, val.length - 1);
-      }
-      if (!override &&
-          (_values.containsKey(key) || Platform.environment.containsKey(key))) {
-        continue;
-      }
-      _values[key] = val;
+      given[clean.substring(0, idx).trim()] = _value(clean.substring(idx + 1));
     }
+
+    // ${NAME}: the variable by that name, wherever in the file it stands. One that nobody set stays as it is written, so
+    // that APP_ENV=${STAGE} isn't taken for an APP_ENV that says nothing
+    final resolved = <String, String>{};
+    final open = <String>{};
+    String? resolve(String key) {
+      if (resolved.containsKey(key)) return resolved[key];
+      final entry = given[key];
+      if (entry == null || !override && get(key) != null) return get(key);
+      if (!open.add(key)) return null; // (A=${B} and B=${A})
+      final (text, hasNames) = entry;
+      final value = hasNames ? text.replaceAllMapped(RegExp(r'\$\{([A-Za-z_]\w*)\}'), (m) => resolve(m[1]!) ?? m[0]!) : text;
+      open.remove(key);
+      return resolved[key] = value;
+    }
+
+    given.keys.forEach(resolve);
+    _values.addAll(resolved);
+  }
+
+  /// The text of a .env file: UTF-8, or Latin-1 where it isn't. A file whose lines can't be read says so: without it the app
+  /// would run with none of its settings, as in development.
+  static String _decode(List<int> bytes, String path) {
+    final mark = bytes.length > 1 ? bytes[0] << 8 | bytes[1] : 0;
+    if (mark == 0xFFFE || mark == 0xFEFF || bytes.contains(0)) {
+      throw FormatException('$path is not a text in UTF-8 (UTF-16, by the look of it). Save it as UTF-8');
+    }
+    try {
+      return utf8.decode(bytes);
+    } on FormatException {
+      final marked = bytes.length > 2 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF;
+      return latin1.decode(marked ? bytes.sublist(3) : bytes);
+    }
+  }
+
+  /// What a line says after its `=`, without quotes and a comment behind it, and whether `${NAME}` in it is a variable.
+  static (String, bool) _value(String given) {
+    final text = given.trim();
+    final quote = text.isEmpty ? '' : text[0];
+    if (quote == '"' || quote == "'") {
+      for (var end = text.indexOf(quote, 1); end > 0; end = text.indexOf(quote, end + 1)) {
+        if (RegExp(r'^\s*(?:#.*)?$').hasMatch(text.substring(end + 1))) return (text.substring(1, end), quote == '"');
+      }
+    }
+    // (#fff right after the = is a value)
+    final comment = RegExp(r'[ \t]#').firstMatch(given);
+    return ((comment == null ? given : given.substring(0, comment.start)).trim(), true);
   }
 
   static String? get(String key, [String? defaultValue]) {
@@ -64,18 +100,29 @@ class Env {
 
   static String? get loadedPath => _loadedPath;
 
-  /// Explicit production detection (H-02): LYN_ENV checked first, else APP_ENV.
-  /// Matches 'production' or 'prod' case-insensitively.
+  static const _developmentNames = {'development', 'dev', 'local', 'test', 'testing'};
+
+  /// Whether this is production (H-02): LYN_ENV says it, else APP_ENV, in any case of the letters. A name that isn't one of
+  /// `development`, `dev`, `local`, `test` and `testing` counts as production too: a misspelled or unreadable one must not
+  /// open Lyn Studio on a server. Without either variable it is development.
   static bool isProduction() {
-    final lynEnv = get('LYN_ENV')?.trim().toLowerCase();
-    if (lynEnv != null && lynEnv.isNotEmpty) {
-      return lynEnv == 'production' || lynEnv == 'prod';
+    final name = _stage()?.$2.toLowerCase();
+    return name != null && !_developmentNames.contains(name);
+  }
+
+  /// What to tell the developer when the app runs as in production only because the name of its environment isn't known.
+  static String? get unknownStage => switch (_stage()) {
+        (final variable, final name) when isProduction() && !const {'production', 'prod'}.contains(name.toLowerCase()) =>
+          '$variable=$name counts as production. For development, write development, local or test',
+        _ => null,
+      };
+
+  static (String, String)? _stage() {
+    for (final variable in const ['LYN_ENV', 'APP_ENV']) {
+      final name = get(variable)?.trim() ?? '';
+      if (name.isNotEmpty) return (variable, name);
     }
-    final appEnv = get('APP_ENV')?.trim().toLowerCase();
-    if (appEnv != null && appEnv.isNotEmpty) {
-      return appEnv == 'production' || appEnv == 'prod';
-    }
-    return false;
+    return null;
   }
 
   /// Validates a signing/HMAC secret (H-03):

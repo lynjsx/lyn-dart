@@ -3,8 +3,10 @@
 /// A driver's error can repeat the address it was given, password included.
 library;
 
+import 'dart:convert';
 import 'dart:io';
 import '../config/env.dart';
+import 'redactor.dart';
 
 abstract final class Mask {
   static const String hidden = '••••••••';
@@ -27,8 +29,8 @@ abstract final class Mask {
         _ => '$error'.replaceFirst(RegExp(r'^(?:Exception|FileSystemException): '), ''),
       });
 
-  /// [message] without the user and password of an address (also one that can't be parsed, or has no scheme), the values of
-  /// `password=` and the like, and the values of secret settings.
+  /// [message] without the user and password of an address (also one that can't be parsed, or has no scheme), the secrets of
+  /// its query, the values of `password=` and the like, and the values of secret settings.
   static String secrets(String message) {
     final values = <String>{
       for (final MapEntry(key: name, :value) in Env.all().entries)
@@ -38,10 +40,54 @@ abstract final class Mask {
       ..sort((a, b) => b.length.compareTo(a.length));
     var text = message;
     if (values.isNotEmpty) text = text.replaceAll(RegExp(values.map(RegExp.escape).join('|')), hidden);
-    return text
+    return addresses(text)
         .replaceAllMapped(RegExp(r'\S+'), (m) => _address(m[0]!))
         .replaceAllMapped(_password, (m) => '${m[1]}${m[2]}$hidden');
   }
+
+  static bool _isSecret(String name) => Redactor.isSecret(name) || Env.isSecretName(name);
+
+  static final _query = RegExp(r"""([?&;])([^=&;?#\s"'<>]{1,200})=([^&;#\s"'<>]+)""");
+
+  /// [text] without the values of secret names in the query of an address, `/reset?token=`, also of an address in it:
+  /// `/login?next=/reset?token=`.
+  static String addresses(String text, [bool Function(String name) isSecret = _isSecret]) => !text.contains('=')
+      ? text
+      : text.replaceAllMapped(_query, (m) => isSecret(plain(m[2]!)) || holdsSecret(m[3]!, isSecret) ? '${m[1]}${m[2]}=$hidden' : m[0]!);
+
+  /// Whether [value] is an address with a secret in its query, however often it is encoded. What was encoded more often
+  /// than any program does counts as one: what it says isn't known.
+  static bool holdsSecret(String value, [bool Function(String name) isSecret = _isSecret]) => _secretsIn(value, isSecret, (_) {});
+
+  /// Gives [found] the secrets of such an address.
+  static bool _secretsIn(String value, bool Function(String name) isSecret, void Function(String secret) found) {
+    var text = value;
+    for (var i = 0; i < 4; i++) {
+      final secrets = [for (final m in _query.allMatches(text)) if (isSecret(plain(m[2]!)) && m[3] != hidden) m[3]!];
+      if (secrets.isNotEmpty) {
+        secrets.forEach(found);
+        return true;
+      }
+      final next = plain(text);
+      if (next == text) return false;
+      text = next;
+    }
+    return true;
+  }
+
+  /// The secrets in the queries of [value], an address or one in another, as they are written there and decoded.
+  static Set<String> secretsOf(String value, bool Function(String name) isSecret) {
+    final out = <String>{};
+    _secretsIn(value, isSecret, (s) => out.addAll([s, plain(s)]));
+    return out;
+  }
+
+  static final _escape = RegExp('(?:%[0-9A-Fa-f]{2})+');
+
+  /// [text] without its percent-encoding, where it is one.
+  static String plain(String text) => !text.contains('%')
+      ? text
+      : text.replaceAllMapped(_escape, (m) => utf8.decode([for (var i = 1; i < m[0]!.length; i += 3) int.parse(m[0]!.substring(i, i + 2), radix: 16)], allowMalformed: true));
 
   static final _password = RegExp(r'''(?<![A-Za-z])(password|passwd|pwd)(\s*=\s*)(?:"[^"]*"?|'[^']*'?|[^\s;,&)]+)''', caseSensitive: false);
 

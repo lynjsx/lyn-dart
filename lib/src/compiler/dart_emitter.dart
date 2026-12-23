@@ -30,10 +30,6 @@ class DartEmitResult {
 class DartEmitter {
   final Analysis _analysis;
   final String _className;
-  final List<LineMark> _marks = [];
-  int _scannedUpTo = 0;
-  int _scannedLine = 1;
-
   final Set<String> _serverFns;
   final Map<String, CompiledComponent> _components = {};
 
@@ -45,20 +41,50 @@ class DartEmitter {
       : _serverFns = {..._analysis.functions.map((f) => f.name), ...serverFns},
         guarded = {...guarded, ..._analysis.components.where((c) => c.isGuarded).map((c) => c.name)};
 
-  int _genLine(StringBuffer sb) {
-    final s = sb.toString();
-    for (; _scannedUpTo < s.length; _scannedUpTo++) {
-      if (s.codeUnitAt(_scannedUpTo) == 10) _scannedLine++;
-    }
-    return _scannedLine;
-  }
+  /// Says in generated code which line of the .lynd file what follows is from; 0: none, Lyn wrote it. [linear]: the lines
+  /// after it are from the lines after that one. [_resolve] takes the marks out again.
+  static String at(int sourceLine, {bool linear = true}) => '\u0001${linear ? '' : '-'}$sourceLine\u0002';
 
-  void _mark(StringBuffer sb, int sourceLine, bool linear) {
-    final g = _genLine(sb);
-    if (_marks.isNotEmpty && _marks.last.genLine == g) {
-      _marks.removeLast();
+  static final _markRe = RegExp('\u0001(-?)([0-9]+)\u0002');
+
+  void _mark(StringBuffer sb, int sourceLine, bool linear) => sb.write(at(sourceLine, linear: linear));
+
+  /// The code without its marks, and the line that each of its lines is from. Where a mark names another line than the one
+  /// the code is at, a new line begins.
+  static (String, List<LineMark>) _resolve(String marked) {
+    final out = StringBuffer();
+    final marks = <LineMark>[];
+    var gen = 1, src = 0, linear = false, empty = true;
+    void text(String t) {
+      var from = 0;
+      for (var end = t.indexOf('\n'); end >= 0; end = t.indexOf('\n', from)) {
+        from = end + 1;
+        gen++;
+        if (linear && src > 0) src++;
+        empty = true;
+      }
+      if (t.substring(from).trim().isNotEmpty) empty = false;
+      out.write(t);
     }
-    _marks.add(LineMark(g, sourceLine, linear));
+
+    var pos = 0;
+    for (final m in _markRe.allMatches(marked)) {
+      text(marked.substring(pos, m.start));
+      pos = m.end;
+      final to = int.parse(m[2]!), toLinear = m[1]!.isEmpty;
+      if (to == src && toLinear == linear) continue;
+      if (to != src && !empty) {
+        out.write('\n');
+        gen++;
+        empty = true;
+      }
+      src = to;
+      linear = toLinear;
+      if (marks.isNotEmpty && marks.last.genLine == gen) marks.removeLast();
+      marks.add(LineMark(gen, src, linear));
+    }
+    text(marked.substring(pos));
+    return (out.toString(), marks);
   }
 
   DartEmitResult emit() {
@@ -76,32 +102,35 @@ class DartEmitter {
       "import 'package:lyn_dart/lyn_dart.dart';",
     };
     final emittedImports = <String>{...builtinImports};
-    for (final imp in _analysis.imports) {
+    for (final (i, imp) in _analysis.imports.indexed) {
       final norm = imp.trim().replaceAll('"', "'");
       if (emittedImports.add(norm)) {
+        _mark(sb, _analysis.importLines[i], true);
         sb.writeln(imp);
       }
     }
+    _mark(sb, 0, false);
     sb.writeln();
 
     // Top-level classes / typedefs / fields outside the generated class
-    final outerDecls = <String>[];
-    final fieldDecls = <String>[];
-    for (final d in _analysis.topDecls) {
+    final outerDecls = <(int, String)>[];
+    final fieldDecls = <(int, String)>[];
+    for (final (i, text) in _analysis.topDecls.indexed) {
+      final (line, annotations) = _analysis.declStarts[i];
+      final d = (line, '$annotations$text');
       if (RegExp(r'^(?:(?:abstract|base|final|interface|sealed|mixin)\s+)*(class|enum|mixin|extension|typedef)\b')
-          .hasMatch(d)) {
+          .hasMatch(text)) {
         outerDecls.add(d);
       } else {
         fieldDecls.add(d);
       }
     }
-    for (final od in outerDecls) {
-      sb.writeln(od);
-      sb.writeln();
+    for (final (line, code) in [...outerDecls, ...fieldDecls]) {
+      _mark(sb, line, true);
+      sb.writeln(code);
     }
-    for (final fd in fieldDecls) {
-      sb.writeln(fd);
-    }
+    _mark(sb, 0, false);
+    if (outerDecls.isNotEmpty) sb.writeln();
     if (fieldDecls.isNotEmpty) sb.writeln();
 
     sb.writeln('class $_className extends LynBase {');
@@ -138,17 +167,27 @@ class DartEmitter {
       }
     }
 
+    final (code, marks) = _resolve(sb.toString());
     return DartEmitResult(
       className: _className,
-      dartCode: sb.toString(),
+      dartCode: code,
       components: _components,
-      lineMarks: List.of(_marks),
+      lineMarks: marks,
     );
+  }
+
+  /// The annotations that aren't Lyn's: Dart's compiler says which don't exist.
+  void _emitAnnotations(StringBuffer sb, List<OtherAnn> annotations) {
+    for (final a in annotations) {
+      _mark(sb, a.line, true);
+      sb.writeln('  ${a.text}');
+    }
   }
 
   void _emitFunction(StringBuffer sb, FnDef fn) {
     final paramsStr = _formatParams(fn.params);
     final body = replaceStaticJsx(fn.body);
+    _emitAnnotations(sb, fn.annotations);
     _mark(sb, fn.line, false);
     final asyncKw = fn.isAsync ? ' async' : '';
     final ret = fn.isAsync && !fn.returnType.startsWith('Future')
@@ -164,6 +203,7 @@ class DartEmitter {
     final compiled = ComponentCompiler(_analysis, comp, _serverFns, this).compile();
     _components[comp.name] = compiled;
 
+    _emitAnnotations(sb, comp.annotations);
     _mark(sb, comp.line, false);
     sb.writeln('  LynNode ${comp.name}([Map<String, dynamic>? __props]) {');
     sb.writeln('    final __p = __props ?? const <String, dynamic>{};');
@@ -197,17 +237,14 @@ class DartEmitter {
     sb.writeln('  }');
   }
 
-  /// [code] with its markup as calls that render it. What is written in place of markup has the lines of the markup.
+  /// [code] with its markup as calls that render it, and marks where what stands in the markup is from another line.
   String replaceStaticJsx(String code) => code.replaceAllMapped(
         RegExp(r'__lyn_jsx__\((\d+)\)(\n*)'),
-        (m) => withLines(staticNode(_analysis.jsxNodes[int.parse(m.group(1)!)]), m.group(2)!),
+        (m) {
+          final node = _analysis.jsxNodes[int.parse(m.group(1)!)];
+          return '${staticNode(node)}${at(node.line + m.group(2)!.length)}';
+        },
       );
-
-  /// [code], and of the [newlines] after what it stands for those it doesn't have itself.
-  static String withLines(String code, String newlines) {
-    final own = '\n'.allMatches(code).length;
-    return own >= newlines.length ? code : code + newlines.substring(own);
-  }
 
   /// The code of a JsxExpr or JsxAttr, when the component changed it.
   final Map<Object, String> edited = Map.identity();
@@ -230,7 +267,7 @@ class DartEmitter {
   /// Markup the server renders, without what makes it alive.
   String staticNode(JsxNode node) {
     if (node is JsxText) return textNode(node);
-    if (node is JsxExpr) return replaceStaticJsx(edited[node] ?? node.code);
+    if (node is JsxExpr) return _code(edited[node] ?? node.code, node.codeLine);
     final el = node as JsxElement;
     if (el.isFragment) return 'Html.fragment([${el.children.map(staticNode).join(', ')}])';
     if (el.isComponent) return componentCall(el, staticNode);
@@ -263,7 +300,10 @@ class DartEmitter {
   }
 
   /// The Dart of an attribute's `{...}`.
-  String attrCode(JsxAttr a) => replaceStaticJsx(edited[a] ?? a.value ?? 'null');
+  String attrCode(JsxAttr a) => _code(edited[a] ?? a.value ?? 'null', a.codeLine);
+
+  /// (A comment behind it ends with its line, and not with what is written after it.)
+  String _code(String code, int line) => '${at(line)}${replaceStaticJsx(code)}${code.contains('//') ? '\n' : ''}';
 
   /// `"class": "card"`: an attribute as the server writes it.
   String attrEntry(JsxAttr a) {

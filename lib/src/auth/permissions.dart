@@ -16,6 +16,9 @@ import 'auth.dart';
 class _Grants {
   bool set = false;
   List<String>? keys;
+
+  /// What the users of this request may do. Only for its length: another process may take a role away meanwhile.
+  final Map<String, List<String>> effective = {};
 }
 
 typedef PermissionResolver = List<String> Function(dynamic user);
@@ -74,7 +77,7 @@ class Permissions {
 
   /// Runs a request: what it grants with [grant] ends with it.
   static R runScoped<R>(R Function() fn) => runZoned(fn, zoneValues: {_requestKey: _Grants()});
-  static final Map<String, List<String>> _cache = {};
+  static Map<String, List<String>>? get _cache => (Zone.current[_requestKey] as _Grants?)?.effective;
   static bool _tablesEnsured = false;
 
   // In-memory RBAC fallback store (when no SQLite/DB connection is open)
@@ -210,13 +213,13 @@ class Permissions {
     clearCache();
   }
 
-  static void clearCache() => _cache.clear();
+  static void clearCache() => _cache?.clear();
 
   static void reset() {
     _defined.clear();
     _resolver = null;
     _grantedToAll = null;
-    _cache.clear();
+    clearCache();
     _tablesEnsured = false;
     _memSeq = 1;
     _memRoles.clear();
@@ -277,8 +280,9 @@ class Permissions {
 
     final uid = _userIdOf(target);
     // A list that a user map brings along holds for that map only: another one may have the same id
-    final cached = target is! Map || target['permissions'] is! List;
-    if (cached && _cache.containsKey(uid)) return _cache[uid]!;
+    final cache = target is! Map || target['permissions'] is! List ? _cache : null;
+    final known = uid == null ? null : cache?[uid];
+    if (known != null) return known;
 
     final perms = <String>[];
     if (target is Map && target['permissions'] is List) {
@@ -307,7 +311,7 @@ class Permissions {
     }
 
     final result = normalizeList(perms);
-    if (cached && uid != null) _cache[uid] = result;
+    if (uid != null) cache?[uid] = result;
     return result;
   }
 

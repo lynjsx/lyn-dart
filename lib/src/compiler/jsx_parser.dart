@@ -360,9 +360,11 @@ class JsxParser {
     }
 
     if (ch == '{') {
+      final codeLine = _locAt(_pos).$1;
       final expr = _readBraceExpr();
       _checkSecurityAttr(name, isExpr: true, loc: loc);
       return JsxAttr(
+        codeLine: codeLine,
         name: name,
         value: expr,
         isExpr: true,
@@ -489,9 +491,11 @@ class JsxParser {
       if (ch == '{') {
         flushText();
         final loc = _locAt(_pos);
-        final expr = _readBraceExpr().trim();
+        final given = _readBraceExpr();
+        final expr = given.trim();
         if (expr.isNotEmpty && !_isCommentOnly(expr)) {
-          children.add(JsxExpr(expr, line: loc.$1, col: loc.$2));
+          final above = given.substring(0, given.length - given.trimLeft().length);
+          children.add(JsxExpr(expr, line: loc.$1, col: loc.$2, codeLine: loc.$1 + '\n'.allMatches(above).length));
         }
         continue;
       }
@@ -585,10 +589,11 @@ class JsxParser {
 
       // Nested JSX inside expression (e.g. `{cond ? <p>Yes</p> : null}` or `{map(items, (x) => <li>{x}</li>)}`)
       if (ch == '<' && _canStartJsx(lastNonWs, lastWord) && _looksLikeJsxStart(_pos)) {
+        final startPos = _pos;
         final node = _parseElement();
         final id = _nodes.length;
         _nodes.add(node);
-        out.write('__lyn_jsx__($id)');
+        out.write('__lyn_jsx__($id)${'\n' * _countNewlines(_src, startPos, _pos)}'); // (as above)
         lastNonWs = ')';
         lastWord = '';
         continue;

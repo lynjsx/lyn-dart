@@ -64,6 +64,25 @@ class _RbacAccess {
   }
 }
 
+/// Whether the app has accounts can't be told, or who somebody is, so nobody gets in until its database answers. For a page of
+/// the console this is a 403 with the reason. What the driver said is in the log only.
+class _AccountsUnreachable extends RpcError {
+  const _AccountsUnreachable()
+      : super("The database can't be reached, so Lyn can't check who may use this console. The server's terminal or log has the details.", 503);
+
+  /// What [read] finds of the accounts. "No such table" is an answer; an error isn't.
+  static T check<T>(T Function() read) {
+    try {
+      return read();
+    } on _AccountsUnreachable {
+      rethrow;
+    } catch (e, st) {
+      ErrorLog.report('Admin Console, looking for its accounts', e, st);
+      throw const _AccountsUnreachable();
+    }
+  }
+}
+
 /// A request to the console, and who makes it.
 class _Visit {
   final AdminPanel panel;
@@ -201,11 +220,18 @@ class AdminPanel {
   bool get _opensLocally => allowLoopbackDev && !_hasExplicitAccess && !Env.isProduction();
 
   /// Throws when the database can't be reached: whether to sign in is needed isn't known then, so nobody comes in.
-  static bool get _hasUsersTable => Db.hasConnection && Schema.hasTable('users');
+  static bool get _hasUsersTable => Db.hasConnection && _AccountsUnreachable.check(() => Schema.hasTable('users'));
 
   /// `Auth.configure(credentialsResolver: ...)` finds the accounts, for an app that has some to find.
   bool get _asksResolver => Auth.canAttempt && (ability != null || _hasUsersTable);
-  bool get _hasBackend => authenticate != null || hasEnvCredentials() || _asksResolver || _hasUsersTable;
+  bool get _hasBackend {
+    try {
+      return authenticate != null || hasEnvCredentials() || _asksResolver || _hasUsersTable;
+    } on _AccountsUnreachable {
+      return false; // (in a console that somebody got into without them)
+    }
+  }
+
   bool get _needsLogin => requireLogin ?? (_hasExplicitAccess || _hasUsersTable);
 
   /// Any account of the app could sign in here, so it asks for an administrator's.
@@ -254,7 +280,17 @@ class AdminPanel {
     final visit = _Visit(this, request);
     const read = ['GET', 'HEAD'];
 
-    if (sub == '/login') return _only(request, read) ?? LynResponse.html(_loginPage(visit));
+    if (!isApi) {
+      try {
+        if (sub == '/login') return _only(request, read) ?? _signInPage(visit);
+        final denied = _accessError(visit, false);
+        if (denied != null) return denied;
+      } on _AccountsUnreachable catch (e) {
+        return _forbidden(e.message);
+      }
+      if (sub.isEmpty || sub == '/') return _only(request, read) ?? LynResponse.html(Resources.page('dev/ui/admin.html', _places));
+      return LynResponse.text('Not Found', status: 404);
+    }
     if (const {'/api/login', '/api/logout', '/api/dev-login'}.contains(sub)) {
       return _callError(request) ??
           _only(request, const ['POST']) ??
@@ -264,11 +300,16 @@ class AdminPanel {
             _ => _logout(),
           };
     }
-    final denied = _accessError(visit, isApi);
-    if (denied != null) return denied;
-    if (sub.isEmpty || sub == '/') return _only(request, read) ?? LynResponse.html(Resources.page('dev/ui/admin.html', _places));
-    if (isApi) return _callError(request) ?? await _api(sub.substring(5), visit);
-    return LynResponse.text('Not Found', status: 404);
+    return _accessError(visit, true) ?? _callError(request) ?? await _api(sub.substring(5), visit);
+  }
+
+  LynResponse _forbidden(String reason) =>
+      LynResponse.html(Resources.page('dev/ui/admin-forbidden.html', {..._places, '__REASON__': _html.convert(reason)}), status: 403);
+
+  /// Where the accounts are those of the `users` table, it doesn't open while that can't be read: nobody could sign in.
+  LynResponse _signInPage(_Visit visit) {
+    if (!_hasExplicitAccess && requireLogin != false) _hasUsersTable;
+    return LynResponse.html(_loginPage(visit));
   }
 
   static Future<LynResponse> _guarded(FutureOr<LynResponse> Function() act) async {
@@ -317,13 +358,11 @@ class AdminPanel {
   }
 
   LynResponse? _accessError(_Visit visit, bool isApi) {
-    LynResponse forbidden(String reason) => isApi
-        ? _refused('Forbidden')
-        : LynResponse.html(Resources.page('dev/ui/admin-forbidden.html', {..._places, '__REASON__': _html.convert(reason)}), status: 403);
+    LynResponse forbidden(String reason) => isApi ? _refused('Forbidden') : _forbidden(reason);
     LynResponse signIn() => isApi
         ? _refused('Unauthenticated', 401)
         : builtInLogin
-            ? LynResponse.html(_loginPage(visit))
+            ? _signInPage(visit)
             : LynResponse.redirect('/login', status: 302);
 
     if (guard != null) {
@@ -409,7 +448,9 @@ class AdminPanel {
   }
 
   /// The account with this email or user name, with its password's hash.
-  Map<String, dynamic>? _findAccount(String identity) {
+  Map<String, dynamic>? _findAccount(String identity) => _AccountsUnreachable.check(() => _lookUp(identity));
+
+  Map<String, dynamic>? _lookUp(String identity) {
     if (_asksResolver) return _mapOf(Auth.lookup({'email': identity, 'username': identity}));
     final columns = Schema.columns('users').map((c) => '${c['name']}').toSet();
     for (final (column, value) in [('email', identity.toLowerCase()), ('email', identity), ('username', identity)]) {
@@ -461,7 +502,7 @@ class AdminPanel {
     final account = _asksResolver
         ? _findAccount(identity)
         : _hasUsersTable
-            ? Db.table('users').where('id', user['id']).first()
+            ? _AccountsUnreachable.check(() => Db.table('users').where('id', user['id']).first())
             : null;
     if (account == null || '${account['id']}' != '${user['id']}' || (_asksForAdministrator && !_isAdministrator(account))) return null;
     return sha256Hex('lyn-admin|${_hashOf(account)}|${account['role'] ?? ''}').substring(0, 32);
@@ -507,18 +548,11 @@ class AdminPanel {
     }
   }
 
-  static bool get _mayHaveAccounts {
-    try {
-      return _hasUsersTable;
-    } catch (_) {
-      return false; // (the sign-in page still opens)
-    }
-  }
-
   LynResponse _devLogin(_Visit visit) {
     if (!_quickSignInWorks(visit.request)) return _refused('Quick admin picker is only available on localhost in development');
     final id = JsonBody.of(visit.request).id();
     if (id == null) return _refused('Specify an admin account id', 422);
+    if (devAccounts?.call() == null) _hasUsersTable; // (throws while it can't be read)
     final picked = _quickAccounts(visit.request).where((a) => '${a['id']}' == '$id').firstOrNull;
     if (picked == null) return _refused('Admin account not found or does not have an admin role');
     return LynResponse.json({'ok': true, 'user': _shown(_signIn(picked, '${picked['email'] ?? picked['username'] ?? ''}', quick: true))});
@@ -605,14 +639,24 @@ class AdminPanel {
   }
 
   Map<String, dynamic> _schema(_Visit visit) {
-    final found = discover(visit.can);
+    // Who got in without the accounts sees the console also while the database is down: without what only that knows
+    T known<T>(T Function() read, T unknown) {
+      try {
+        return read();
+      } catch (e, st) {
+        ErrorLog.report('Admin Console, its overview', e, st);
+        return unknown;
+      }
+    }
+
+    final found = discover((ability) => known(() => visit.can(ability), false));
     final items = found['items'] as List<Map<String, dynamic>>;
     final byType = <String, int>{};
     for (final i in items) {
       byType.update(i['type'] as String, (n) => n + 1, ifAbsent: () => 1);
     }
     int kind(String kind) => items.where((i) => i['kind'] == kind).length;
-    final manages = visit.mayManageAll || visit.can(rbacAbility);
+    final manages = known(() => visit.mayManageAll || visit.can(rbacAbility), false);
     return {
       'ok': true,
       'title': title,
@@ -627,9 +671,9 @@ class AdminPanel {
       'loginAvailable': guard == null && _hasBackend,
       'user': _shown(visit.user),
       'rbacSummary': {
-        'permissions': manages ? Permissions.catalog().length : 0,
-        'roles': manages ? Permissions.listRoles().length : 0,
-        'groups': manages ? Permissions.listUserGroups().length : 0,
+        'permissions': manages ? known(() => Permissions.catalog().length, 0) : 0,
+        'roles': manages ? known(() => Permissions.listRoles().length, 0) : 0,
+        'groups': manages ? known(() => Permissions.listUserGroups().length, 0) : 0,
       },
       'counts': {
         'total': items.length,
@@ -1027,7 +1071,7 @@ class AdminPanel {
               {'id': '${a['id']}', for (final k in const ['name', 'email', 'role']) k: a[k]?.toString()},
           ],
           // The developer, at a name such as myapp.test
-          if (_isDeveloper(visit.request) && !_asksForThisComputer(visit.request) && _mayHaveAccounts) 'openAtLocalhost': true,
+          if (_isDeveloper(visit.request) && !_asksForThisComputer(visit.request) && _hasBackend) 'openAtLocalhost': true,
         }),
       });
 }

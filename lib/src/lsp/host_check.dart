@@ -198,6 +198,8 @@ _Generated? _generate(String path, String text, String? root, String dir) {
   final modules = <String, String>{};
   CompiledFile? mine;
   String? appPackages;
+  // The app's Dart files are imported by their way from the folder that `lynd serve` compiles to
+  Uri? from;
   if (root != null) {
     final project = LynProject(LynConfig.load(root));
     project.compileAll(writeToCache: false, sources: {path: text});
@@ -205,6 +207,7 @@ _Generated? _generate(String path, String text, String? root, String dir) {
       modules['${cf.className}.dart'] = cf.dartCode;
     }
     mine = project.compiledFiles[path];
+    from = Uri.directory('${project.config.cacheDir}/gen/b1');
     final own = File('$root${Platform.pathSeparator}.dart_tool${Platform.pathSeparator}package_config.json');
     if (own.existsSync() && own.readAsStringSync().contains('"lyn_dart"')) appPackages = own.path;
   }
@@ -218,8 +221,10 @@ _Generated? _generate(String path, String text, String? root, String dir) {
       ..clear()
       ..['${mine.className}.dart'] = mine.dartCode;
   }
+  final relative = RegExp(r"""^((?:import|export)\s+['"])(\.\.?/[^'"]+)""", multiLine: true);
   for (final e in modules.entries) {
-    File('${gen.path}/${e.key}').writeAsStringSync(e.value.replaceFirst('// __LYN_SHARED_IMPORT__', "import 'lyn_shared.dart';"));
+    final code = from == null ? e.value : e.value.replaceAllMapped(relative, (m) => '${m[1]}${from!.resolve(m[2]!)}');
+    File('${gen.path}/${e.key}').writeAsStringSync(code.replaceFirst('// __LYN_SHARED_IMPORT__', "import 'lyn_shared.dart';"));
   }
   File('${gen.path}/lyn_shared.dart').writeAsStringSync([
     '// ignore_for_file: unused_import',

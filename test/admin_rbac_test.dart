@@ -1,6 +1,7 @@
 /// Application Admin Console (/_lyn/admin) & Granular RBAC Permission Objects tests.
 library;
 
+import 'dart:io';
 import 'package:lyn_dart/lyn_dart.dart';
 import 'harness.dart';
 
@@ -154,6 +155,60 @@ void registerAdminRbacTests() {
         AdminRegistry.reset();
         Permissions.reset();
         Env.reset();
+      }
+    });
+
+    test('a page that needs no database is shown while that is down; what checks a permission still fails', () async {
+      final dir = Directory.systemTemp.createTempSync('lyn_rights_');
+      final errors = <String>[];
+      ErrorLog.handler = (where, error, stack) => errors.add('$where: $error');
+      try {
+        final app = LynApp(LynConfig.load(dir.path, dev: true))
+          ..registerPage('/', 'Home', (p, r) => LynNode.raw('<p>open</p>'))
+          ..registerPage('/items', 'Items', (p, r) => LynNode.raw('<p>items</p>'), permissions: const [PermissionAnn(key: 'items.view')]);
+        Permissions.define('items.view');
+        Db.register('default', () => throw StateError('no route to the database'), isDefault: true, dialect: 'mysql');
+        final t = AppTester(app)..actingAs({'id': 'u1', 'name': 'Kim'});
+        for (var i = 0; i < 3; i++) {
+          final page = await t.get('/');
+          expect([page.status, page.body.contains('<p>open</p>')], [200, true], page.body);
+        }
+        expect(errors.length, 1, '$errors');
+        expectContains(errors.single, 'no route to the database');
+        expect((await t.get('/items')).status, 500);
+        expectThrows<StateError>(() => Permissions.allowed('items.view', user: {'id': 'u1'}));
+      } finally {
+        ErrorLog.handler = null;
+        Permissions.reset();
+        Db.disconnectAll();
+        Db.useDefault(null);
+        Auth.reset();
+        dir.deleteSync(recursive: true);
+      }
+    });
+
+    test('a role that another process takes away counts from the next request on', () async {
+      final dir = Directory.systemTemp.createTempSync('lyn_rights_');
+      try {
+        final path = '${dir.path}/app.sqlite';
+        Db.connect('sqlite:$path');
+        Permissions.define('items.view');
+        final role = Permissions.createRole('reader', 'Reader', permissions: const ['items.view']);
+        Permissions.assignRoleToUser('u1', role['id'] as int);
+        final app = LynApp(LynConfig.load(dir.path, dev: true))
+          ..registerPage('/items', 'Items', (p, r) => LynNode.raw('<p>items</p>'), permissions: const [PermissionAnn(key: 'items.view')]);
+        final t = AppTester(app)..actingAs({'id': 'u1', 'name': 'Kim'});
+        Future<int> status() async => (await t.get('/items')).status;
+        expect([await status(), Permissions.allowed('items.view', user: {'id': 'u1'})], [200, true]);
+        final other = DbConnection(SqliteDbDriver(path));
+        other.execute('DELETE FROM lyn_user_roles');
+        expect([await status(), Permissions.allowed('items.view', user: {'id': 'u1'})], [403, false]);
+        other.close();
+      } finally {
+        Permissions.reset();
+        Db.disconnectAll();
+        Auth.reset();
+        dir.deleteSync(recursive: true);
       }
     });
   });

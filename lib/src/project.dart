@@ -280,6 +280,7 @@ class LynProject {
     // Cross-file component reference check
     _checkComponentRefs(diags);
     _checkGuards(diags);
+    _checkAnnotations(diags);
 
     versionHash = hashes.isEmpty ? 'empty' : sha1Hex(hashes.join(':')).substring(0, 12);
 
@@ -630,6 +631,38 @@ class LynProject {
             1,
           ).toDiagnostic());
         }
+      }
+    }
+  }
+
+  /// Annotations by names that no .lynd file declares, and that a Dart file they import may: (the .lynd file, the annotation).
+  /// Dart's compiler knows; `lynd check` asks its analyzer.
+  final List<(String, OtherAnn)> importedAnnotations = [];
+
+  static const _dartsAnnotations = {'override', 'deprecated', 'Deprecated', 'pragma'};
+  static final _declared = RegExp(r'^(?:(?:abstract|base|final|interface|sealed|mixin|late|const|var|enum|class|extension|typedef|type)\s+)*(?:[\w.<>?, ]+\s+)?([A-Za-z_$][\w$]*)\s*(?:[=<{;(]|$|extends|with|implements|on\s)');
+
+  /// A misspelled one would be a guard that isn't there: `@Atuh()`.
+  void _checkAnnotations(List<Map<String, dynamic>> diags) {
+    importedAnnotations.clear();
+    if (compiledFiles.values.every((c) => c.analysis.otherAnnotations.isEmpty)) return;
+    final declared = {
+      for (final c in compiledFiles.values)
+        for (final d in c.analysis.topDecls)
+          if (_declared.firstMatch(d) case final m?) m[1]!,
+    };
+    final exports = compiledFiles.values.any((c) => c.analysis.imports.any((i) => i.startsWith('export')));
+    for (final MapEntry(key: path, value: file) in compiledFiles.entries) {
+      final imports = exports || file.analysis.imports.any((i) => !RegExp(r"""['"](?:dart:(?:async|math)|package:lyn_dart/lyn_dart\.dart)['"]""").hasMatch(i));
+      for (final a in file.analysis.otherAnnotations) {
+        final name = a.name.split('.').first.trim();
+        if (_dartsAnnotations.contains(a.name) || declared.contains(name)) continue;
+        if (imports) {
+          importedAnnotations.add((path, a));
+          continue;
+        }
+        final meant = Analyzer.lynAnnotationLike(a.name);
+        diags.add(CompileError('There is no annotation @${a.name}${meant == null ? '' : '. Did you mean @$meant?'}', path, a.line, 1).toDiagnostic());
       }
     }
   }
@@ -1140,7 +1173,7 @@ Future<void> main(List<String> args, SendPort replyTo) => runLynWorker(args, rep
       return tools.refuseRequest(req) ?? hmr.handleRequest(req);
     }
     if (failure != null && req.method == 'GET' && (req.header('accept') ?? '').contains('text/html') && !req.path.startsWith('/_lyn/')) {
-      return DevErrorPage.render(failure!, StackTrace.empty, dev: config.dev);
+      return DevErrorPage.render(failure!, StackTrace.empty, dev: config.dev, request: req);
     }
     return handleInWorker(req);
   }

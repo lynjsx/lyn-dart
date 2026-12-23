@@ -9,6 +9,9 @@ class JsxAttr {
   final int line;
   final int col;
 
+  /// The line where [value] begins, when it is code.
+  final int codeLine;
+
   const JsxAttr({
     required this.name,
     this.value,
@@ -16,7 +19,8 @@ class JsxAttr {
     this.isBoolShorthand = false,
     this.line = 1,
     this.col = 1,
-  });
+    int? codeLine,
+  }) : codeLine = codeLine ?? line;
 
   bool get isEvent =>
       name.length > 2 &&
@@ -90,5 +94,10 @@ class JsxText extends JsxNode {
 
 class JsxExpr extends JsxNode {
   final String code;
-  const JsxExpr(this.code, {int line = 1, int col = 1}) : super(line, col);
+
+  /// The line where [code] begins, which can be below the `{`.
+  final int codeLine;
+  const JsxExpr(this.code, {int line = 1, int col = 1, int? codeLine})
+      : codeLine = codeLine ?? line,
+        super(line, col);
 }

@@ -18,6 +18,7 @@ import '../core/page.dart';
 import '../db/db.dart';
 import '../db/schema.dart';
 import '../dev/activity_store.dart';
+import '../dev/task_runs.dart';
 import '../dev/error_page.dart';
 import '../dev/hmr.dart';
 import '../dev/profiler.dart';
@@ -319,7 +320,7 @@ class LynApp {
     } catch (e, st) {
       Profiler.noteError(e);
       ErrorLog.report(_routeOf(request), e, st);
-      return DevErrorPage.render(e, st, dev: config.dev);
+      return DevErrorPage.render(e, st, dev: config.dev, request: request);
     }
   }
 
@@ -440,6 +441,23 @@ class LynApp {
   static bool _authorized(AuthAnn auth) =>
       Auth.check() && (auth.ability == null || auth.ability!.isEmpty || Auth.can(auth.ability!));
 
+  static DateTime? _warned;
+
+  /// What the page's scripts are told that the visitor may do. The page itself may need no database, so one that can't be
+  /// reached is no reason not to show it: then it is nothing, with a warning a minute. ([Permissions.allowed] throws.)
+  static List<String>? _permissionsForPage() {
+    try {
+      return Permissions.isActive ? Permissions.effectivePermissions() : null;
+    } catch (e, st) {
+      final now = DateTime.now();
+      if (_warned == null || now.difference(_warned!) >= const Duration(minutes: 1)) {
+        _warned = now;
+        ErrorLog.report('Permissions for a page (it is shown without any)', e, st);
+      }
+      return const [];
+    }
+  }
+
   Future<LynResponse> _renderPageRoute(
     PageRoute route,
     Map<String, String> params,
@@ -513,7 +531,7 @@ class LynApp {
               navigation: config.navigation,
               layouts: route.layouts,
               csrfToken: Session.csrfToken(),
-              permissions: Permissions.isActive ? Permissions.effectivePermissions() : null,
+              permissions: _permissionsForPage(),
               dev: _hmr != null && !Env.isProduction(),
             );
 
@@ -606,17 +624,20 @@ class LynApp {
       _studio!.activity.store
         ..renew()
         ..pruneMails();
+      TaskRuns.tidy(config.cacheDir);
     }
     server.listen((httpReq) async {
+      LynRequest? lynReq;
       try {
-        final lynReq = await LynRequest.fromHttpRequest(httpReq);
+        lynReq = await LynRequest.fromHttpRequest(httpReq);
         final lynRes = await handle(lynReq);
         await lynRes.writeTo(httpReq.response);
       } on HttpException catch (e) {
         final res = LynResponse.json({'ok': false, 'error': e.message}, status: e.status);
         await res.writeTo(httpReq.response);
       } catch (e, st) {
-        final res = DevErrorPage.render(e, st, dev: config.dev);
+        ErrorLog.report('${httpReq.method} ${ErrorLog.clean(httpReq.uri.path)}', e, st);
+        final res = DevErrorPage.render(e, st, dev: config.dev, request: lynReq);
         await res.writeTo(httpReq.response);
       }
     });

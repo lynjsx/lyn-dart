@@ -7,7 +7,9 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io' hide HttpException;
 import '../../lyn_dart.dart';
+import '../dev/mask.dart';
 import '../dev/task_runs.dart';
+import '../lsp/host_check.dart';
 import 'crud.dart';
 import 'program.dart';
 import 'scaffold.dart';
@@ -38,7 +40,7 @@ class LynCli {
         case 'new':
           return _cmdNew(rest, stdoutSink, stderrSink);
         case 'check':
-          return _cmdCheck(rest, stdoutSink, stderrSink);
+          return await _cmdCheck(rest, stdoutSink, stderrSink);
         case 'compile':
         case 'build':
           return await _cmdCompile(rest, stdoutSink, stderrSink);
@@ -165,11 +167,12 @@ class LynCli {
     return config;
   }
 
-  static int _cmdCheck(List<String> args, StringSink out, StringSink err) {
+  static Future<int> _cmdCheck(List<String> args, StringSink out, StringSink err) async {
     final dir = _appDir('check', args, err);
     if (dir == null) return 1;
     final proj = LynProject(_config(dir, err));
-    final report = proj.compileAll(writeToCache: true);
+    var report = proj.compileAll(writeToCache: true);
+    if (report.ok) report = CheckReport(report.fileCount, await _annotationErrors(proj, err));
     if (report.ok && proj.config.problems.isEmpty) {
       out.writeln('✓ Checked ${report.fileCount} .lynd file(s) — 0 errors.');
       return 0;
@@ -179,6 +182,26 @@ class LynCli {
     }
     err.writeln('Found ${report.diagnostics.length + proj.config.problems.length} error(s).');
     return 1;
+  }
+
+  /// The annotations that a file may have from an import, and hasn't: a guard with a misspelled name guards nothing.
+  static Future<List<Map<String, dynamic>>> _annotationErrors(LynProject project, StringSink err) async {
+    final found = <Map<String, dynamic>>[];
+    if (project.importedAnnotations.isEmpty) return found;
+    final check = HostCheck(log: err.writeln);
+    try {
+      for (final path in {for (final (path, _) in project.importedAnnotations) path}) {
+        final errors = await check.diagnostics(path, File(path).readAsStringSync());
+        for (final (_, a) in project.importedAnnotations.where((e) => e.$1 == path)) {
+          for (final e in errors.where((e) => e['severity'] == 1 && e['range']['start']['line'] == a.line - 1).take(1)) {
+            found.add(CompileError('${a.text}: ${e['message']}', path, a.line, 1).toDiagnostic());
+          }
+        }
+      }
+    } finally {
+      check.dispose();
+    }
+    return found;
   }
 
   static Future<int> _cmdCompile(List<String> args, StringSink out, StringSink err) async {
@@ -270,6 +293,7 @@ class LynCli {
     }
 
     Env.load(dir); // (APP_ENV may be in the app's .env)
+    if (Env.unknownStage != null && node == null) err.writeln('[lyn] ${Env.unknownStage}.');
     var cfg = _config(dir, node == null ? err : StringBuffer(), dev: !Env.isProduction(), admin: enableAdmin ? true : null, studio: !Env.isProduction());
     final port = asked == null ? cfg.port : int.parse(asked);
     final shared = cfg.cacheDir;
@@ -318,7 +342,7 @@ class LynCli {
       return 1;
     } on WorkerStartException catch (e) {
       split?.stop();
-      err.writeln('The app failed while starting: $e\n${e.stack}');
+      err.writeln(Mask.secrets('The app failed while starting: $e\n${e.stack}'));
       return 1;
     }
     final HttpServer server;
@@ -350,7 +374,7 @@ class LynCli {
           if (await project.reloadIfChanged()) {
             project.failure == null
                 ? out.writeln('[HMR] The app was compiled again and now runs.')
-                : err.writeln('${project.failure}\n[HMR] The change has an error. The app before it goes on.');
+                : err.writeln('${Mask.secrets('${project.failure}')}\n[HMR] The change has an error. The app before it goes on.');
           }
         } catch (e) {
           err.writeln('[HMR] $e');
@@ -361,14 +385,16 @@ class LynCli {
     }
 
     Future<void> answer(HttpRequest httpReq) async {
+      LynRequest? lynReq;
       try {
-        final lynReq = await LynRequest.fromHttpRequest(httpReq);
+        lynReq = await LynRequest.fromHttpRequest(httpReq);
         final lynRes = await project.handle(lynReq);
         await lynRes.writeTo(httpReq.response);
       } on HttpException catch (e) {
         await LynResponse.json({'ok': false, 'error': e.message}, status: e.status).writeTo(httpReq.response);
       } catch (e, st) {
-        await DevErrorPage.render(e, st, dev: cfg.dev).writeTo(httpReq.response);
+        ErrorLog.report('${httpReq.method} ${ErrorLog.clean(httpReq.uri.path)}', e, st);
+        await DevErrorPage.render(e, st, dev: cfg.dev, request: lynReq).writeTo(httpReq.response);
       }
     }
 
@@ -402,7 +428,7 @@ class LynCli {
       TaskRuns.appFailed(args, e);
       return 1;
     } on WorkerStartException catch (e) {
-      err.writeln('The app failed while starting: $e\n${e.stack}');
+      err.writeln(Mask.secrets('The app failed while starting: $e\n${e.stack}'));
       TaskRuns.appFailed(args, e);
       return 1;
     } finally {

@@ -7,6 +7,7 @@ import 'package:lyn_dart/lyn_dart.dart';
 import 'package:lyn_dart/src/cli/cli.dart';
 import 'package:lyn_dart/src/cli/scaffold.dart';
 import 'harness.dart';
+import 'served.dart';
 
 Future<(int, String, String)> _run(List<String> args) async {
   final out = StringBuffer();
@@ -305,6 +306,76 @@ void registerProjectConfigTests() {
         await _run(['make', 'Card', '--dir', dir]);
         expect(Directory('$dir/ui').listSync().single.path.split('/').last, 'components');
       });
+    });
+  });
+
+  group('The .env file', () {
+    Future<void> read(Object text, void Function(String? Function(String name) of) body) => _inFolder({}, (dir) async {
+          final file = File('$dir/.env');
+          text is String ? file.writeAsStringSync(text) : file.writeAsBytesSync(text as List<int>);
+          Env.reset();
+          Env.load(dir);
+          body(Env.get);
+        });
+
+    test('comments, quotes, export and variables in a value are read as in other languages', () async {
+      await read('APP_ENV=production # the server\nA="x # y" # why\nB=\'\${APP_ENV} # y\'\t# why\nC=a#b\nCOLOR=#fff\nEMPTY= # nothing\nexport D=1\nexport\tE=2\n'
+          'exporter=3\nEARLY=\${LATE}/\${D}\nLATE="late\${NOBODY}"\nLOOP=\${POOL}\nPOOL=\${LOOP}\nQ="it"s"\n #X=1\nG = spaced \nOPEN="a # b\r\n', (of) {
+        expect({for (final n in ['APP_ENV', 'A', 'B', 'C', 'COLOR', 'EMPTY', 'D', 'E', 'exporter', 'EARLY', 'LATE', 'Q', 'X', '#X', 'G', 'OPEN']) n: of(n)}, {
+          'APP_ENV': 'production', 'A': 'x # y', 'B': r'${APP_ENV} # y', 'C': 'a#b', 'COLOR': '#fff', 'EMPTY': '', 'D': '1', 'E': '2', //
+          'exporter': '3', 'EARLY': r'late${NOBODY}/1', 'LATE': r'late${NOBODY}', 'Q': 'it"s', 'X': null, '#X': null, 'G': 'spaced', 'OPEN': '"a',
+        });
+        expectTrue(of('LOOP')!.contains(r'${'), 'no endless loop');
+        expectTrue(Env.isProduction());
+        expect(Env.unknownStage, null);
+      });
+    });
+
+    test('a file that is no UTF-8 is read as Latin-1, and one in UTF-16 stops the start', () async {
+      final umlaut = [0xC3, 0x84, 0x3D, 0x31, 10]; // Ä=1
+      await read([...utf8.encode('NAME=Caf'), 0xE9, 10, ...utf8.encode('APP_ENV=prod\n')], (of) => expect([of('NAME'), Env.isProduction()], ['Caf\u00e9', true]));
+      await read([0xEF, 0xBB, 0xBF, ...utf8.encode('APP_ENV=prod\nN='), 0xE9, 10], (of) => expect([of('N'), Env.isProduction()], ['\u00e9', true]));
+      await read(umlaut, (of) => expect(of('\u00c4'), '1'));
+      const text = 'APP_ENV=production\n';
+      for (final bytes in [
+        [0xFF, 0xFE, for (final c in text.codeUnits) ...[c, 0]], [0xFE, 0xFF, for (final c in text.codeUnits) ...[0, c]], [for (final c in text.codeUnits) ...[c, 0]], //
+      ]) {
+        final e = await expectThrowsAsync<FormatException>(() => read(bytes, (_) {}));
+        expectContains(e.message, 'Save it as UTF-8');
+      }
+    });
+
+    test('only the names of a developer\'s environment are development; the first variable that says something counts', () {
+      try {
+        for (final (lyn, app, production, warned) in [
+          ('', '', false, false), (null, null, false, false), (null, 'Development', false, false), (null, 'dev', false, false), (null, ' LOCAL ', false, false), //
+          (null, 'test', false, false), (null, 'testing', false, false), (null, 'PROD', true, false), (null, 'production', true, false), (null, 'staging', true, true), //
+          (null, 'productoin', true, true), (null, r'${STAGE}', true, true), ('local', 'production', false, false), (' ', 'production', true, false), ('live', 'local', true, true),
+        ]) {
+          Env.reset();
+          if (lyn != null) Env.set('LYN_ENV', lyn);
+          if (app != null) Env.set('APP_ENV', app);
+          expect([Env.isProduction(), Env.unknownStage != null], [production, warned], '$lyn, $app');
+        }
+        expect(Env.unknownStage, 'LYN_ENV=live counts as production. For development, write development, local or test');
+      } finally {
+        Env.reset();
+      }
+    });
+
+    test('lynd serve with a comment behind APP_ENV=production, or a name nobody knows, has no Studio, and says so', () async {
+      for (final (line, warning) in [('APP_ENV=production # the server', ''), ('APP_ENV=prodction', 'APP_ENV=prodction counts as production')]) {
+        await _inFolder({'lyn.json': '{}', '.env': '$line\n', 'ui/pages/index.lynd': "LynNode Home() => <p>open</p>;\n"}, (dir) async {
+          final app = await Served.start(Directory(dir), await freePort());
+          try {
+            await app.until('running at');
+            expect([(await app.get('/')).$1, (await app.get('/_lyn/studio')).$1, (await app.get('/_lyn/hmr')).$1], [200, 404, 404], line);
+            if (warning.isNotEmpty) expectContains('${app.output}', warning);
+          } finally {
+            await app.stop();
+          }
+        });
+      }
     });
   });
 }

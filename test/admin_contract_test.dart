@@ -806,38 +806,97 @@ void registerAdminContractTests() {
   });
 
   group('The console while the database is down', () {
-    test('lets nobody in, and says why without the password; its sign-in page opens', () async {
-      const why = "can't open mysql://••••••••@db.example/x";
-      for (final error in <Object>[StateError("can't open mysql://app:S3cr/et@1@db.example/x"), DbDriverError("can't open mysql://app:S3cr/et@1@db.example/x")]) {
+    const why = "The database can't be reached, so Lyn can't check who may use this console. The server's terminal or log has the details.";
+    const down = [
+      ('schema', null), ('docs', null), ('rbac', null), ('rbac/inspect?userId=1', null), ('invoke', {'id': 'admin_rpc:listOrders'}), ('export', {'id': 'admin_rpc:listOrders'}), //
+      ('rbac/roles', {'name': 'x'}), ('rbac/groups', {'name': 'x'}), ('rbac/permissions', {'key': 'x'}), ('login', {'email': 'a', 'password': 'b'}), ('dev-login', {'id': 1}),
+    ];
+
+    /// [body] with a console whose database fails with [error] as long as the switch says so.
+    Future<List<String>> without(Object error, void Function(LynApp app) admin, Future<void> Function(StudioApp app, void Function(bool down) set) body) async {
+      final log = <String>[];
+      ErrorLog.handler = (where, e, stack) => log.add('$where: $e');
+      try {
         await withStudio(database: false, config: {'name': 'Tea'}, setUp: (app) {
           RateLimiter.reset();
           app.rpc.registerFn('listOrders', _ok, admin: const AdminAnn());
-          app.admin(allowLoopbackDev: true);
+          admin(app);
         }, (app) async {
           var isDown = true;
           Db.register('default', () => isDown ? throw error : DbConnection(SqliteDbDriver(':memory:')), isDefault: true, dialect: 'mysql');
-          for (final (action, body) in <(String, Object?)>[
-            ('schema', null), ('docs', null), ('rbac', null), ('rbac/inspect?userId=1', null), ('invoke', {'id': 'admin_rpc:listOrders'}), ('export', {'id': 'admin_rpc:listOrders'}), //
-            ('rbac/roles', {'name': 'x'}), ('rbac/groups', {'name': 'x'}), ('rbac/permissions', {'key': 'x'}), ('login', {'email': 'a', 'password': 'b'}),
-          ]) {
+          await body(app, (down) => isDown = down);
+        });
+      } finally {
+        ErrorLog.handler = null;
+      }
+      return log;
+    }
+
+    test('lets nobody in and says why, without what the driver said: that is in the log', () async {
+      for (final error in <Object>[StateError("can't open mysql://app:S3cr/et@1@db.example/x"), DbDriverError("can't open mysql://app:S3cr/et@1@db.example/x")]) {
+        final log = await without(error, (app) => app.admin(allowLoopbackDev: true), (app, set) async {
+          for (final (action, body) in down) {
             final (status, answer) = await app.call(action, body: body);
-            expect([status, answer['error']], [500, why], action);
+            expect([status, answer], [503, {'ok': false, 'error': why}], action);
           }
           for (final action in ['rbac/roles', 'rbac/groups', 'rbac/permissions']) {
-            expect((await app.call(action, method: 'DELETE', body: {'id': 1, 'key': 'x'})).$1, 500, action);
+            expect((await app.call(action, method: 'DELETE', body: {'id': 1, 'key': 'x'})).$1, 503, action);
           }
-          final page = await app.tester.get(_console);
-          expect([page.status, jsonDecode(page.body)['error']], [500, why]);
-          expect([(await app.tester.get('$_console/login')).status, (await app.loginData())['devAccounts']], [200, const []]);
-          expect((await app.call('dev-login', body: {'id': 1})).$1, 403);
+          for (final path in ['', '/', '/login', '/other']) {
+            final page = await app.tester.get('$_console$path');
+            expect([page.status, page.body.contains(why.replaceAll("'", '&#39;'))], [403, true], '$path ${page.body}');
+            expectNotContains(page.body, 'db.example');
+          }
           // The function itself, called by its own address
           final direct = await app.tester.request('POST', '/_lyn/rpc', headers: {..._call, 'x-lyn-rpc': '1'}, body: utf8.encode('{"fn":"listOrders","args":[]}'));
-          expect([direct.status, jsonDecode(direct.body)['error']], [500, 'Internal server error']);
+          expect([direct.status, jsonDecode(direct.body)['error']], [503, why]);
 
-          isDown = false;
-          expect((await app.call('schema')).$1, 200, 'it works again');
+          set(false);
+          expect([(await app.call('schema')).$1, (await app.tester.get(_console)).status], [200, 200], 'no table is an answer: there are no accounts');
+          _users();
+          expect([(await app.call('schema')).$1, await app.login('ada@x.yz'), (await app.call('schema')).$1], [401, 200, 200]);
+          // Who is signed in is looked up at every request
+          Db.disconnectAll();
+          set(true);
+          Db.register('default', () => throw error, isDefault: true, dialect: 'mysql');
+          expect([(await app.call('schema')).$1, (await app.tester.get(_console)).status], [503, 403]);
         });
+        expectTrue(log.isNotEmpty && log.every((l) => l.contains('db.example')), '$log');
       }
+    });
+
+    test('a file that is no database is no "there are no accounts"', () async {
+      await withStudio(files: {'database/app.sqlite': 'this is a text, and longer than the header of a database file has to be. ' * 20}, config: {'name': 'Tea'}, setUp: (app) {
+        RateLimiter.reset();
+        app.admin(allowLoopbackDev: true);
+      }, (app) async {
+        ErrorLog.handler = (where, e, stack) {};
+        try {
+          expect([(await app.call('schema')).$1, (await app.tester.get(_console)).status, (await app.tester.get('$_console/login')).status], [503, 403, 403]);
+        } finally {
+          ErrorLog.handler = null;
+        }
+      });
+    });
+
+    test('whoever gets in without the accounts still does: LYN_ADMIN_PASSWORD, a guard of the app, or no sign-in at all', () async {
+      final error = StateError('gone');
+      Future<void> opens(StudioApp app) async {
+        final (status, schema) = await app.call('schema');
+        expect([status, schema['rbacSummary'], (schema['items'] as List).length], [200, {'permissions': 0, 'roles': 0, 'groups': 0}, 1]);
+        expect((await app.tester.get(_console)).status, 200);
+      }
+
+      await without(error, (app) {
+        Env.set('LYN_ADMIN_PASSWORD', 'secret');
+        app.admin();
+      }, (app, set) async {
+        expect([(await app.call('schema')).$1, (await app.tester.get('$_console/login')).status], [401, 200]);
+        expect([await app.login('admin', 'no'), await app.login('admin', 'secret')], [401, 200]);
+        await opens(app);
+      });
+      await without(error, (app) => app.admin(guard: (r) => true), (app, set) => opens(app));
+      await without(error, (app) => app.admin(requireLogin: false, allowLoopbackDev: true), (app, set) => opens(app));
     });
 
     test('an item\'s own error is masked; numbers that a browser would change arrive as text', () async {
