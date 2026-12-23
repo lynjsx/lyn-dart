@@ -51,7 +51,8 @@ A [built app](building-and-deploying.md) takes the name from the variable `LYN_S
 | `LYN_SPLIT_SERVICES` | the web app | Where the services are: JSON as above, or `billing=http://a:9001\|http://b:9001,mail=http://c:9002` |
 | `INTERNAL_SERVICE_KEY` | all | The shared secret. At least 32 bytes in production |
 
-In code: `Mesh.register('billing', ['http://10.0.0.5:9001'])`.
+Addresses that stay the same can be in `lyn.json`: `"services": {"billing": ["http://10.0.0.5:9001"]}`. In code: `Mesh.register('billing', ['http://10.0.0.5:9001'])`.
+For one service, the code counts before the variable, and the variable before `lyn.json`.
 
 `lynd split:plan --replicas 2` prints the services an app has, with made-up ports to start from:
 

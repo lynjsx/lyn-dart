@@ -83,7 +83,8 @@ lyn-dart also reads:
 | --- | --- | --- |
 | `admin` | `true`: the [admin console](admin.md) with its default settings, also in production | `false` |
 | `storage` | Available as `app.config.storageDir` | `storage` |
-| `dev`, `services` | Development mode for code that loads the settings itself, and addresses of [microservices](microservices.md). `lynd serve` decides both by itself | |
+| `services` | Where the [microservices](microservices.md) are: `{"billing": "http://10.0.0.5:9001"}`, or a list of addresses | none |
+| `dev` | Development mode for code that loads the settings itself. `lynd serve` decides it by itself | |
 
 A key that lyn-dart doesn't know is ignored. A value of the wrong kind (`"port": "http"`) is named in the terminal, its default is used, the rest of
 the file still counts, and `lynd check` and `lynd build` fail with it. A file that isn't a JSON object stops every command, and so does a wrong

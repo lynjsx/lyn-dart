@@ -45,6 +45,7 @@ class LynConfig {
   final bool dev;
   final bool admin;
   final bool studio;
+  /// Where the services are, by name: one address, or several with commas between them.
   final Map<String, String> services;
 
   /// What is wrong in lyn.json, one line per key. The key's default is used, and the others count.
@@ -317,8 +318,16 @@ class _Keys {
 
   Map<String, String> services() {
     final value = _json['services'];
-    if (value is Map) return {for (final e in value.entries) '${e.key}': '${e.value}'};
-    if (value != null) _wrong('services', 'an object', <String, String>{});
+    if (value == null) return const {};
+    final services = <String, String>{};
+    if (value is Map) {
+      for (final MapEntry(:key, value: at) in value.entries) {
+        if (at is String) services['$key'] = at;
+        if (at is List && at.every((e) => e is String)) services['$key'] = at.join(',');
+      }
+      if (services.length == value.length) return services;
+    }
+    _wrong('services', 'an object with an address, or a list of addresses, for each service', <String, String>{});
     return const {};
   }
 }

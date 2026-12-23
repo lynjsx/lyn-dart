@@ -602,6 +602,25 @@ void registerBatteriesTests() {
         Mesh.register('mail', ['http://other:1/ ', '']);
         expect([Mesh.services()['mail'], Mesh.isRemoteService('billing'), Mesh.isRemoteService('shop')], [['http://other:1'], true, false]);
 
+        // Those of lyn.json count when nothing else names the service
+        final home = Directory.systemTemp.createTempSync('lyn_services_');
+        try {
+          final json = File('${home.path}/lyn.json')
+            ..writeAsStringSync('{"services": {"billing": "http://json:1", "mail": "http://json:2", "stock": ["http://s1:1/", " http://s2:1"]}}');
+          LynApp(LynConfig.load(home.path));
+          expect(Mesh.services(), {'billing': ['http://n1:1', 'http://n2:1'], 'mail': ['http://other:1'], 'stock': ['http://s1:1', 'http://s2:1']});
+          for (final wrong in ['["http://a"]', '{"a": 5}', '{"a": ["http://a", 5]}', '{"a": {"at": "http://a"}}']) {
+            json.writeAsStringSync('{"services": $wrong}');
+            final config = LynConfig.load(home.path);
+            expect([config.services, config.problems.length], [<String, String>{}, 1]);
+          }
+          json.writeAsStringSync('{}');
+          LynApp(LynConfig.load(home.path));
+          expect(Mesh.services().keys.toSet(), {'billing', 'mail'});
+        } finally {
+          home.deleteSync(recursive: true);
+        }
+
         final (down, _) = await _call(registry, {'fn': 'charge', 'args': [5]});
         expect([down, asked], [503, ['http://n1:1/_lyn/rpc', 'http://n2:1/_lyn/rpc']]);
         asked.clear();
