@@ -11,12 +11,51 @@ production. The page is the same in every Lyn port.
 | Routes & RPC | Pages, endpoints and server functions with their guards. A playground calls one with the session of your browser, guards included. [Microservices](microservices.md) have a list of their own |
 | Components | The [component graph](#the-component-graph): props, what renders what, pages and layouts, and who reads or writes each context |
 | Auth & Middleware | Accounts of the `users` table to [act as](#acting-as-a-user), the middleware in its order, and which route has which guard |
-| Database | Tables and their rows, an [SQL runner](#running-sql), [migrations](database.md#migrations) to run and roll back, and the queue: waiting, delayed and failed jobs, with progress and errors. Work the ready ones, retry or forget the failed ones |
+| Database | Tables and their rows, an [SQL runner](#running-sql), [migrations](database.md#migrations) to run and roll back, and the queue: waiting, delayed and failed jobs, with progress and errors. Work the ready ones, retry or forget the failed ones. With [several connections](#several-connections) you choose one |
+| Activity | What the app does when nobody looks: [live events](#live-events), [schedules](#schedules) and [sent mail](#sent-mail) |
 | UI & Generator | [Components](ui-components.md) to add to the app, those of [a repository on GitHub](ui-components.md#components-from-a-repository), a page made from a table, and components as JSON, to bring to another app |
 | Profiler | The last 200 requests: status, time, user, parameters, headers, SQL statements with their values, and the exception behind an error. Passwords and tokens are masked, in SQL too |
 | Diagnostics | Compiles the app as `lynd check` does |
 
 Adding a component or a page writes files into your app. The profiler and the counts start afresh when a change of the code restarts the app.
+
+Studio opens without the database too. When it can't be reached, each page that needs it says why, and the next click tries again. Passwords, addresses
+with a password in them and the values of secret variables are never part of a message.
+
+## Live events
+
+The channels that the app allows, each with the number of pages that follow it now, and the last 50 [events](live.md) with their payload. **Send** publishes one,
+as `Live.publish` does: every page that follows the channel gets it. It says so when the app allows no such channel. Without Redis these are the
+events of this process.
+
+## Schedules
+
+Every task of [`LynSchedule`](queue-and-schedule.md#schedules), when it runs next, and how its last run ended: from `lynd schedule:work`, `lynd schedule:run`,
+the app's own `LynSchedule.start()` or this page. A task whose expression can't be read is listed with what is wrong. **Run now** runs one, due or not:
+
+- in a process of its own, `lynd schedule:run` for that task, as from the scheduler: nobody is signed in and there is no request. A task that ends its process
+  doesn't take the server along. What it prints is in the terminal of `lynd serve`;
+- with the lock that keeps a task `withoutOverlapping: true` from running twice;
+- the page waits 30 seconds for it. A task that takes longer goes on, and the page shows it as running until it ends.
+
+It needs the tasks to be registered from the file that `"bootstrap"` in `lyn.json` names, also in an app that a program of your own serves: the task runs in `lynd` then,
+not in your program.
+
+## Sent mail
+
+The last 50 mails that `Mailer` sent or failed to send in the last 24 hours, with every recipient, the headers, the text, and the HTML as it looks. Links are
+listed next to it to be copied (a sign-in link, a password reset): they don't work inside the picture of the mail, pictures from the web aren't loaded, and no
+script of a mail runs. A [queued](mail.md#sending-later) mail is there once it was sent, by `lynd queue:work` too.
+
+They are kept in `.lyn-cache/studio`, 8 MB at most (256 KiB of each body; of an attachment its name, type and size), in files that only your own user can
+read. Nothing is kept in production, by `Mailer.fake()`, or when Studio wasn't open in the last 24 hours. **Clear** deletes them. A worker in
+another container keeps them for Studio only if both have the same host name and share that folder.
+
+## Several connections
+
+An app with more than one [connection](database.md) gets a list to choose from: tables, rows, SQL and migrations are then those of the chosen one, and every
+result names it. Rows of another connection than the default aren't counted, for it may hold billions. Migrations on it ask once more; while they
+run, it stands in for the default connection, in that request only. The jobs under **Queue** are always the default connection's.
 
 ## Running SQL
 
@@ -40,6 +79,9 @@ curl $S/routes
 | `services` | [Microservices](microservices.md) and their addresses |
 | `db/tables` | Tables with their columns and the number of rows |
 | `db/rows?table=notes&page=1&perPage=25` | Columns, rows and the total |
+| `db/connections` | The connections, and which is the default. `connection=reports` chooses one in `db/tables`, `db/rows` and `migrations`; in `db/query`, `migrations/run` and `migrations/rollback` it is a field of the body |
+| `live`, `mail`, `mail/message?id=…` | [Events](#live-events) and [mails](#sent-mail). They need the header below. `mail` isn't there in production |
+| `schedules` | [Tasks](#schedules), their next and last run |
 | `queue` | Numbers, waiting jobs, failed jobs, and progress. The queue in memory, without a database, isn't shown |
 | `cache` | Keys, sizes and expiry |
 | `migrations` | Migrations, and which are applied |
@@ -62,6 +104,9 @@ curl -H 'X-Lyn-Studio: 1' -H 'Content-Type: application/json' \
 | `env/reveal` | `{"key": "STRIPE_SECRET"}`: `{"key", "value"}`, the full value. Only variables loaded from `.env` files; another name gets 404 |
 | `queue/work` | `{"maxJobs": 25}`, and `"queue"` for one queue |
 | `queue/retry`, `queue/forget` | `{"id": "job_…"}`, or `{"all": true}` |
+| `live/send` | `{"channel": "orders:7", "payload": "{\"n\": 1}"}`. The payload is JSON as a text, 64 KiB at most |
+| `schedules/run` | `{"id": "…"}`, of `schedules` |
+| `mail/clear` | |
 | `cache/forget`, `cache/flush` | `{"key": "…"}` |
 | `profiler/clear` | |
 | `impersonation/start`, `impersonation/stop` | `{"id": 7}` |
@@ -71,7 +116,8 @@ curl -H 'X-Lyn-Studio: 1' -H 'Content-Type: application/json' \
 | `ui/remote/install` | `{"repo": …, "commit": …, "file": …}` |
 | `ui/export`, `ui/install` | `{"file": "ui/components/Card.lynd"}`, `{"bundle": {…}}` |
 
-Errors are `{"error": "…"}`.
+Errors are `{"error": "…"}`. Without a database what needs one gets 400, `Database is not connected`; one that can't be reached is a 500 with the reason, and so
+is a statement that the database refuses. A failed migration leaves those that ran before it in the same call.
 
 ## The component graph
 

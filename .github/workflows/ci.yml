@@ -5,8 +5,8 @@ on:
     branches: [main]
   pull_request:
 
-# What can't run here: a real browser (the tests run the JavaScript in Node.js, with an imitation of the document), macOS and
-# Windows, and the HTTP services behind mail, S3 and OAuth (tested against fakes).
+# What can't run here: a real browser (the tests run the JavaScript in Node.js, with an imitation of the document and with
+# jsdom), Windows, and the HTTP services behind mail, S3 and OAuth (tested against fakes).
 permissions:
   contents: read
 
@@ -29,7 +29,12 @@ jobs:
         with:
           node-version: '24'
       - name: SQLite
-        run: sudo apt-get update && sudo apt-get install -y libsqlite3-0
+        run: sudo apt-get update && sudo apt-get install -y libsqlite3-0 bubblewrap
+      # Demos of online components run in it only. Ubuntu keeps programs of ordinary users from making the namespaces it needs
+      - name: bubblewrap works
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          bwrap --unshare-all --ro-bind / / true
       - name: The browser runtime in runtime/dist is built from its sources
         run: |
           npm ci --ignore-scripts
@@ -52,3 +57,22 @@ jobs:
             ./bin/lynd check "examples/$ex"
             dart analyze "examples/$ex/.lyn-cache/gen"
           done
+
+  # macOS's own sandbox, which demos of online components run in there, and the tasks and files of Studio
+  macos:
+    name: macOS, Studio
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dart-lang/setup-dart@cee4e449d4fea02e63936d7de06aebedcd436e91 # v1.9.0
+        with:
+          sdk: stable
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+      - run: npm ci --ignore-scripts
+      - run: dart pub get
+      - run: dart run test/run_all.dart
+        env:
+          TEST_NAME: Studio|own folder is found

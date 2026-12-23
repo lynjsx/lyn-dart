@@ -18,6 +18,7 @@ import 'page_test.dart';
 import 'profiler_test.dart';
 import 'project_config_test.dart';
 import 'harness.dart';
+import 'shared_pages_test.dart';
 import 'sql_columns_test.dart';
 import 'studio_activity_test.dart';
 import 'studio_runs_test.dart';
@@ -45,6 +46,7 @@ Future<void> main() async {
   registerAdminContractTests();
   registerProfilerTests();
   registerStudioUiTests();
+  registerSharedPagesTests();
   registerStudioRunsTests();
   registerSqlColumnsTests();
   registerStudioActivityTests();

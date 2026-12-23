@@ -65,6 +65,8 @@ tests. Use an absolute path (`app.config.root`), because the working directory m
 5 seconds for a lock, and uses a write-ahead log (WAL) for files.
 
 A second database gets a name: `Db.connect('sqlite:$path', name: 'logs', isDefault: false)`, then `Db.table('events', 'logs')`.
+`Db.register('reports', () => DbConnection(driver), dialect: 'pgsql')` opens it only when something uses it first. The `dialect` lets
+[Studio](studio.md#several-connections) name it before that.
 
 Without either: `No database connection "default" configured. Call Db.connect(...) first.`
 

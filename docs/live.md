@@ -141,6 +141,11 @@ first: `await Live.flush()`.
 
 `Live.useMercure(hubUrl: …, publisherJwt: …)` sends each event to a Mercure hub, for programs of your own. Pages don't listen to it.
 
+## Seeing events
+
+[Studio](studio.md#live-events) lists the channels and the last events while you develop, and sends one for a test. A transport of your own is listed when it has
+`Future<List<LiveEvent>> recent(int limit)`.
+
 ## For other programs
 
 `GET /_lyn/live?channels=chat&since=<cursor>` answers

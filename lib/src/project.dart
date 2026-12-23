@@ -5,7 +5,7 @@ library;
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:isolate' show IsolateSpawnException;
+import 'dart:isolate';
 import 'auth/permissions.dart';
 import 'compiler/analyzer.dart';
 import 'compiler/file_compiler.dart';
@@ -991,6 +991,13 @@ Future<void> main(List<String> args, SendPort replyTo) => runLynWorker(args, rep
     final home = Platform.environment['LYN_DART_HOME'];
     if (home != null && File('$home/lib/lyn_dart.dart').existsSync()) {
       return Directory(home).absolute.path;
+    }
+    try {
+      // (also in the isolate that runs an app, whose script and folder are the app's)
+      final library = Isolate.resolvePackageUriSync(Uri.parse('package:lyn_dart/lyn_dart.dart'));
+      if (library != null && library.isScheme('file') && File.fromUri(library).existsSync()) return File.fromUri(library).parent.parent.path;
+    } on UnsupportedError {
+      // A compiled program has no packages
     }
     for (final start in [
       File.fromUri(Platform.script).parent.path,

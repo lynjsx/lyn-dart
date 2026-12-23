@@ -238,6 +238,9 @@ A Permission Object is a permission key the app knows, with a label and a catego
 | Dart code | `Permissions.define('orders.refund', label: 'Refund', category: 'Orders')` |
 | The console | Access Control, Permission Objects |
 
+A change is stored whole or not at all, and an id that no role or group has is refused (422). While the database can't be reached the console answers 500 and lets nobody
+in, also at your own computer, since only the database tells whether there are accounts.
+
 Roles hold permissions, groups hold roles and users, and a user has the sum. Manage them under Access Control, with the calls above, or
 [from code](auth-and-middleware.md#permissions). With a database they are stored in tables; without one they are gone after a restart.
 

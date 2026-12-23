@@ -349,17 +349,7 @@ void registerStudioUiTests() {
       });
     });
 
-    test('a demo gets nothing of the app or this computer, and is stopped in time', () async {
-      final dir = Directory.systemTemp.createTempSync('lyn_demo_');
-      Future<String> run(String demo, {RemoteDemo with_ = const RemoteDemo()}) async {
-        try {
-          return await with_.render(_card, demo, 'Demo </title>', lockDir: dir.path);
-        } on RemoteDemoException catch (e) {
-          return 'refused: $e';
-        }
-      }
-
-      try {
+    test('a demo gets nothing of the app or this computer, and is stopped in time', () => _demos((run) async {
         for (final code in [
           "import 'dart:io';\nLynNode Demo() => (<b>{File('/etc/passwd').readAsStringSync()}</b>);",
           "LynNode Demo() => (<b>{Platform.environment}</b>);",
@@ -367,10 +357,22 @@ void registerStudioUiTests() {
           "import 'dart:ffi';\nLynNode Demo() => (<b>x</b>);",
           "export 'dart:io';\nLynNode Demo() => (<b>x</b>);",
           "LynNode Demo() => (<b>{Db.select('SELECT 1')}</b>);",
+          "import 'dart:isolate';\nLynNode Demo() => (<b>x</b>);", "import 'dart:mirrors';\nLynNode Demo() => (<b>x</b>);", "import 'dart:_internal';\nLynNode Demo() => (<b>x</b>);", //
+          "import 'package:lyn_dart/src/db/db.dart';\nLynNode Demo() => (<b>x</b>);", "import 'file:///etc/passwd';\nLynNode Demo() => (<b>x</b>);", "import 'other.dart';\nLynNode Demo() => (<b>x</b>);",
+          "import 'dart:math' if (dart.library.io) 'dart:io';\nLynNode Demo() => (<b>x</b>);", "/* */ import /* */ 'dart:io';\nLynNode Demo() => (<b>x</b>);",
+          "part '/etc/passwd';\nLynNode Demo() => (<b>x</b>);", "part of other;\nLynNode Demo() => (<b>x</b>);",
+          "external int time();\nLynNode Demo() => (<b>{time()}</b>);", "class A { external /**/ static int time(); }\nLynNode Demo() => (<b>x</b>);",
+          "class A { @pragma('vm:external-name', 'File_Open') int time() => 1; }\nLynNode Demo() => (<b>x</b>);", "class A { @ /**/ pragma('vm:entry-point') int time() => 1; }\nLynNode Demo() => (<b>x</b>);",
         ]) {
           expectContains(await run(code), 'refused: The demo could not be compiled', code);
         }
-        expectContains(await run("LynNode Demo() { throw 'own words'; return (<b/>); }"), 'own words');
+        for (final code in [
+          "LynNode Demo() { throw 'own words'; return (<b/>); }", "LynNode Inner() { throw 'own words'; return (<b/>); }\nLynNode Demo() => (<b><Inner/></b>);", //
+          "LynNode Demo() { scheduleMicrotask(() => throw 'own words'); return (<b/>); }",
+        ]) {
+          final said = await run(code);
+          expectTrue(said.startsWith("refused: The demo doesn't work: ") && said.contains('own words'), said);
+        }
         expectContains(await run('LynNode Other() => (<b/>);'), 'refused');
         final watch = Stopwatch()..start();
         expectContains(await run('LynNode Demo() { while (true) {} return (<b/>); }', with_: const RemoteDemo(limit: Duration(seconds: 2))), 'took longer than 2');
@@ -383,9 +385,112 @@ void registerStudioUiTests() {
         final page = await run(_demo);
         expectContains(page, '&lt;/title&gt;');
         expectNotContains(page, 'src="');
+        // What a demo may use, and words that only look like what it may not
+        expectContains(await run("import 'dart:collection';\nimport 'dart:math' as math;\nLynNode Demo() { print('before'); final external = Queue<int>.of([math.max(1, 2)]); "
+            "return (<b title={'@pragma external int x();'}>external link to {external.first} // {jsonEncode([1])}</b>); }"), '>external link to 2 // [1]</b>');
+      }));
+
+    test('without a sandbox no demo runs, and Studio says why', () => _demos((run) async {
+          final missing = '${Directory.systemTemp.path}/no such program';
+          expect([for (final os in ['windows', 'linux', 'macos', 'fuchsia']) RemoteDemo.sandboxOf(os, mac: missing, linux: missing)], [null, null, null, null]);
+          expect([for (final os in ['windows', 'linux', 'macos']) RemoteDemo.sandboxOf(os, mac: '/bin/sh', linux: '/bin/ls')], [null, '/bin/ls', '/bin/sh']);
+          expect(await run(_demo, with_: const RemoteDemo(os: 'windows')), 'refused: ${RemoteDemo.noSandbox}');
+          await _withProgram('echo "bwrap: setting up uid map: Permission denied" >&2; exit 1', (program) async {
+            expect(await run(_demo, with_: RemoteDemo(os: 'linux', sandbox: program)), 'refused: ${RemoteDemo.noSandbox} (bwrap: setting up uid map: Permission denied)');
+          });
+          final github = _GitHub({..._library});
+          await withStudio((app) async {
+            github.answer();
+            app.app.studioInstance!.remoteDemo = const RemoteDemo(os: 'windows');
+            final res = await frame(app, card);
+            expect([res.status, res.body], [500, RemoteDemo.noSandbox]);
+          });
+        }));
+
+    test('the sandbox: nothing of this computer, no connection, no program, and nothing to write to but the folder it is built in', () async {
+      final os = Platform.operatingSystem, sandbox = RemoteDemo.sandboxOf(os);
+      if (sandbox == null) {
+        expect(Platform.environment['CI'], null, 'CI has a sandbox');
+        return print('  (no sandbox on this system)');
+      }
+      final dir = Directory(Directory.systemTemp.createTempSync('lyn sand"box ').resolveSymbolicLinksSync());
+      final secret = Directory(Directory.systemTemp.createTempSync('lyn-secret-').resolveSymbolicLinksSync());
+      final server = await ServerSocket.bind('127.0.0.1', 0);
+      var connections = 0;
+      server.listen((socket) {
+        connections++;
+        socket.destroy();
+      });
+      try {
+        File('${secret.path}/key').writeAsStringSync('k');
+        File('${dir.path}/own').writeAsStringSync('mine');
+        final dart = File(RemoteDemo.dartProgram()).resolveSymbolicLinksSync();
+        final compiled = Process.runSync(dart, ['compile', 'kernel', 'test/fixtures/sandbox_probe.dart', '-o', '${dir.path}/probe.dill']);
+        expect(compiled.exitCode, 0, '${compiled.stdout}${compiled.stderr}');
+        Future<Map<String, dynamic>> probe(String? framework) async {
+          final command = RemoteDemo.command(os, sandbox, dart, dir.path, ['${dir.path}/probe.dill', secret.path, '${server.port}'], framework: framework);
+          final res = await Process.run(command.first, command.sublist(1), workingDirectory: dir.path, includeParentEnvironment: false, environment: {'HOME': dir.path});
+          expect(res.exitCode, 0, '${res.stdout}${res.stderr}');
+          return jsonDecode('${res.stdout}') as Map<String, dynamic>;
+        }
+
+        const nothing = {'own file': true, 'secret': false, 'its folder': false, 'password file': false, 'write here': false, 'write there': false, 'connect': false, 'look up': false, 'program': false};
+        final ran = await probe(null);
+        // (bubblewrap's has the programs of the system, which are as shut in as the demo)
+        expect(ran, {...nothing, if (os == 'linux') 'program': true});
+        final builds = await probe(Directory.current.path);
+        expect(builds, {...nothing, 'write here': true, if (os == 'linux') 'program': true});
+        expect([connections, secret.listSync().length], [0, 1]);
       } finally {
+        await server.close();
         dir.deleteSync(recursive: true);
+        secret.deleteSync(recursive: true);
       }
     });
+
+    test('what each sandbox is told', () {
+      List<String> of(String os, {String? framework}) => RemoteDemo.command(os, '/x/sandbox', '/sdk "1"/bin/dart', '/tmp/d', ['a b'], framework: framework);
+      final linux = of('linux');
+      String after(List<String> all, String path) => all[all.lastIndexOf(path) - 1] == path ? all[all.lastIndexOf(path) - 2] : 'not there';
+      expect(linux.sublist(0, 4), ['/x/sandbox', '--unshare-all', '--die-with-parent', '--new-session']);
+      expect([after(linux, '/sdk "1"'), linux.contains('/lyn/lib'), linux.contains('--bind')], ['--ro-bind-try', false, false]);
+      expect(linux.sublist(linux.length - 6), ['/bin/sh', '-c', 'ulimit -f 0; ulimit -c 0; exec "\$@"', 'sh', '/sdk "1"/bin/dart', 'a b']);
+      final builds = of('linux', framework: '/lyn');
+      expect([after(builds, '/lyn/lib'), builds[builds.indexOf('--bind') + 1]], ['--ro-bind-try', '/tmp/d']);
+      final mac = of('macos'), profile = mac[mac.indexOf('-p') + 1];
+      for (final rule in ['(deny network*)', '(deny process-fork)', '(deny file-write*)\n(allow file-write* (literal "/dev/null"))', r'(allow process-exec* (subpath "/sdk \"1\"/bin"))']) {
+        expectContains(profile, rule);
+      }
+      final building = of('macos', framework: '/lyn').join('\n');
+      expectNotContains(building, 'process-fork');
+      expectContains(building, '(subpath "/lyn/lib")');
+    });
   });
+}
+
+/// Gives [body] what runs a demo, and answers its page, or "refused: " and why.
+Future<void> _demos(Future<void> Function(Future<String> Function(String demo, {RemoteDemo with_}) run) body) async {
+  final dir = Directory.systemTemp.createTempSync('lyn_demo_');
+  try {
+    await body((demo, {with_ = const RemoteDemo()}) async {
+      try {
+        return await with_.render(_card, demo, 'Demo </title>', lockDir: dir.path);
+      } on RemoteDemoException catch (e) {
+        return 'refused: $e';
+      }
+    });
+  } finally {
+    dir.deleteSync(recursive: true);
+  }
+}
+
+Future<void> _withProgram(String script, Future<void> Function(String path) body) async {
+  final dir = Directory.systemTemp.createTempSync('lyn_program_');
+  try {
+    final program = File('${dir.path}/program')..writeAsStringSync('#!/bin/sh\n$script\n');
+    Process.runSync('chmod', ['+x', program.path]);
+    await body(program.path);
+  } finally {
+    dir.deleteSync(recursive: true);
+  }
 }

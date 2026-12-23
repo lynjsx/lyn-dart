@@ -28,7 +28,7 @@ A component makes the HTML body. In Dart code, call it with a map of its attribu
 | `from(email, [name])`, `replyTo(email, [name])` | |
 | `to(email, [name])`, `cc(…)`, `bcc(…)` | Call again for more people |
 | `subject(text)`, `html(textOrComponent)`, `text(text)` | With both bodies the reader's program chooses |
-| `header(name, value)` | An extra header |
+| `header(name, value)` | An extra header. `Bcc` adds people as `bcc(…)` does, and isn't shown to the others |
 
 An address that isn't valid throws at once: `Malformed email address "bad"`. So does a line break in a subject, name or header.
 
@@ -86,6 +86,10 @@ A failure throws a `StateError` with the server's answer, such as `SMTP expected
 
 `Mailer.queue(message)` puts the message in the [job queue](queue-and-schedule.md), so the visitor doesn't wait. It is sent by whatever runs the
 queue, with the transport of that process: `LynQueue.start()` in the app, or `lynd queue:work --watch`.
+
+## While developing
+
+[Studio](studio.md#sent-mail) shows the last mails with their links and how they look, whatever the transport.
 
 ## In tests
 

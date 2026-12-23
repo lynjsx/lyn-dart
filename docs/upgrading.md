@@ -31,6 +31,24 @@ The [console](admin.md) has a new page and a new API, the same in every port.
   comes from your own computer. See [Tunnels, proxies and other computers](studio.md#tunnels-proxies-and-other-computers).
 - `allowWrite`, `force` and the like are on with JSON's `true` only.
 - The SQL runner takes one statement at a time.
+- While you develop it keeps the last [mails](studio.md#sent-mail) and the last run of each scheduled task in `.lyn-cache/studio`. Leave `.lyn-cache` out of version control.
+- [Demos](ui-components.md#components-from-a-repository) of online components need the system's sandbox: on Linux, install `bubblewrap`.
+
+## Permissions
+
+Methods of `Permissions` that change a role or a group throw an `ArgumentError` for an id that isn't there; before, `assignRoleToUser('7', 99)` stored it, and
+the next role with that id counted. They also throw when the database can't be reached, as do `allowed` and the others that read.
+
+## Redirects
+
+`LynResponse.redirect` and the return address after signing in take a path that starts with white space or a control character as another site's, like browsers do.
+
+## Schedules and mail
+
+- A cron expression that can't be read no longer throws where the task is registered. It fails that task when the schedule runs.
+- `LynSchedule.command` fails when its program ends with another status than 0.
+- `withoutOverlapping` counts between the processes of an app without `setLockDirectory`.
+- `header('Bcc', …)` adds hidden recipients. Before, the header was sent for everybody to read, and nobody in it got the mail.
 
 ## Command line
 

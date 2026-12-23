@@ -88,6 +88,15 @@ void bootstrap(LynApp app) {
 };
 
 void registerEdgeCaseTests() {
+  test('Lyn\'s own folder is found from a script and a folder elsewhere, as in the isolate that runs an app', () async {
+    await _inFolder({'a.dart': "import 'package:lyn_dart/src/project.dart';\nvoid main() => print(LynProject.lynDartPackageRoot());\n"}, (dir) async {
+      final here = Directory.current.resolveSymbolicLinksSync();
+      final res = Process.runSync(Platform.resolvedExecutable, ['--packages=$here/.dart_tool/package_config.json', '${dir.path}/a.dart'],
+          workingDirectory: dir.path, environment: {...Platform.environment}..remove('LYN_DART_HOME'), includeParentEnvironment: false);
+      expect([res.exitCode, Directory('${res.stdout}'.trim()).resolveSymbolicLinksSync()], [0, here], '${res.stderr}');
+    });
+  });
+
   group('lynd serve, from elsewhere', () {
     test('Studio, hot reload, the console and its quick sign-in are for this computer, whatever a tunnel sends', () async {
       await _inFolder(_app, (dir) async {
@@ -246,6 +255,23 @@ void registerEdgeCaseTests() {
           expect([for (final c in Schema.columns('notes')) c['name']], ['id', 'note']);
           expectContains(db.asked.first, catalog);
           expectNotContains(dialect == 'pgsql' ? db.asked.first : '', 'information_schema');
+        } finally {
+          Db.disconnectAll();
+        }
+      }
+    });
+
+    test('a boolean\'s default is written as the database takes it', () {
+      for (final (dialect, on, off) in [('pgsql', 'DEFAULT TRUE', 'DEFAULT FALSE'), ('mysql', 'DEFAULT 1', 'DEFAULT 0'), ('sqlite', 'DEFAULT 1', 'DEFAULT 0')]) {
+        final db = _OtherDb(dialect, (sql, params) => <Map<String, dynamic>>[]);
+        Db.connectDriver(db);
+        try {
+          Schema.create('t', (t) {
+            t.boolean('a').defaultValue(true);
+            t.boolean('b').defaultValue(false);
+          });
+          final made = db.asked.firstWhere((q) => q.startsWith('CREATE TABLE'));
+          expect([made.contains(on), made.contains(off)], [true, true], '$dialect: $made');
         } finally {
           Db.disconnectAll();
         }

@@ -150,11 +150,16 @@ The fields are minute, hour, day of the month, month and weekday (0 and 7 are Su
 are the server's local time.
 
 Tasks of the same minute run one after another. One that throws doesn't keep the others from running: the error is written to the terminal and
-kept in `LynSchedule.lastErrors`, and `lynd schedule:run` ends with status 1. `withoutOverlapping: true` skips a task that is still running. Between
-processes of one machine that needs a folder: `LynSchedule.setLockDirectory('/srv/shop/locks')`. A process that was killed leaves no lock behind.
+kept in `LynSchedule.lastErrors`, and `lynd schedule:run` ends with status 1. `withoutOverlapping: true` skips a task that is still running. It
+counts between the processes of one app on one machine: their locks are in `.lyn-cache/schedule`, or in the folder of
+`LynSchedule.setLockDirectory('/srv/shop/locks')`. A process that was killed leaves no lock behind, and a lock that can't be opened fails the task instead
+of running it.
+
+An expression that can't be read fails its task each time the schedule runs, and no other: `lynd schedule:list` and [Studio](studio.md#schedules) say what is
+wrong with it.
 
 `LynSchedule.call(name, expression, function)` runs a function, `job(name, expression)` dispatches a job, and
-`command('pg_dump', ['shop'], expression)` starts a program.
+`command('pg_dump', ['shop'], expression)` starts a program, and fails when that ends with another status than 0.
 
 With several processes of the app, each one runs the schedule. Start it in one only: `lynd schedule:work`, once.
 

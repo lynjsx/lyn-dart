@@ -457,7 +457,7 @@ void registerStudioTests() {
       var broken = true;
       await withStudio(setUp: (app) {
         LynQueue.register('mail', (job) {
-          job.progress(50, 'half </b>');
+          job.progress(50, 'half </b> from redis://app:S3cr/et@1@h/0');
           if (broken) throw StateError("no 'post' today");
           return {'sent': 1};
         });
@@ -488,7 +488,7 @@ void registerStudioTests() {
         await app.post('queue/retry', {'id': id}, 404);
         expect((await app.post('queue/work', {'queue': 'post'}))['processed'], 1);
         final done = (await app.get('queue'))['progress'].firstWhere((j) => j['jobId'] == id);
-        expect([done['status'], done['message'], done['result']], ['completed', 'half </b>', {'sent': 1}]);
+        expect([done['status'], done['message'], done['result']], ['completed', 'half </b> from redis://••••••••@h/0', {'sent': 1}]);
         expect((await app.post('queue/forget', {'all': true}))['removed'], 1);
         expect((await app.post('queue/forget', {'all': true}))['removed'], 0);
         expect((await app.post('queue/retry', {'all': true}))['retried'], 0);

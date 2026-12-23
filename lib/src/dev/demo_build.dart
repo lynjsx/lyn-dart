@@ -2,8 +2,8 @@
 /// `demo.dill`. Started by `remote_demo.dart`.
 library;
 
-import 'dart:convert';
 import 'dart:io';
+import '../compiler/analyzer.dart';
 import '../compiler/file_compiler.dart';
 import '../core/errors.dart';
 import '../core/json_util.dart';
@@ -12,7 +12,7 @@ import 'process_group.dart';
 Future<void> main(List<String> args) async {
   ProcessGroup.own();
   try {
-    await _build(args[0], args[1]);
+    await _build(args[0]);
     exit(0);
   } on CompileError catch (e) {
     stderr.writeln('line ${e.line}: ${e.message}');
@@ -25,9 +25,27 @@ Future<void> main(List<String> args) async {
 /// Dart reaches the rest of the system only through what a file imports, so that is what a demo doesn't get to choose. Any
 /// text that could be such a line is refused, wherever it stands: what one reads as a comment, another reads as code.
 final RegExp _directive = RegExp(r'''(?<![\w$])(import|export|part|library|augment)(?:\s*(?:r?['"]|/[*/])|\s+(?:of|augment)\b)''');
-const _allowed = {'package:lyn_dart/lyn_dart.dart', 'dart:async', 'dart:convert', 'dart:math'};
+const _allowed = {'package:lyn_dart/lyn_dart.dart', 'dart:core', 'dart:async', 'dart:collection', 'dart:convert', 'dart:math'};
 
-Future<void> _build(String dir, String root) async {
+/// What stands for code that isn't in the file, or tells the compiler more than a demo has to say: `external`, `@pragma`.
+String? _notItsOwn(String code) {
+  final bare = StringBuffer();
+  for (var p = 0; p < code.length;) {
+    final next = Analyzer.skipWsAndComments(code, p);
+    if (next > p) {
+      bare.write(' ');
+      p = next;
+    } else if (code[p] == "'" || code[p] == '"') {
+      bare.write("''");
+      p = Analyzer.skipString(code, p);
+    } else {
+      bare.write(code[p++]);
+    }
+  }
+  return RegExp(r'(?<![\w$.])external (?:[\w$]|\()|@ ?(?:[\w$]+ ?\. ?)?pragma\b').firstMatch('$bare')?[0];
+}
+
+Future<void> _build(String dir) async {
   final source = File('$dir/demo.lynd').readAsStringSync().replaceAllMapped(
       RegExp(r'''^\s*import\s+['"]([\w:/.]+)['"](?:\s+as\s+\w+)?\s*;[ \t]*$''', multiLine: true), (m) => _allowed.contains(m[1]) ? '' : m[0]!);
   void check(String text) {
@@ -48,7 +66,9 @@ Future<void> _build(String dir, String root) async {
   if (at < 0) throw StateError('The start of the generated file has changed');
   final code = made.dartCode.substring(at + start.length);
   check(code);
-  File('$dir/lyn_demo.dart').writeAsStringSync("import 'dart:async';\nimport 'dart:convert';\nimport 'dart:math' as math;\n"
+  final foreign = _notItsOwn(code);
+  if (foreign != null) throw FormatException('A demo can only use code of its own, and has no "${foreign.startsWith('@') ? '@pragma' : 'external'}"');
+  File('$dir/lyn_demo.dart').writeAsStringSync("import 'dart:async';\nimport 'dart:collection';\nimport 'dart:convert';\nimport 'dart:math' as math;\n"
       "import 'package:lyn_dart/src/dev/demo_library.dart';\n$code");
   File('$dir/main.dart').writeAsStringSync('''
 import 'package:lyn_dart/src/dev/demo_page.dart';
@@ -63,12 +83,6 @@ ${made.jsComponents.entries.map((e) => '    ${LynJson.dartQuote(e.key)}: ${LynJs
   });
 }
 ''');
-  File('$dir/packages.json').writeAsStringSync(jsonEncode({
-    'configVersion': 2,
-    'packages': [
-      {'name': 'lyn_dart', 'rootUri': Uri.directory(root).toString(), 'packageUri': 'lib/', 'languageVersion': '3.5'},
-    ],
-  }));
   final res = await Process.run(Platform.resolvedExecutable, ['compile', 'kernel', '--packages=$dir/packages.json', '$dir/main.dart', '-o', '$dir/demo.dill']);
   if (res.exitCode == 0) return;
   final errors = [

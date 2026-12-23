@@ -363,6 +363,21 @@ void registerStudioActivityTests() {
   });
 
   group('Mail', () {
+    test('A queued mail keeps every byte of what is attached, its copies and its headers', () {
+      final bytes = List.generate(256, (i) => i);
+      final m = MailMessage.fromMap(jsonDecode(jsonEncode((MailMessage()
+            ..from('shop@x.example')
+            ..to('ann@x.example')
+            ..header('Bcc', 'di@x.example')
+            ..cc('cy@x.example', 'Cy "C"')
+            ..header('X-Order', '7')
+            ..attach('all bytes.bin', bytes))
+          .toMap())) as Map<String, dynamic>);
+      expect([m.attachments.single.name, m.attachments.single.bytes.toList(), m.allRecipients, m.ccAddrs.single.name, m.topHeaders.toList()], [
+        'all bytes.bin', bytes, ['ann@x.example', 'cy@x.example', 'di@x.example'], 'Cy "C"', [('X-Order', '7')], //
+      ]);
+    });
+
     test('A Bcc that is given as a header is one: delivered, and not in the mail', () {
       final m = MailMessage()
         ..from('shop@x.example')

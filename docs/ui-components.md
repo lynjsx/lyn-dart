@@ -110,7 +110,12 @@ unless you name another one, with their source, documents and a demo. **Install*
 - What you install is the commit you looked at, not whatever the branch has by then. `lyn-ui.lock.json` keeps the repository, the commit and a SHA-256 of
   each. Commit that file.
 - It is installed only if your app compiles with it, and an existing file is kept unless you say otherwise.
-- The demo runs in a process of its own, without your `.env`, database and files, in a frame that can't reach Studio.
+- The demo is other people's code. It may import only `dart:async`, `dart:collection`, `dart:convert`, `dart:math` and what renders markup, which is checked before it is
+  compiled. It is compiled and runs in processes of their own, without your `.env`, in the system's sandbox: no connections, no files but its own and Dart's,
+  and nothing to write to while it runs. After 10 seconds, 5 MB of output or 256 MB of memory it is stopped. The frame it is shown in can't reach Studio.
+- The sandbox is `sandbox-exec` on macOS and [bubblewrap](https://github.com/containers/bubblewrap) (`/usr/bin/bwrap`, package `bubblewrap`) on Linux. **Without one no demo runs**, on Windows never, and
+  Studio says why; you can still read the sources and install. Ubuntu 24.04 also keeps ordinary users from the namespaces that bubblewrap needs, until
+  `kernel.apparmor_restrict_unprivileged_userns` is 0. On macOS a demo could still see the names and sizes of files, and which programs run; on Linux it can't.
 - A component runs on your server with all rights of your app. Read its source before you install it.
 
 ## Sharing components

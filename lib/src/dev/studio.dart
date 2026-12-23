@@ -62,7 +62,7 @@ class LynStudio {
   final List<String> Function()? globalMiddlewareNames;
   final DiagnosticsProvider? diagnosticsProvider;
   final List<Map<String, dynamic>> Function()? impersonationUsersProvider;
-  final RemoteDemo remoteDemo;
+  RemoteDemo remoteDemo;
   late final StudioActivity activity = StudioActivity(config.root, ActivityStore.chosen?.cacheDir ?? config.cacheDir);
 
   LynStudio({
