@@ -726,6 +726,44 @@ void registerAdminContractTests() {
       }
     });
 
+    test('roles are given and taken one by one, and only those', () async {
+      for (final database in [true, false]) {
+        await withStudio(database: database, (app) async {
+          int role(String name) => Permissions.createRole(name, name, permissions: ['$name.all'])['id'] as int;
+          int group(String name) => Permissions.createUserGroup(name, name)['id'] as int;
+          final (a, b, sales, desk) = (role('a'), role('b'), group('sales'), group('desk'));
+          List<String> of(String user) => Permissions.effectivePermissions(user: {'id': user});
+          for (var twice = 0; twice < 2; twice++) {
+            Permissions.assignRoleToGroup(sales, a);
+            Permissions.assignRoleToGroup(sales, b);
+            Permissions.assignRoleToGroup(desk, a);
+            Permissions.addUserToGroup(sales, 'sam');
+            Permissions.addUserToGroup(sales, 'tom');
+            Permissions.addUserToGroup(desk, 7);
+            Permissions.assignRoleToUser('sam', b);
+            Permissions.assignRoleToUser('eve', a);
+          }
+          if (database) expect([Db.table(Permissions.tableGroupRoles).count(), Db.table(Permissions.tableGroupMembers).count(), Db.table(Permissions.tableUserRoles).count()], [3, 3, 2]);
+          expect([of('sam'), of('tom'), of('7'), of('eve')], [['a.all', 'b.all'], ['a.all', 'b.all'], ['a.all'], ['a.all']]);
+          Permissions.removeRoleFromGroup(sales, b);
+          expect([of('sam'), of('tom'), of('7')], [['a.all', 'b.all'], ['a.all'], ['a.all']]);
+          Permissions.removeUserFromGroup(sales, 'sam');
+          expect([of('sam'), of('tom')], [['b.all'], ['a.all']]);
+          expect([Permissions.deleteRole(a), Permissions.deleteRole(a), of('tom'), of('7'), of('eve')], [true, false, const [], const [], const []]);
+          expect([Permissions.deleteUserGroup(desk), Permissions.deleteUserGroup(desk), [for (final g in Permissions.listUserGroups()) g['slug']]], [true, false, ['sales']]);
+
+          Permissions.saveCustom('x.y');
+          Permissions.setRolePermissions(b, ['x.y', 'z']);
+          expect([Permissions.deleteCustom('X.y'), Permissions.deleteCustom('x.y'), Permissions.rolePermissions(b)], [true, false, ['z']]);
+          if (database) {
+            Db.execute('CREATE TRIGGER no BEFORE INSERT ON ${Permissions.tablePermissions} BEGIN SELECT RAISE(ABORT, \'full\'); END');
+            expectThrows(() => Permissions.saveCustom('new.key'));
+            expect(Permissions.catalog(), const [], 'one that was not stored isn\'t there');
+          }
+        });
+      }
+    });
+
     test('what an earlier role or group left behind belongs to nobody', () async {
       await _withConsole(users: false, (app) async {
         final role = (await app.call('rbac/roles', body: {'name': 'Desk', 'permissions': ['a.b']})).$2['role']['id'] as int;
