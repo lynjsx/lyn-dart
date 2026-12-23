@@ -22,6 +22,7 @@ import 'page_test.dart';
 import 'profiler_test.dart';
 import 'project_config_test.dart';
 import 'harness.dart';
+import 'request_work_test.dart';
 import 'shared_pages_test.dart';
 import 'source_extension_test.dart';
 import 'sql_columns_test.dart';
@@ -61,6 +62,7 @@ Future<void> main() async {
   registerHeaderTests();
   registerSourceExtensionTests();
   registerBatteriesTests();
+  registerRequestWorkTests();
 
   final sw = Stopwatch()..start();
   final (passed, failed) = await runRegisteredTests();

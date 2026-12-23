@@ -51,7 +51,10 @@ class DatabaseSessions implements SessionStore {
   static int get _now => DateTime.now().millisecondsSinceEpoch ~/ 1000;
 
   @override
-  Future<Map<String, dynamic>?> load(String key) async {
+  Future<Map<String, dynamic>?> load(String key) async => loadNow(key);
+
+  /// [load] without waiting: a request reads its session when something asks for it.
+  Map<String, dynamic>? loadNow(String key) {
     final rows = _db.select('SELECT data FROM _lyn_sessions WHERE id = ? AND expires_at > ?', [key, _now]);
     return rows.isEmpty ? null : jsonDecode(rows.first['data'] as String) as Map<String, dynamic>;
   }

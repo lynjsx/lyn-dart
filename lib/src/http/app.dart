@@ -531,7 +531,7 @@ class LynApp {
               navigation: config.navigation,
               layouts: route.layouts,
               csrfToken: Session.csrfToken(),
-              permissions: _permissionsForPage(),
+              permissions: ctx.asksForPermissions(bodyNode.html) ? _permissionsForPage() : null,
               dev: _hmr != null && !Env.isProduction(),
             );
 
@@ -569,8 +569,6 @@ class LynApp {
   /// - Blocks any dotfile path segment EXCEPT `.well-known`
   /// - Verifies resolved canonical path stays inside `public/` (no traversal or escaping symlink)
   LynResponse? _tryServeStatic(String rawPath, bool headOnly) {
-    final pubDir = Directory(config.publicDir);
-    if (!pubDir.existsSync()) return null;
     if (rawPath == '/' || rawPath.contains('\u0000') || rawPath.contains('\\')) return null;
 
     final segments = rawPath.split('/').where((s) => s.isNotEmpty).toList();
@@ -581,9 +579,11 @@ class LynApp {
       if (seg.startsWith('.') && seg != '.well-known') return null;
     }
 
-    final realPub = pubDir.resolveSymbolicLinksSync();
-    final candidate = File('$realPub${Platform.pathSeparator}${segments.join(Platform.pathSeparator)}');
-    if (!candidate.existsSync()) return null;
+    // The one look at the disk that every page and endpoint costs: a file in public/ goes before them, also a new one
+    final path = '${config.publicDir}${Platform.pathSeparator}${segments.join(Platform.pathSeparator)}';
+    if (FileSystemEntity.typeSync(path) != FileSystemEntityType.file) return null;
+    final candidate = File(path);
+    final realPub = Directory(config.publicDir).resolveSymbolicLinksSync();
     final resolved = candidate.resolveSymbolicLinksSync();
     if (!resolved.startsWith('$realPub${Platform.pathSeparator}')) return null;
 

@@ -318,6 +318,8 @@ void registerAlignmentTests() {
       final row = Db.select('SELECT * FROM _lyn_sessions ORDER BY expires_at DESC').first;
       final aged = (jsonDecode(row['data'] as String) as Map)..['_lyn_at'] = 1;
       Db.execute('UPDATE _lyn_sessions SET data = ?, expires_at = expires_at - 5000 WHERE id = ?', [jsonEncode(aged), row['id']]);
+      Session.reset(); // (this process remembers when it wrote that time last)
+      Session.useDefault();
       expect(cookieOf(await visit(id, () {}, headers: {'Cache-Control': 'public, max-age=60'})), null, 'not in an answer that visitors share');
       expect(cookieOf(await visit(id, () {})), id);
       expect(Db.select('SELECT expires_at FROM _lyn_sessions WHERE id = ?', [row['id']]).single, {'expires_at': row['expires_at']});

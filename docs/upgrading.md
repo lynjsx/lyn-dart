@@ -119,6 +119,9 @@ A profile without an id is refused with an error that says so. Before, `person.i
 ## Requests and live events
 
 - A request whose body ends before its `Content-Length`, or before its last chunk, is answered with 400. Before, it was a 500 with a line in the log.
+- `<meta name="lyn-permissions">` is only in pages whose browser code asks for a permission (`isAllowed()`, or `permission` on something that changes). It was in
+  every page, which looked for the tables of roles in the database. A script of your own that reads it needs such a component on the page.
+- What was flashed waits for the next request that asks for the session. Before, any request in between used it up.
 - A page that missed more events than are kept (2,000) still gets the last one of each of its channels.
 
 ## Jobs, schedules and mail

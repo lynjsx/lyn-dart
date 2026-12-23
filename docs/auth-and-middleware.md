@@ -212,7 +212,8 @@ LynNode Bar() {
 ```
 
 `permission="…"` takes the element or component away, `@Permission` shows `fallback` (HTML) instead, and `isAllowed(key)` answers in
-markup, component bodies and server functions. In the browser it uses the list of the user's permissions that each page carries.
+markup, component bodies and server functions. In the browser it uses the list of the user's permissions, which a page
+carries when its browser code asks for one. Other pages don't look for it in the database.
 
 Keys used in `.lynd` files are known to the app as **Permission Objects**. [The admin console](admin.md#roles-and-permission-objects)
 can list them and give them to roles.
@@ -228,7 +229,8 @@ final notice = Session.getFlash('notice');
 print([filter, notice]);
 ```
 
-A session starts when something is kept in it, or a page is shown. Values must be JSON. Signing in changes the session's id.
+A session starts when something is kept in it, or a page is shown. With sessions in the database, an endpoint or a server function that asks for
+neither the session nor the user doesn't read it. Values must be JSON. Signing in changes the session's id.
 
 Where sessions are kept:
 

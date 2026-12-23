@@ -29,6 +29,18 @@ class SessionData {
   /// Whether the store has it under its present id.
   bool _stored = false;
 
+  /// Reads it from the store, as long as nothing has asked for it.
+  void Function()? _read;
+
+  /// Whether the store couldn't be read: then nothing is saved.
+  bool _isLost = false;
+
+  void _open() {
+    final read = _read;
+    _read = null;
+    read?.call();
+  }
+
   SessionData(this.id, this.data) : lastAccess = DateTime.now().toUtc();
 }
 
@@ -52,6 +64,7 @@ class Session {
     if (store == null) _directory = null;
     _isChosen = true;
     _store.clear();
+    _writtenAt.clear();
   }
 
   static bool _isChosen = false;
@@ -125,7 +138,7 @@ class Session {
   static SessionData? _fallback;
 
   static SessionData get current =>
-      (Zone.current[_zoneKey] as SessionData?) ??
+      ((Zone.current[_zoneKey] as SessionData?)?.._open()) ??
       (_fallback ??= _createNew());
 
   static Future<LynResponse> withSession(
@@ -145,6 +158,8 @@ class Session {
     final rawId = request.cookie(cookieName);
     SessionData? existing;
     if (rawId != null && _validId(rawId)) {
+      final known = _store[rawId];
+      if (known != null && _isOver(known)) _store.remove(rawId);
       existing = _store[rawId] ?? _load(rawId);
       if (existing != null) {
         existing.lastAccess = DateTime.now().toUtc();
@@ -193,24 +208,56 @@ class Session {
   }
 
   /// [runForRequest] with a store: each request has a copy of the session, and gives back only the keys it changed, so two
-  /// requests at once don't undo one another.
+  /// requests at once don't undo one another. [DatabaseSessions] are read when something asks for the session, not before.
   static Future<LynResponse> _runShared(SessionStore store, LynRequest request, Future<LynResponse> Function() fn) async {
     final rawId = request.cookie(cookieName);
     final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-    var sess = _createNew();
+    final sess = _createNew();
+    var isDue = false, isAsked = true;
     if (rawId != null && _validId(rawId)) {
-      try {
-        final data = await store.load(sha256Hex(rawId));
-        if (data != null) sess = SessionData(rawId, data).._stored = true;
-      } catch (e, st) {
-        // Not a new session: its cookie would sign the visitor out for good. They are a guest until the store answers again
+      final key = sha256Hex(rawId);
+      void take(Map<String, dynamic>? data) {
+        if (data == null) return;
+        sess
+          ..id = rawId
+          .._stored = true
+          ..data.addAll(data);
+        if (isAsked && _ageFlash(sess)) sess._changed.addAll([_flashKey, _flashOldKey]);
+      }
+
+      // Not a new session: its cookie would sign the visitor out for good. They are a guest until the store answers again
+      void lost(Object e, StackTrace st) {
         ErrorLog.report('Reading a session', e, st);
-        return runZoned(fn, zoneValues: {_zoneKey: sess});
+        sess._isLost = true;
+      }
+
+      if (store.runtimeType == DatabaseSessions) {
+        isDue = now - (_writtenAt[key] ?? 0) > maxLifetimeSeconds ~/ 12;
+        sess._read = () {
+          try {
+            final data = (store as DatabaseSessions).loadNow(key);
+            _noteWritten(key, data == null ? now : (data[_atKey] as num?)?.toInt() ?? 0);
+            take(data);
+          } catch (e, st) {
+            lost(e, st);
+          }
+        };
+      } else {
+        try {
+          take(await store.load(key));
+        } catch (e, st) {
+          lost(e, st);
+        }
       }
     }
-    if (_ageFlash(sess)) sess._changed.addAll([_flashKey, _flashOldKey]);
 
     final response = await runZoned(fn, zoneValues: {_zoneKey: sess});
+    // Nothing asked for the session. It goes on with its use, so when its time is to be written again it is read all the same
+    if (sess._read != null && isDue) {
+      isAsked = false;
+      sess._open();
+    }
+    if (sess._read != null || sess._isLost) return response;
 
     final cacheable = RegExp(r'\bpublic\b|\bs-maxage\b').hasMatch(response.header('cache-control') ?? '');
     try {
@@ -232,6 +279,7 @@ class Session {
           }
         }, maxLifetimeSeconds);
         if (kept == null) return response; // (signed out meanwhile: it stays so)
+        _noteWritten(sha256Hex(sess.id), now);
       } else {
         await store.create(sha256Hex(sess.id), plain, maxLifetimeSeconds);
       }
@@ -279,14 +327,27 @@ class Session {
     return SessionData(id, <String, dynamic>{});
   }
 
+  /// When the time of a session in the database was last written, by its key, as far as this process knows.
+  static final Map<String, int> _writtenAt = {};
+
+  static void _noteWritten(String key, int at) {
+    if (_writtenAt.length >= 10000) _writtenAt.clear();
+    _writtenAt[key] = at;
+  }
+
   static bool _validId(String id) =>
       id.length >= 32 && id.length <= 128 && RegExp(r'^[a-fA-F0-9]+$').hasMatch(id);
 
+  static bool _isOver(SessionData s) => DateTime.now().difference(s.lastAccess).inSeconds > maxLifetimeSeconds;
+
+  static DateTime? _pruned;
+
+  /// Once a minute: with many visitors there are many to look at.
   static void _pruneExpired() {
-    final cutoff = DateTime.now()
-        .toUtc()
-        .subtract(Duration(seconds: maxLifetimeSeconds));
-    _store.removeWhere((_, s) => s.lastAccess.isBefore(cutoff));
+    final now = DateTime.now();
+    if (_pruned != null && now.difference(_pruned!).abs() < const Duration(minutes: 1)) return;
+    _pruned = now;
+    _store.removeWhere((_, s) => _isOver(s));
   }
 
   static String get id => current.id;
@@ -370,5 +431,7 @@ class Session {
     _shared = null;
     _isChosen = false;
     _fallback = null;
+    _pruned = null;
+    _writtenAt.clear();
   }
 }

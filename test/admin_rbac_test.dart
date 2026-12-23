@@ -164,11 +164,14 @@ void registerAdminRbacTests() {
       ErrorLog.handler = (where, error, stack) => errors.add('$where: $error');
       try {
         final app = LynApp(LynConfig.load(dir.path, dev: true))
-          ..registerPage('/', 'Home', (p, r) => LynNode.raw('<p>open</p>'))
+          ..registerPage('/plain', 'Plain', (p, r) => LynNode.raw('<p>plain</p>'))
+          ..registerPage('/', 'Home', (p, r) => ComponentContext.island(LynNode.raw('<p>open</p>'), id: 'i1', component: 'Home', state: const {}, props: const {}, dartHelpers: const ['isAllowed']))
           ..registerPage('/items', 'Items', (p, r) => LynNode.raw('<p>items</p>'), permissions: const [PermissionAnn(key: 'items.view')]);
         Permissions.define('items.view');
         Db.register('default', () => throw StateError('no route to the database'), isDefault: true, dialect: 'mysql');
         final t = AppTester(app)..actingAs({'id': 'u1', 'name': 'Kim'});
+        expect((await t.get('/plain')).status, 200);
+        expect(errors, const <String>[], 'its browser code asks for no permission');
         for (var i = 0; i < 3; i++) {
           final page = await t.get('/');
           expect([page.status, page.body.contains('<p>open</p>')], [200, true], page.body);
