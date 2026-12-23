@@ -42,7 +42,7 @@ The [console](admin.md) has a new page and a new API, the same in every port.
 | Before | Now |
 | --- | --- |
 | Only an app that asked for it had the console | While you develop with `lynd serve`, every app has it at `/_lyn/admin`. In production only with `"admin": true` or `app.admin(…)` |
-| An unreachable database: 500 | 503, and nobody gets in until it is back |
+| An unreachable database: open to you, or 500 | The page answers 403 and the API 503, until it is back. The password from the environment works |
 | While developing, open to you without signing in | The same, unless the database has a `users` table: then an administrator's account signs in, or one click at your own computer. `requireLogin: false` is the old way |
 | Only `@Admin` functions | Also functions and endpoints that look like an administrator's, by name, path or ability. `autoDiscover: false` leaves them out |
 | `builtInLogin: false` answers 403 | It redirects to `/login` |
