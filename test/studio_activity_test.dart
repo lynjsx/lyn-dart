@@ -10,6 +10,7 @@ import 'package:lyn_dart/src/dev/activity_store.dart';
 import 'package:lyn_dart/src/dev/mask.dart';
 import 'fake_servers.dart';
 import 'harness.dart';
+import 'page_test.dart' show pageOf, withApp;
 import 'studio_fixture.dart';
 
 Map<String, dynamic> _named(Map<String, dynamic> answer, String list, String name) =>
@@ -346,6 +347,27 @@ void registerStudioActivityTests() {
           expect(ActivityStore(app.path('.lyn-cache')).mails().length, studio ? 1 : 0);
           await app.app.close();
         }, database: false, studio: studio);
+      }
+    });
+
+    test('A mail that a served app sends is in the list, also where the app keeps its files elsewhere', () async {
+      const api = '''
+@Route('/api/send')
+Future<Dict> sendMail() async {
+  Mailer.use(ArrayMailTransport());
+  await Mailer.send(MailMessage()..from('shop@x.example')..to('ann@x.example')..subject('From the app')..text('hi'));
+  return {'sent': true};
+}
+''';
+      for (final own in [false, true]) {
+        await withApp({'pages/index.lynd': 'LynNode Home() => (<p>hi</p>);', 'api/mail.lynd': api}, (app) async {
+          expectContains(await pageOf(app, '/api/send'), 'true');
+          final store = ActivityStore(app.activityDir ?? app.config.cacheDir);
+          expect([for (final m in store.mails().values) m['subject']], ['From the app']);
+        }, prepare: (app) {
+          if (own) app.activityDir = '${app.config.root}/kept';
+          ActivityStore(app.activityDir ?? app.config.cacheDir).renew(); // as when Studio is open
+        });
       }
     });
 

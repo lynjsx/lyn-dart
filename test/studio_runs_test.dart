@@ -47,12 +47,14 @@ void bootstrap(LynApp app) {
   }, withoutOverlapping: true);
   LynSchedule.call('odd', 'not a cron', () => ran('odd'));
   LynSchedule.call('never', '0 0 31 2 *', () => ran('never'));
+  LynSchedule.call('clears', '0 3 * * *', () => Directory('$root/.lyn-cache').deleteSync(recursive: true));
 }
 ''';
 
 const _tasks = [
   ('tidy', '* * * * *'), ('tidy', '0 3 * * *'), ('throws', '0 3 * * *'), ('says nothing', '0 3 * * *'), ('exits', '@daily'), //
   ('killed', '0 3 * * *'), ('who', '0 3 * * *'), ('slow </b>', '0 3 * * *'), ('odd', 'not a cron'), ('never', '0 0 31 2 *'),
+  ('clears', '0 3 * * *'),
 ];
 
 /// The same tasks as Studio's process knows them, which never runs one.
@@ -186,6 +188,14 @@ void registerStudioRunsTests() {
           await _until(() async => (await _run(app, '7:slow </b>'))['status'] == 'ran', 'it may run again');
           expect(_lines(app, 'slow.txt'), 2);
           expect(Directory(app.path('.lyn-cache/studio/now')).listSync().where((f) => !f.path.endsWith('.lock')).length, 0, 'files of the runs');
+        }));
+
+    test('A task that clears the cache folder: how it ended is gone with it, and that is no error of Studio', () => _app((app) async {
+          for (var i = 0; i < 2; i++) {
+            expect(await _run(app, '10:clears'), {'ok': false, 'status': 'failed', 'durationMs': null, 'error': 'The task ended its process (exit code 0)'});
+          }
+          expect((await _task(app, '10:clears'))['running'], false);
+          expect((await _run(app, '0:tidy'))['status'], 'ran');
         }));
 
     test('An app that doesn\'t start, one that doesn\'t know the task, a command that isn\'t there, no lyn.json, a folder that can\'t be written to', () async {
