@@ -3,7 +3,7 @@
 # total, and fails when a test fails or the total is under the floor given (a whole percent; none: no floor).
 #
 #   dart pub global activate coverage    (once)
-#   tool/coverage.sh 86
+#   tool/coverage.sh 87
 #
 # What runs in another program (the tests that start `lynd` or a compiled app) isn't counted.
 set -uo pipefail

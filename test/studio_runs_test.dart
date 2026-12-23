@@ -2,6 +2,7 @@
 library;
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 import 'package:lyn_dart/lyn_dart.dart';
@@ -139,6 +140,33 @@ void registerStudioRunsTests() {
             }
           }));
     }
+
+    test('The task\'s own process: it answers when the lock is free again, so that the next click runs it', () async {
+      final dir = Directory.systemTemp.createTempSync('lyn_now_');
+      try {
+        final others = <String>[];
+        Future<(bool?, Object?)> run(String name, String id) async {
+          File('${dir.path}/$name.wait').writeAsStringSync('');
+          final ok = await TaskRuns.child(['schedule:run', '--studio=${dir.path}/$name', '--task=$id']);
+          return (ok, jsonDecode(File('${dir.path}/$name.done').readAsStringSync()));
+        }
+
+        LynSchedule.call('a', '* * * * *', () async => others.add('${(await run('inner', '0:a')).$2}'));
+        LynSchedule.call('bad', '* * * * *', () => throw StateError('no'));
+        for (final name in ['first', 'second']) {
+          final (ok, answer) = await run(name, '0:a');
+          expect([ok, (answer as Map)['status'], answer['error']], [true, 'ran', null], name);
+        }
+        expect(others, List.filled(2, '{status: skipped, durationMs: null, error: Not run: it is still running}'));
+        for (final name in ['third', 'fourth']) {
+          expect(await run(name, '1:bad').then((r) => [r.$1, (r.$2 as Map)['status']]), [false, 'failed'], name);
+        }
+        expect(await TaskRuns.child(['schedule:run']), null);
+      } finally {
+        LynSchedule.reset();
+        dir.deleteSync(recursive: true);
+      }
+    });
 
     test('Studio stops waiting before the app has even started: the task runs, once, and isn\'t started again meanwhile', () => _app((app) async {
           TaskRuns.wait = const Duration(milliseconds: 50);
