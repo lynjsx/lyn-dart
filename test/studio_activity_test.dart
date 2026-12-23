@@ -432,7 +432,8 @@ Future<Dict> sendMail() async {
         ..header('bcc', 'one@x.example, "Lee, \\"Bo\\"" <bo@x.example>,, Cy <cy@x.example>');
       expect(m.allRecipients, ['ann@x.example', 'one@x.example', 'bo@x.example', 'cy@x.example']);
       expect([for (final a in m.bccAddrs) a.name], [null, 'Lee, "Bo"', 'Cy']);
-      expectNotContains(m.toMime().toLowerCase(), 'bcc');
+      // (the letters alone may be in a random id)
+      expect(RegExp(r'^\s*bcc\s*:', multiLine: true, caseSensitive: false).hasMatch(m.toMime()), false);
       expectThrows<ArgumentError>(() => MailMessage().header('Bcc', 'nobody'));
     });
   });
