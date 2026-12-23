@@ -14,10 +14,8 @@ import 'dart:typed_data';
 
 abstract final class LocalVisitor {
   /// How the names of the headers end in which proxies pass on the visitor's address (`X-Forwarded-For`,
-  /// `X-Original-Forwarded-For`), in the order in which they are looked at.
-  static const List<String> _addressHeaders = [
-    'forwarded-for', 'x-real-ip', 'cf-connecting-ip', 'true-client-ip', 'x-client-ip', 'x-cluster-client-ip', 'fly-client-ip',
-  ];
+  /// `X-Original-Forwarded-For`, `CF-Connecting-IP`, `Fly-Client-IP`), in the order in which they are looked at.
+  static const List<String> _addressHeaders = ['forwarded-for', 'real-ip', 'connecting-ip', 'client-ip'];
 
   /// [peer] is the address that connected (`LynRequest.remoteAddress`), never one from a header; '' when it isn't known.
   static bool isLocal(String peer, Map<String, String> headers) => isLoopback(peer) && remoteHeader(headers) == null;
@@ -26,6 +24,10 @@ abstract final class LocalVisitor {
   static String? remoteHeader(Map<String, String> headers) {
     // X_Forwarded_For and X.Forwarded.For are X-Forwarded-For to CGI-style servers, so to this too
     final named = [for (final h in headers.entries) (_headerName(h.key), _trimBlanks(h.value))];
+    for (final h in headers.entries) {
+      // No header has a blank in its name: a server made it of a folded line and the header after it
+      if (_trimBlanks(h.value).isNotEmpty && h.key.contains(RegExp(r'\s'))) return _shown(_headerName(h.key), _trimBlanks(h.value));
+    }
     String? host;
     for (final (name, value) in named) {
       if (name == 'host') host ??= hostName(value);
@@ -33,14 +35,14 @@ abstract final class LocalVisitor {
     for (final known in const [..._addressHeaders, 'forwarded', 'x-forwarded-host']) {
       final address = _addressHeaders.contains(known);
       for (final (name, value) in named) {
-        if (name != known && !(address && name.endsWith('-$known'))) continue;
+        if (value.isEmpty || !(address ? name.endsWith(known) : name == known)) continue;
         final remote = switch (known) {
-          'forwarded' => _forwarded(value, 'for').any(_isRemoteHop) || _forwarded(value, 'host').any((h) => _isOtherHost(h, host)),
+          'forwarded' => _isForwardedElsewhere(value, host),
           // A tunnel that asks for localhost here tells the name the visitor used
           'x-forwarded-host' => value.split(',').any((h) => _isOtherHost(h, host)),
           _ => value.split(',').any(_isRemoteHop),
         };
-        if (remote) return '${_title(name)}: ${value.length > 100 ? '${value.substring(0, 100)}...' : value}';
+        if (remote) return _shown(name, value);
       }
     }
     return null;
@@ -98,10 +100,29 @@ abstract final class LocalVisitor {
     return name.isNotEmpty && !isLocalHost(name) && (host == null || hostName(name) != host);
   }
 
-  /// The for= or host= values of a Forwarded header (RFC 7239), each up to the next separator: what follows an address
-  /// (`for=127.0.0.1 for=203.0.113.9`, `for="127.0.0.1"x`) belongs to it, and makes it unreadable.
-  static Iterable<String> _forwarded(String value, String what) =>
-      RegExp('(?:^|[;,])\\s*$what\\s*=\\s*([^;,]*)', caseSensitive: false).allMatches(value).map((m) => m[1]!);
+  /// One `name=value` of a Forwarded header (RFC 7239) with the separators in front of it, or its end.
+  static final RegExp _pair = RegExp(
+    r"""[ \t;,]*(?:([\w!#$%&'*+.^`|~-]+)[ \t]*=[ \t]*("(?:[^"\\]|\\.)*"|[^\s;,"\\]+)[ \t]*(?=[;,]|$)|$)""",
+    dotAll: true,
+  );
+
+  /// Whether a Forwarded header names an address or a host elsewhere, or can't be read from end to end: `for=127.0.0.1 x`,
+  /// or a quote left open, may be what a visitor sent to hide what the proxy added after it.
+  static bool _isForwardedElsewhere(String value, String? host) {
+    for (var at = 0; at < value.length;) {
+      final pair = _pair.matchAsPrefix(value, at);
+      if (pair == null) return true;
+      at = pair.end;
+      final given = (pair[2] ?? '').replaceAllMapped(RegExp(r'\\(.)', dotAll: true), (m) => m[1]!);
+      final elsewhere = switch (pair[1]?.toLowerCase()) {
+        'for' => _bare(given).isEmpty || _isRemoteHop(given),
+        'host' => _isOtherHost(given, host),
+        _ => false,
+      };
+      if (elsewhere) return true;
+    }
+    return false;
+  }
 
   /// Written in full: 127.1, 0177.0.0.1 and 0x7f.0.0.1 are no addresses here, whatever a system makes of them, and nor is
   /// one with a zone (::1%eth0).
@@ -127,6 +148,8 @@ abstract final class LocalVisitor {
 
   /// A header's name with every character other than letters and digits read as `-`, in small letters.
   static String _headerName(String name) => name.toLowerCase().replaceAll(RegExp('[^a-z0-9]'), '-');
+
+  static String _shown(String name, String value) => '${_title(name)}: ${value.length > 100 ? '${value.substring(0, 100)}...' : value}';
 
   static String _title(String name) => name.split('-').map((w) => w.isEmpty ? w : w[0].toUpperCase() + w.substring(1)).join('-');
 }

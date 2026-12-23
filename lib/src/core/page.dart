@@ -115,7 +115,7 @@ class Page {
   /// Validates a redirect target according to H-08 and H-09.
   static String validateRedirectUrl(String url, {bool external = false}) {
     // (a tab too: browsers drop it, and `/<tab>/evil.example` is then //evil.example)
-    if (_hasControlChars(url) || url.contains('\t')) {
+    if (url.contains(RegExp(r'[\x00-\x1f\x7f]'))) {
       throw ArgumentError(
         'Redirect URL cannot contain tabs, CR, LF, NUL or other control characters',
       );
@@ -123,6 +123,10 @@ class Page {
     final trimmed = url.trim();
     if (trimmed.isEmpty) {
       throw ArgumentError('Redirect URL cannot be empty');
+    }
+    // (browsers drop what is in front, so ` //evil.example` is //evil.example: such an address counts as another site's)
+    if (!external && !url.startsWith(trimmed)) {
+      throw ArgumentError('Redirect blocked: "$url" starts with a space. Pass external: true when redirecting off-site.');
     }
     if (!external) {
       // Reject protocol-relative //host, backslash /\host or \\host, or any scheme:
@@ -157,11 +161,5 @@ class Page {
     return trimmed;
   }
 
-  static bool _hasControlChars(String s) {
-    for (var i = 0; i < s.length; i++) {
-      final c = s.codeUnitAt(i);
-      if (c == 0 || c == 10 || c == 13 || (c < 32 && c != 9)) return true;
-    }
-    return false;
-  }
+  static bool _hasControlChars(String s) => s.contains(RegExp(r'[\x00-\x08\x0a-\x1f]'));
 }

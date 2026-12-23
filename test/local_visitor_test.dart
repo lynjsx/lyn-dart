@@ -30,6 +30,21 @@ const Map<String, Map<String, String>> tunnels = {
   'a quote left open, with a sign too many': {'host': 'localhost', 'x-forwarded-for': '"127.0.0.1x'},
   'Forwarded with a second address after a blank': {'host': 'localhost', 'forwarded': 'for=127.0.0.1 for=203.0.113.9'},
   'Forwarded with text after the quotes': {'host': 'localhost', 'forwarded': 'for="127.0.0.1"x'},
+  'Fastly-Client-IP': {'host': 'localhost', 'fastly-client-ip': '203.0.113.9'},
+  'another spelling': {'host': 'localhost', 'x_envoy.connecting_ip': '203.0.113.9'},
+  'a name without a dash in front': {'host': 'localhost', 'Real_IP': '203.0.113.9'},
+  'a name with a blank in it': {'host': 'localhost', 'x-a: 1 x-other': '127.0.0.1'},
+  'Forwarded with a word after the address': {'host': 'localhost', 'forwarded': 'for=127.0.0.1 evil'},
+  'an open quote around the proxy\'s own': {'host': 'localhost', 'forwarded': 'for=127.0.0.1;ext="a, for=203.0.113.9'},
+  'for= after a space': {'host': 'localhost', 'forwarded': 'proto=https for=203.0.113.9'},
+  'for= that is not in front': {'host': 'localhost', 'forwarded': 'proto=https;by=127.0.0.1; for=203.0.113.9'},
+  'for= without an address': {'host': 'localhost', 'forwarded': 'for='},
+  'for= with an empty text': {'host': 'localhost', 'forwarded': 'for=""'},
+  'no pairs': {'host': 'localhost', 'forwarded': '127.0.0.1'},
+  'an escape in the quotes': {'host': 'localhost', 'forwarded': r'for="\203.0.113.9"'},
+  'an open quote in X-Forwarded-For': {'host': 'localhost', 'x-forwarded-for': '"127.0.0.1'},
+  'a quote at its end': {'host': 'localhost', 'x-forwarded-for': '127.0.0.1"'},
+  'an open quote around a name': {'host': 'localhost', 'x-forwarded-host': '"localhost'},
   'more than an address': {'host': 'localhost', 'x-forwarded-for': '127.0.0.1:80 203.0.113.9'},
   'Forwarded': {'host': 'localhost', 'forwarded': 'for=127.0.0.1, for="[2001:db8::7]:4711";proto=https'},
   'FORWARDED': {'host': 'localhost', 'FORWARDED': 'FOR = 203.0.113.9'},
@@ -52,6 +67,11 @@ const Map<String, Map<String, String>> atThisComputer = {
   'a local proxy that says Forwarded': {'host': 'localhost', 'forwarded': 'for="[::1]:4711";proto=http;host=localhost:8080', 'x-real-ip': '::1'},
   'another name of this computer': {'host': '127.0.0.1:8080', 'x-forwarded-host': 'localhost:8080', 'x-forwarded-for': '127.0.0.1'},
   'an empty header': {'host': 'localhost', 'x-forwarded-for': ''},
+  'Forwarded in every way it may be written': {
+    'host': 'localhost',
+    'forwarded': r'ext="a\"b, for=203.0.113.9";FOR = "127.0.0.\1" , ,for=[::1]:80;by=203.0.113.9;',
+  },
+  'quotes in pairs': {'host': 'localhost', 'x-forwarded-for': '"127.0.0.1", "[::1]:80"', 'x-forwarded-host': '"localhost:8080"'},
 };
 
 /// Values that name nothing here, though the start of some does.
@@ -158,6 +178,21 @@ void registerLocalVisitorTests() {
       }
       expectThrows<ArgumentError>(() => Page.validateRedirectUrl('java\tscript:alert(1)', external: true));
       expect(Page.validateRedirectUrl('/orders?page=2'), '/orders?page=2');
+    });
+
+    test('what a browser drops in front of an address makes it another site\'s; a control character is refused in every case', () {
+      for (final to in [' //evil.example', ' /inside', '  ?page=2', '\u00a0/inside', '\ufeff//evil.example', 'http:/evil.example', 'HTTP:evil.example', ' https://evil.example']) {
+        expectThrows<ArgumentError>(() => Page.validateRedirectUrl(to), to);
+        expectThrows<ArgumentError>(() => LynResponse.redirect(to), to);
+      }
+      expect(Page.validateRedirectUrl(' https://partner.example/a', external: true), 'https://partner.example/a');
+      expect(Page.validateRedirectUrl(' /inside', external: true), '/inside');
+      for (final to in ['\x01//evil.example', '/a\x1fb', '/a\x7f', '/a\x00', '/\t/evil.example', 'https://partner.example/\n', '\r/a', '/a\x0b', '/a\x0c']) {
+        for (final external in [false, true]) {
+          expectThrows<ArgumentError>(() => Page.validateRedirectUrl(to, external: external), '${Uri.encodeFull(to)}, external: $external');
+          expectThrows<ArgumentError>(() => LynResponse.redirect(to, external: external), Uri.encodeFull(to));
+        }
+      }
     });
   });
 }
