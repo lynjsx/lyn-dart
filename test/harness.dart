@@ -97,6 +97,7 @@ bool _deepEquals(dynamic a, dynamic b) {
     }
     return true;
   }
+  if (a is Set && b is Set) return a.length == b.length && a.containsAll(b);
   if (a is Map && b is Map) {
     if (a.length != b.length) return false;
     for (final k in a.keys) {

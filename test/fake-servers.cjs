@@ -43,7 +43,7 @@ function redis(args, c) {
       data.set(key, [String(n), data.get(key)?.[1] ?? 0]); return `:${n}\r\n`;
     }
     case 'PSUBSCRIBE': c.follows = key.replace(/\*$/, ''); followers.add(c); return `*3\r\n${bulk('psubscribe')}${bulk(key)}:1\r\n`;
-    case 'LRANGE': return list(lists.get(key) ?? []);
+    case 'LRANGE': return list((lists.get(key) ?? []).slice(args[2])); // (always up to the last)
     case 'EVAL': if (args[2] === '1') { // what the script of sessions does: KEYS the session; ARGV what was read, the new text, seconds
       if (data.get(args[3])?.[0] !== args[4]) return ':0\r\n';
       data.set(args[3], [args[5], Date.now() + args[6] * 1000]);

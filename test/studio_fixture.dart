@@ -4,6 +4,8 @@ library;
 import 'dart:convert';
 import 'dart:io';
 import 'package:lyn_dart/lyn_dart.dart';
+import 'package:lyn_dart/src/dev/activity_store.dart';
+import 'package:lyn_dart/src/dev/task_runs.dart';
 import 'package:lyn_dart/src/ui/remote_registry.dart';
 import 'harness.dart';
 import 'shapes.dart';
@@ -61,6 +63,7 @@ Future<void> withStudio(
     Env.reset();
     LynQueue.reset();
     LynCache.reset();
+    Live.reset();
     File('${dir.path}/lyn.json').writeAsStringSync(jsonEncode({if (database) 'database': 'database/app.sqlite', ...config}));
     files.forEach((path, text) => File('${dir.path}/$path')
       ..parent.createSync(recursive: true)
@@ -80,6 +83,12 @@ Future<void> withStudio(
     AdminRegistry.reset();
     Auth.reset();
     Permissions.reset();
+    ActivityStore.keepIn(null);
+    LynSchedule.reset();
+    TaskRuns.program = null;
+    TaskRuns.wait = const Duration(seconds: 30);
+    Live.reset();
+    Mailer.reset();
     Env.reset();
     if (!Platform.isWindows) Process.runSync('chmod', ['-R', 'u+w', dir.path]);
     dir.deleteSync(recursive: true);

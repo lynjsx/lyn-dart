@@ -39,6 +39,16 @@ class MailAddress {
     return '$clean <$email>';
   }
 
+  /// The addresses of a header: `ann@x.example, "Lee, \"Bo\"" <bo@x.example>`.
+  static List<MailAddress> list(String header) => [
+        for (final m in RegExp(r'(?:"(?:[^"\\]|\\.)*"|[^",])+').allMatches(header))
+          if (m[0]!.trim() case final one when one.isNotEmpty)
+            switch (RegExp(r'^(.*?)\s*<([^<>]*)>$').firstMatch(one)) {
+              null => MailAddress(one),
+              final a => MailAddress(a[2]!.trim(), a[1]!.isEmpty ? null : a[1]!.replaceAllMapped(RegExp(r'^"|"$|\\(.)'), (q) => q[1] ?? '')),
+            },
+      ];
+
   static void _validateEmail(String email) {
     _assertNoControlChars(email, 'email');
     if (email.contains('"') || email.contains(' ') || email.contains(',') ||
@@ -170,12 +180,17 @@ class MailMessage {
     return this;
   }
 
+  /// `Bcc` is what [bcc] does: those addresses get the mail, and nobody sees them in it.
   MailMessage header(String name, String value) {
     if (name.contains(':') || name.contains(' ')) {
       throw ArgumentError('Invalid mail header name "$name" (#17)');
     }
     MailAddress._assertNoControlChars(name, 'header name');
     MailAddress._assertNoControlChars(value, 'header value');
+    if (name.toLowerCase() == 'bcc') {
+      bccAddrs.addAll(MailAddress.list(value));
+      return this;
+    }
     customHeaders[name] = value;
     return this;
   }

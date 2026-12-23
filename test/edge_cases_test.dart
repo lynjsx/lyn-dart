@@ -264,6 +264,7 @@ void registerEdgeCaseTests() {
         Db.connectDriver(db);
         final tables = (await app.get('db/tables'))['tables'] as List;
         expect([for (final t in tables) [t['name'], (t['columns'] as List).length, t['error'] is String]], [['closed', 0, true], ['open', 1, false]]);
+        expect((await app.get('db/rows', query: {'table': 'closed'}, status: 500))['error'], 'permission denied for table closed');
 
         db.asked.clear();
         final read = await app.post('db/query', {'sql': 'SELECT id FROM open'});

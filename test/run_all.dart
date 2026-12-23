@@ -18,6 +18,8 @@ import 'page_test.dart';
 import 'profiler_test.dart';
 import 'project_config_test.dart';
 import 'harness.dart';
+import 'studio_activity_test.dart';
+import 'studio_runs_test.dart';
 import 'studio_test.dart';
 import 'studio_ui_test.dart';
 import 'server_fixes_test.dart';
@@ -42,6 +44,8 @@ Future<void> main() async {
   registerAdminContractTests();
   registerProfilerTests();
   registerStudioUiTests();
+  registerStudioRunsTests();
+  registerStudioActivityTests();
   registerEdgeCaseTests();
 
   final sw = Stopwatch()..start();

@@ -96,6 +96,32 @@ LynNode Counter() {
       expectContains(refused.message, 'This markup stands inside <Card>');
     });
 
+    test('a textarea with a value keeps its text, in a real document too', () async {
+      const page = r'''
+LynNode Index() {
+  var t = state('saved text');
+  var lines = state('\nsecond');
+  var none = state<String?>(null);
+  var n = state(0);
+  var open = state(true);
+  return (<form>
+    <button type="button" id="again" onClick={() { n = n + 1; }}>+</button>
+    <button type="button" id="change" onClick={() { t = 'new'; lines = 'x\r\ny'; }}>change</button>
+    <button type="button" id="hide" onClick={() { open = !open; }}>hide</button>
+    {open ? <b>{n}<textarea class="value" value={t} onInput={(e) { t = e.target.value; }}></textarea><textarea class="lines" value={lines}></textarea>
+      <textarea class="empty" value={none}></textarea><textarea class="both" value={t}>child {n}</textarea></b> : null}
+  </form>);
+}
+''';
+      await withApp({'pages/index.lynd': page}, (app) async {
+        final html = await pageOf(app, '/');
+        expectContains(html, '<textarea class="lines">\n\nsecond</textarea>', 'browsers leave out the first line break');
+        final file = File('${app.config.root}/page.html')..writeAsStringSync(html);
+        final ran = Process.runSync('node', ['test/pages/textarea.js', file.path, BrowserRuntime.resolveDistDir()!]);
+        if (ran.exitCode != 0) throw TestFailure('${ran.stdout}${ran.stderr}');
+      });
+    });
+
     test("a layout's title is for pages without one", () async {
       await withApp(files, (app) async {
         expectContains(await pageOf(app, '/counter'), '<title>Counter</title>');
