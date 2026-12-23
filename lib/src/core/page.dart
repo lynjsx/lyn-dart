@@ -123,6 +123,10 @@ class Page {
     if (trimmed.isEmpty) {
       throw ArgumentError('Redirect URL cannot be empty');
     }
+    if (trimmed.contains('\t')) {
+      // Browsers drop tabs inside an address: '/<tab>/other.example' is '//other.example' to them.
+      throw ArgumentError('Redirect URL cannot contain a tab');
+    }
     if (!external) {
       // Reject protocol-relative //host, backslash /\host or \\host, or any scheme:
       if (trimmed.startsWith('//') ||
