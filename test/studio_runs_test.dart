@@ -366,9 +366,10 @@ void registerStudioRunsTests() {
       for (final (zone, nights) in [
         ('Europe/Berlin', ['2026-03-28 23:00', '2026-10-24 23:00']), ('America/New_York', ['2026-03-07 23:00', '2026-10-31 23:00']), //
         ('Australia/Lord_Howe', ['2026-04-04 23:00', '2026-10-03 23:00']), ('America/Santiago', ['2026-04-04 21:00', '2026-09-05 22:00']), ('Asia/Singapore', ['2026-05-01 23:00']),
+        ('America/Havana', ['2026-03-07 22:00', '2026-10-31 23:00']),
       ]) {
         final res = await Process.run(Platform.resolvedExecutable, ['test/next_run.dart', ...nights], environment: {'TZ': zone});
-        expect('${res.stdout}${res.stderr}'.trim(), '${nights.length * 8 * 22} compared', zone);
+        expect('${res.stdout}${res.stderr}'.trim(), '${nights.length * 9 * 22} compared', zone);
       }
       final watch = Stopwatch()..start();
       expect(CronExpression('0 0 31 2 *').next(DateTime.utc(2026)), null);

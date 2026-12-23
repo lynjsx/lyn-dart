@@ -7,7 +7,7 @@ import 'package:lyn_dart/src/schedule/schedule.dart';
 void main(List<String> args) {
   var compared = 0;
   for (final start in args.map(DateTime.parse)) {
-    for (final line in ['0 0 * * *', '45 1 * * *', '30 2 * * *', '15 2 * * *', '*/7 * * * *', '* * * * *', '15 */2 * * *', '10-20 1,2 * * 0']) {
+    for (final line in ['0 0 * * *', '45 1 * * *', '30 2 * * *', '15 2 * * *', '*/7 * * * *', '* * * * *', '15 */2 * * *', '10-20 1,2 * * 0', '0 0 * * 1']) {
       final cron = CronExpression(line);
       for (var minutes = 0; minutes < 6 * 60; minutes += 17) {
         final from = start.add(Duration(minutes: minutes, seconds: 17, milliseconds: 3));
