@@ -4,6 +4,7 @@ library;
 
 import 'dart:convert';
 import 'dart:io';
+import 'dart:io' as io;
 import 'dart:typed_data';
 import '../config/env.dart';
 import '../core/errors.dart';
@@ -112,15 +113,20 @@ class LynRequest {
     });
     final builder = BytesBuilder(copy: false);
     var total = 0;
-    await for (final chunk in req.cast<List<int>>()) {
-      total += chunk.length;
-      if (total <= maxUploadBytes) {
-        builder.add(chunk);
-      } else if (builder.isNotEmpty) {
-        builder.clear();
+    try {
+      await for (final chunk in req.cast<List<int>>()) {
+        total += chunk.length;
+        if (total <= maxUploadBytes) {
+          builder.add(chunk);
+        } else if (builder.isNotEmpty) {
+          builder.clear();
+        }
+        // Read on for a while: closing the connection on somebody who still sends would lose the answer that says why
+        if (total > 2 * maxUploadBytes) break;
       }
-      // Read on for a while: closing the connection on somebody who still sends would lose the answer that says why
-      if (total > 2 * maxUploadBytes) break;
+    } on io.HttpException {
+      // It ended before its Content-Length or its last chunk. What came may be `amount=1` of `amount=100`
+      throw const HttpException(400, 'The request body ended too early');
     }
     if (total > maxUploadBytes) throw const HttpException(413, 'Payload Too Large');
     final peer = req.connectionInfo?.remoteAddress.address ?? '';

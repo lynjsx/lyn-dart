@@ -29,6 +29,8 @@ Look at the file once: a server whose `.env` had a comment behind `APP_ENV=produ
 - `${NAME}` is the variable by that name. In single quotes it stays as it is.
 - A name of `APP_ENV` or `LYN_ENV` that Lyn doesn't know counts as production, with a warning. `development`, `dev`, `local`, `test` and `testing` are development.
 - A file in UTF-16 is refused, and one in Latin-1 can be read.
+- A `.env` that is there and can't be read stops the app: also one in a folder without access, a folder by that name, and a link to nothing. Before, only a
+  file without read permission did. `Env.isProduction()` says true after such an error, unless a variable of the environment says otherwise.
 
 ## Errors
 
@@ -45,6 +47,7 @@ The [console](admin.md) has a new page and a new API, the same in every port.
 | --- | --- |
 | Only an app that asked for it had the console | While you develop with `lynd serve`, every app has it at `/_lyn/admin`. In production only with `"admin": true` or `app.admin(…)` |
 | An unreachable database: open to you, or 500 | The page answers 403 and the API 503, until it is back. The password from the environment works |
+| A `guard` that throws: 500 | The page answers 403 and the API 503. An `RpcError` of yours is answered as it is |
 | While developing, open to you without signing in | The same, unless the database has a `users` table: then an administrator's account signs in, or one click at your own computer. `requireLogin: false` is the old way |
 | Only `@Admin` functions | Also functions and endpoints that look like an administrator's, by name, path or ability. `autoDiscover: false` leaves them out |
 | `builtInLogin: false` answers 403 | It redirects to `/login` |
@@ -98,6 +101,10 @@ A profile without an id is refused with an error that says so. Before, `person.i
 
 ## Database
 
+- An SQLite file that is replaced while the app runs is opened again at the next statement. Before, the app went on writing to the old file, and what it wrote was
+  lost. A transaction in which that happens fails. When the file is deleted, statements fail until there is one again: `lynd migrate` makes it, the running app
+  doesn't.
+- The app starts while the database of its sessions is away. Visitors are guests until it is back.
 - A transaction inside another one works on SQL Server.
 - `Migrator` throws a `MigrationException` that names the migration; its `error` is the one that was thrown before.
 
@@ -109,8 +116,14 @@ A profile without an id is refused with an error that says so. Before, `person.i
 - A server function called with arguments by name answers 400 when an optional one is missing before one that is given. Before, the later value took the place of the earlier.
 - Arguments by name also reach a function that runs in another [service](microservices.md).
 
-## Schedules and mail
+## Requests and live events
 
+- A request whose body ends before its `Content-Length`, or before its last chunk, is answered with 400. Before, it was a 500 with a line in the log.
+- A page that missed more events than are kept (2,000) still gets the last one of each of its channels.
+
+## Jobs, schedules and mail
+
+- A job whose payload can't be read fails like any other, and is listed with those that failed. Before, it held up every job behind it.
 - The next run of a cron expression in the hour that is skipped or repeated when the clocks change is the next real moment that fits it.
 - A cron expression that can't be read no longer throws where the task is registered. It fails that task when the schedule runs.
 - `LynSchedule.command` fails when its program ends with another status than 0.

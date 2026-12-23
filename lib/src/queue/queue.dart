@@ -60,6 +60,9 @@ class _Job {
   int createdAt;
   int updatedAt;
 
+  /// The payload as the table has it, when it isn't one that Lyn wrote. The job fails then, and those behind it run.
+  final String? unreadable;
+
   _Job({
     required this.id,
     required this.name,
@@ -79,34 +82,49 @@ class _Job {
     this.error,
     required this.createdAt,
     required this.updatedAt,
+    this.unreadable,
   });
 
-  factory _Job.fromRow(Map<String, dynamic> r) => _Job(
-        id: r['job_id'] as String,
-        name: r['name'] as String,
-        queue: r['queue'] as String,
-        payload: Map<String, dynamic>.from(jsonDecode(r['payload'] as String) as Map),
-        priority: (r['priority'] as num).toInt(),
-        uniqueKey: r['unique_key'] as String?,
-        ownerId: r['owner_id'] as String?,
-        attempts: (r['attempts'] as num).toInt(),
-        maxAttempts: (r['max_attempts'] as num).toInt(),
-        status: r['status'] as String,
-        availableAt: (r['available_at'] as num).toInt(),
-        claimedAt: (r['claimed_at'] as num?)?.toInt() ?? 0,
-        progress: (r['progress'] as num).toInt(),
-        message: r['message'] as String? ?? '',
-        result: r['result'] == null ? null : jsonDecode(r['result'] as String),
-        error: r['error'] as String?,
-        createdAt: (r['created_at'] as num?)?.toInt() ?? 0,
-        updatedAt: (r['updated_at'] as num?)?.toInt() ?? 0,
-      );
+  static Object? _decoded(Object? text) {
+    try {
+      return jsonDecode('$text');
+    } on FormatException {
+      return null;
+    }
+  }
+
+  factory _Job.fromRow(Map<String, dynamic> r) {
+    final payload = _decoded(r['payload']);
+    return _Job(
+      id: r['job_id'] as String,
+      name: r['name'] as String,
+      queue: r['queue'] as String,
+      payload: payload is Map<String, dynamic> ? payload : {},
+      unreadable: payload is Map<String, dynamic> ? null : '${r['payload'] ?? ''}',
+      priority: (r['priority'] as num).toInt(),
+      uniqueKey: r['unique_key'] as String?,
+      ownerId: r['owner_id'] as String?,
+      attempts: (r['attempts'] as num).toInt(),
+      maxAttempts: (r['max_attempts'] as num).toInt(),
+      status: r['status'] as String,
+      availableAt: (r['available_at'] as num).toInt(),
+      claimedAt: (r['claimed_at'] as num?)?.toInt() ?? 0,
+      progress: (r['progress'] as num).toInt(),
+      message: r['message'] as String? ?? '',
+      result: r['result'] == null ? null : _decoded(r['result']),
+      error: r['error'] as String?,
+      createdAt: (r['created_at'] as num?)?.toInt() ?? 0,
+      updatedAt: (r['updated_at'] as num?)?.toInt() ?? 0,
+    );
+  }
+
+  String get payloadText => unreadable ?? jsonEncode(payload);
 
   Map<String, dynamic> toRow() => {
         'job_id': id,
         'queue': queue,
         'name': name,
-        'payload': jsonEncode(payload),
+        'payload': payloadText,
         'priority': priority,
         'unique_key': uniqueKey,
         'owner_id': ownerId,
@@ -320,7 +338,7 @@ class LynQueue {
 
   static final Map<String, JobHandler> _handlers = {};
   static _MemoryJobs _memory = _MemoryJobs();
-  static DbConnection? _ready; // the connection whose tables are there
+  static Object? _ready; // the DbConnection.opening whose tables are there
 
   /// What this process has told live pages about a job last, to notice what another process did to it.
   static final Map<String, String> _told = {};
@@ -378,7 +396,7 @@ class LynQueue {
   }
 
   static void ensureTables() {
-    if (!Db.hasConnection || identical(_ready, Db.connection())) return;
+    if (!Db.hasConnection || identical(_ready, Db.connection().opening)) return;
     Schema.create(jobsTable, (t) {
       t.id();
       t.string('job_id', 64).unique();
@@ -421,7 +439,7 @@ class LynQueue {
     });
     add(failedTable, 'exception_class', "VARCHAR(190) NOT NULL DEFAULT ''");
     add(failedTable, 'trace', 'TEXT');
-    _ready = Db.connection();
+    if (!Db.connection().isInTransaction) _ready = Db.connection().opening;
   }
 
   static String dispatch(
@@ -539,6 +557,7 @@ class LynQueue {
     StackTrace trace = StackTrace.empty;
     dynamic result;
     try {
+      if (claimed.unreadable != null) throw const FormatException("The job's payload can't be read: it isn't a JSON object");
       result = await _handlers[claimed.name]!(JobContext(
         id: claimed.id,
         name: claimed.name,
@@ -581,7 +600,7 @@ class LynQueue {
           'job_id': job.id,
           'queue': job.queue,
           'name': job.name,
-          'payload': jsonEncode(job.payload),
+          'payload': job.payloadText,
           'error': job.error,
           'exception_class': '${failure.runtimeType}',
           'trace': '$trace',

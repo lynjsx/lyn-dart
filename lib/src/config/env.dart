@@ -11,15 +11,31 @@ class Env {
   static final Map<String, String> _values = {};
   static String? _loadedPath;
 
+  /// Whether a .env file is there that couldn't be read. It may say that this is production.
+  static bool _isUnreadable = false;
+
+  /// Reads the file [dirOrFile], or the .env in that folder, when there is one. Throws when it is there and can't be read, and
+  /// [isProduction] is true from then on, unless a variable says otherwise: it may be asked after the error, too.
   static void load(String dirOrFile, {bool override = false}) {
     final target = FileSystemEntity.isDirectorySync(dirOrFile)
         ? '$dirOrFile${Platform.pathSeparator}.env'
         : dirOrFile;
     final file = File(target);
-    if (!file.existsSync()) return;
+    final String content;
+    try {
+      content = _decode(file.readAsBytesSync(), target);
+    } on PathNotFoundException {
+      if (!FileSystemEntity.isLinkSync(target)) return;
+      _isUnreadable = true;
+      throw FileSystemException('The .env file is a link to a file that is not there', target);
+    } catch (_) {
+      _isUnreadable = true;
+      rethrow;
+    }
+    _isUnreadable = false;
     _loadedPath = file.absolute.path;
     final given = <String, (String, bool)>{};
-    for (final raw in const LineSplitter().convert(_decode(file.readAsBytesSync(), target))) {
+    for (final raw in const LineSplitter().convert(content)) {
       final line = raw.trim();
       if (line.isEmpty || line.startsWith('#')) continue;
       final clean = line.replaceFirst(RegExp(r'^export[ \t]+'), '');
@@ -93,6 +109,7 @@ class Env {
   static void reset() {
     _values.clear();
     _loadedPath = null;
+    _isUnreadable = false;
   }
 
   /// Every variable there is, those of the .env file first.
@@ -104,10 +121,10 @@ class Env {
 
   /// Whether this is production (H-02): LYN_ENV says it, else APP_ENV, in any case of the letters. A name that isn't one of
   /// `development`, `dev`, `local`, `test` and `testing` counts as production too: a misspelled or unreadable one must not
-  /// open Lyn Studio on a server. Without either variable it is development.
+  /// open Lyn Studio on a server. Without either variable it is development, unless there is a .env file that can't be read.
   static bool isProduction() {
     final name = _stage()?.$2.toLowerCase();
-    return name != null && !_developmentNames.contains(name);
+    return name == null ? _isUnreadable : !_developmentNames.contains(name);
   }
 
   /// What to tell the developer when the app runs as in production only because the name of its environment isn't known.

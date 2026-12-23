@@ -166,6 +166,10 @@ class Live {
   static final List<_ChannelRule> _rules = [];
   static final Set<String> _watchedTables = {};
   static final List<LiveEvent> _events = [];
+
+  /// The newest event of each channel that has none in [_events] any more: a busy channel must not hide that a quiet one changed.
+  static final Map<String, LiveEvent> _older = {};
+
   /// Starts at the time, so it goes on rising over restarts: pages that are open ask for what came after the one they know.
   static int _cursor = DateTime.now().millisecondsSinceEpoch;
   static LiveTransport? _transport;
@@ -395,16 +399,29 @@ class Live {
     if (ev.id > _cursor) _cursor = ev.id;
     _events.add(ev);
     if (_events.length > maxMemoryEvents) {
-      _events.removeRange(0, _events.length - maxMemoryEvents);
+      final end = _events.length - maxMemoryEvents;
+      for (final e in _events.take(end)) {
+        _older
+          ..remove(e.channel) // (so that the map is in the order of the events)
+          ..[e.channel] = e;
+        if (_older.length > maxMemoryEvents) _older.remove(_older.keys.first);
+      }
+      _events.removeRange(0, end);
     }
     _streamController.add(ev);
   }
 
+  /// What happened on [channels] after [sinceCursor]: of the newest [maxMemoryEvents] events all, before them the last one of a
+  /// channel.
   static List<LiveEvent> since(List<String> channels, int sinceCursor) {
     final wanted = channels.toSet();
-    return _events
-        .where((e) => e.id > sinceCursor && wanted.contains(e.channel))
-        .toList();
+    final kept = _events.where((e) => e.id > sinceCursor && wanted.contains(e.channel)).toList();
+    final heard = {for (final e in kept) e.channel};
+    final older = [
+      for (final channel in wanted)
+        if (_older[channel] case final e? when e.id > sinceCursor && !heard.contains(channel)) e,
+    ]..sort((a, b) => a.id.compareTo(b.id));
+    return [...older, ...kept];
   }
 
   /// Handles `/_lyn/live` HTTP poll (with ETag 304) and SSE stream (`?stream=1`).
@@ -534,6 +551,7 @@ class Live {
     final cutoff = DateTime.now().toUtc().subtract(Duration(seconds: olderThanSeconds));
     final before = _events.length;
     _events.removeWhere((e) => e.at.isBefore(cutoff));
+    _older.removeWhere((_, e) => e.at.isBefore(cutoff));
     return before - _events.length;
   }
 
@@ -541,6 +559,7 @@ class Live {
     _rules.clear();
     _watchedTables.clear();
     _events.clear();
+    _older.clear();
     _cursor = DateTime.now().millisecondsSinceEpoch;
     useTransport(null);
     push(maxConnections: 500);

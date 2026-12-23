@@ -6,6 +6,7 @@ import 'alignment_test.dart';
 import 'app_tools_test.dart';
 import 'batteries_e2e_test.dart';
 import 'batteries_test.dart';
+import 'broken_files_test.dart';
 import 'cli_test.dart';
 import 'compiler_test.dart';
 import 'docs_test.dart';
@@ -56,6 +57,7 @@ Future<void> main() async {
   registerStudioActivityTests();
   registerEdgeCaseTests();
   registerErrorDetailsTests();
+  registerBrokenFilesTests();
   registerHeaderTests();
   registerSourceExtensionTests();
   registerBatteriesTests();

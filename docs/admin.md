@@ -240,7 +240,9 @@ A Permission Object is a permission key the app knows, with a label and a catego
 
 A change is stored whole or not at all, and an id that no role or group has is refused (422). While the database can't be reached the console lets nobody
 in, also at your own computer, since only the database tells whether there are accounts: its page answers 403, the API 503, and the terminal or the log has the
-reason. A sign-in that doesn't ask the `users` table goes on: the password from the environment, `authenticate`, `guard`.
+reason. What doesn't ask the database goes on: the password from the environment, and a `guard` or an `authenticate` of yours that needs no table. A `guard` that
+throws lets nobody in, with the same answers. `ability:` needs the database when the ability is a Permission Object, and not when it is a gate in your code.
+Until the database is back, the console shows no roles, and leaves out items whose ability it can't look up.
 
 Roles hold permissions, groups hold roles and users, and a user has the sum. Manage them under Access Control, with the calls above, or
 [from code](auth-and-middleware.md#permissions). With a database they are stored in tables; without one they are gone after a restart.

@@ -37,7 +37,7 @@ abstract class DbDriver {
 }
 
 class SqliteDbDriver implements ForkableDbDriver {
-  final SqliteFfiDatabase _db;
+  SqliteFfiDatabase _db;
   final String path;
 
   SqliteDbDriver(this.path) : _db = SqliteFfiDatabase.open(path);
@@ -45,17 +45,37 @@ class SqliteDbDriver implements ForkableDbDriver {
   @override
   String get dialect => 'sqlite';
 
+  /// The connection, for a statement that begins: a new one when the file was replaced, or couldn't be read before. A file
+  /// that was deleted isn't made again, for an empty database in its place would look like an app without accounts.
+  SqliteFfiDatabase get _current {
+    if (path == ':memory:' || _db.isClosed || _db.isInTransaction || !_db.isBroken && !_db.isMoved) return _db;
+    if (!File(path).existsSync()) throw StateError('The database file $path is gone. Put it back, or make a new one with `lynd migrate`');
+    final next = SqliteFfiDatabase.open(path);
+    _db.close();
+    return _db = next;
+  }
+
+  /// Another one after each time that the file was opened again.
+  Object get opening => _current;
+
+  static final _commit = RegExp(r'^\s*(?:COMMIT|END)\b', caseSensitive: false);
+
   @override
   List<Map<String, dynamic>> select(String sql, [List<dynamic> params = const []]) =>
-      _db.select(sql, params);
+      _current.select(sql, params);
 
   /// See [DbConnection.readOnly].
   ({List<Map<String, dynamic>> rows, int count}) readOnly(String sql, {required int keep, required Duration limit}) =>
-      _db.readOnly(sql, keep: keep, limit: limit);
+      _current.readOnly(sql, keep: keep, limit: limit);
 
   @override
-  int execute(String sql, [List<dynamic> params = const []]) =>
-      _db.execute(sql, params);
+  int execute(String sql, [List<dynamic> params = const []]) {
+    final db = _current;
+    if (_commit.hasMatch(sql) && db.isInTransaction && db.isMoved) {
+      throw StateError('The database file $path was replaced or deleted during a transaction. Nothing of the transaction is stored');
+    }
+    return db.execute(sql, params);
+  }
 
   @override
   int get lastInsertId => _db.lastInsertRowId;
@@ -102,6 +122,12 @@ class DbConnection {
   DbConnection(this.driver, {this.name = 'default'});
 
   String get dialect => driver.dialect;
+
+  /// What code found out about the tables, or made, holds while this is the same object: not when the database file was replaced.
+  Object get opening => switch (driver) { final SqliteDbDriver d => d.opening, _ => driver };
+
+  /// Whether this code is in a transaction, whose end may take back what it made.
+  bool get isInTransaction => _scope != null;
 
   /// (BEGIN alone starts a block of statements in SQL Server.)
   String get _begin => dialect == 'sqlsrv' ? 'BEGIN TRANSACTION' : 'BEGIN';

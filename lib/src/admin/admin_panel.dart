@@ -103,12 +103,23 @@ class _Visit {
   bool get isOwner =>
       open || (admin != null && (admin!['id'] == AdminPanel._envId || admin!['isSuperAdmin'] == true || panel._asksForAdministrator));
 
+  /// Throws [_AccountsUnreachable] when that can't be told, and doesn't ask again in this request.
   bool can(String? ability) {
     if (isOwner) return true;
     if (ability == null) return user != null;
-    if (Auth.can(ability) || Permissions.allowed(ability)) return true;
-    return admin != null && (Auth.can(ability, const [], admin) || Permissions.allowed(ability, user: admin));
+    if (_isUnreachable) throw const _AccountsUnreachable();
+    try {
+      return _AccountsUnreachable.check(() =>
+          Auth.can(ability) ||
+          Permissions.allowed(ability) ||
+          admin != null && (Auth.can(ability, const [], admin) || Permissions.allowed(ability, user: admin)));
+    } on _AccountsUnreachable {
+      _isUnreachable = true;
+      rethrow;
+    }
   }
+
+  bool _isUnreachable = false;
 
   bool get mayManageAll => isOwner || AdminPanel._isAdministrator(user) || can('*') || can('admin');
 }
@@ -270,7 +281,11 @@ class AdminPanel {
   static LynResponse? _only(LynRequest request, List<String> methods) =>
       methods.contains(request.method) ? null : _refused('Method Not Allowed', 405, {'Allow': methods.join(', ')});
 
-  Future<LynResponse> _answer(LynRequest request) => _guarded(() => _route(request));
+  Future<LynResponse> _answer(LynRequest request) => _guarded(request, () => _route(request));
+
+  /// What went wrong, for the developer's own computer; others hear only that something did, as everywhere.
+  static String _detail(LynRequest request, Object error) =>
+      !Env.isProduction() && LocalVisitor.isLocal(request.remoteAddress, request.headers) ? Mask.error(error) : 'Internal Server Error';
 
   Future<LynResponse> _route(LynRequest request) async {
     final refused = _hostError(request) ?? _notLocalError(request);
@@ -312,7 +327,7 @@ class AdminPanel {
     return LynResponse.html(_loginPage(visit));
   }
 
-  static Future<LynResponse> _guarded(FutureOr<LynResponse> Function() act) async {
+  static Future<LynResponse> _guarded(LynRequest request, FutureOr<LynResponse> Function() act) async {
     try {
       return await act();
     } on RpcError catch (e) {
@@ -321,7 +336,7 @@ class AdminPanel {
       return _refused('${e.message}', 422);
     } catch (e, st) {
       ErrorLog.report('Admin Console', e, st);
-      return _refused(Env.isProduction() ? 'Internal Server Error' : Mask.error(e), 500);
+      return _refused(_detail(request, e), 500);
     }
   }
 
@@ -367,7 +382,18 @@ class AdminPanel {
 
     if (guard != null) {
       // Only true lets a request in, and not whatever the guard found
-      return guard!(visit.request) == true ? null : forbidden('Your request was rejected by the configured admin guard.');
+      final Object? answer;
+      try {
+        answer = guard!(visit.request);
+      } on RpcError {
+        rethrow; // (what it says to the visitor)
+      } catch (e, st) {
+        // (it may ask a database that is down)
+        ErrorLog.report('Admin Console, its guard', e, st);
+        const reason = "The app's guard for this console failed, so nobody gets in. The server's terminal or log has the details.";
+        return isApi ? _refused(reason, 503) : _forbidden(reason);
+      }
+      return answer == true ? null : forbidden('Your request was rejected by the configured admin guard.');
     }
     if (ability != null) {
       if (visit.user == null) return signIn();
@@ -643,6 +669,8 @@ class AdminPanel {
     T known<T>(T Function() read, T unknown) {
       try {
         return read();
+      } on _AccountsUnreachable {
+        return unknown; // (it is in the log)
       } catch (e, st) {
         ErrorLog.report('Admin Console, its overview', e, st);
         return unknown;
@@ -759,7 +787,7 @@ class AdminPanel {
     } catch (e, st) {
       Profiler.noteError(e);
       ErrorLog.report('Admin item $id', e, st);
-      return refuse(500, Env.isProduction() ? 'Internal Server Error' : Mask.error(e));
+      return refuse(500, _detail(request, e));
     }
   }
 

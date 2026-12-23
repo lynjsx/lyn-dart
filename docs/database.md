@@ -64,6 +64,9 @@ To choose it in code, call `Db.connect('sqlite:/path/to/file.sqlite')` in the bo
 tests. Use an absolute path (`app.config.root`), because the working directory may be another one. The connection has foreign keys on, waits up to
 5 seconds for a lock, and uses a write-ahead log (WAL) for files.
 
+You may replace the file while the app runs, with a backup for example: the next query opens the new one, and a transaction that was open fails. Move its
+`-wal` and `-shm` files away with the old one. While there is no file, queries fail; the app doesn't make an empty one in its place, `lynd migrate` does.
+
 A second database gets a name: `Db.connect('sqlite:$path', name: 'logs', isDefault: false)`, then `Db.table('events', 'logs')`.
 `Db.register('reports', () => DbConnection(driver), dialect: 'pgsql')` opens it only when something uses it first. The `dialect` lets
 [Studio](studio.md#several-connections) name it before that.
