@@ -398,6 +398,15 @@ void registerStudioUiTests() {
           await _withProgram('echo "bwrap: setting up uid map: Permission denied" >&2; exit 1', (program) async {
             expect(await run(_demo, with_: RemoteDemo(os: 'linux', sandbox: program)), 'refused: ${RemoteDemo.noSandbox} (bwrap: setting up uid map: Permission denied)');
           });
+          // What the processes get of this one's environment
+          await _withProgram('/usr/bin/env', (program) async {
+            final env = {for (final line in LineSplitter.split(await run(_demo, with_: RemoteDemo(os: 'linux', sandbox: program)))) line.split('=').first: line};
+            for (final own in ['PATH', 'USER', 'LYN_DART_HOME', 'TEST_NAME', 'SSH_AUTH_SOCK']) {
+              expectTrue(!env.containsKey(own) || own == 'PATH' && !env[own]!.contains(Platform.environment['PATH'] ?? '-'), '${env[own]}');
+            }
+            expectContains(env['HOME']!, 'lyn-demo-');
+            expectContains(env['TMPDIR']!, 'lyn-demo-');
+          });
           final github = _GitHub({..._library});
           await withStudio((app) async {
             github.answer();
