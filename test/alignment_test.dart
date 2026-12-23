@@ -72,6 +72,42 @@ void registerAlignmentTests() {
       expect(db('orders').count(), 4);
     });
 
+    test('update, delete, increment and decrement refuse limit, offset, join and groupBy', () {
+      orders();
+      Query mine() => db('orders').where('shop', 1);
+      final before = db('orders').orderBy('id').get();
+      final parts = <String, Query Function()>{
+        'limit': () => mine().limit(1),
+        'offset': () => mine().offset(1),
+        'join': () => mine().join('orders', 'orders.id', 'orders.id'),
+        'groupBy': () => mine().groupBy('status'),
+      };
+      final changes = <String, int Function(Query)>{
+        'update': (q) => q.update({'status': 'x'}),
+        'delete': (q) => q.delete(),
+        'increment': (q) => q.increment('total'),
+        'decrement': (q) => q.decrement('total'),
+      };
+      parts.forEach((part, query) => changes.forEach((what, change) {
+            var said = '';
+            try {
+              change(query());
+            } on StateError catch (e) {
+              said = e.message;
+            }
+            expect(said.startsWith("$what() can't follow $part()") && said.contains('whereIn('), true, '$what after $part: $said');
+            expect(db('orders').orderBy('id').get(), before, '$what after $part changed rows');
+          }));
+      // A read leaves no limit behind: the same query can be used for a change
+      final q = mine();
+      q.first();
+      q.paginate(page: 1, perPage: 1);
+      expect(q.get().length, 3);
+      expect(db('orders').whereIn('id', mine().orderBy('id').limit(1).pluck('id')).delete(), 1);
+      expect(q.orderBy('id').delete(), 2);
+      expect(db('orders').pluck('id'), [4]);
+    });
+
     test('live() follows the table when a row can be found by something else than its id', () {
       orders();
       expect(Live.trackReads(() => db('orders').where('id', 1).get()).$2, ['table:orders', 'table:orders:1']);
