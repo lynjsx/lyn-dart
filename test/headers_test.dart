@@ -90,4 +90,76 @@ void registerHeaderTests() {
       dir.deleteSync(recursive: true);
     }
   });
+
+  test('in the browser: no <script> or <base> from data, one broken component alone, fields named like the DOM\'s own, half an emoji, focus', () async {
+    final dir = Directory(Directory.systemTemp.createTempSync('lyn_browser_').resolveSymbolicLinksSync());
+    try {
+      void write(String path, String text) => File('${dir.path}/$path')
+        ..parent.createSync(recursive: true)
+        ..writeAsStringSync(text);
+      write('lyn.json', '{"navigation": "mpa"}'); // (so that no script waits for another file)
+      write('ui/pages/index.lynd', r"""
+String save(String text) => 'saved';
+LynNode Count({String name = '', String more = ''}) {
+  var n = state(0);
+  return <section><div html={more} /><button id={name} onClick={() => n++}>{name} {n}</button></section>;
+}
+LynNode Broken() {
+  var n = state(0);
+  return <button onClick={() => n++}>{n}</button>;
+}
+LynNode Index() {
+  var a = state('');
+  var url = state('/file.pdf');
+  var said = state('');
+  var rows = state(['a', 'b', 'c']);
+  return (
+    <main>
+      <Broken />
+      <Count name="fine" />
+      <Count name="named" more={'<form><input name="closest"><input name="parentElement"></form>'} />
+      <button id="go" onClick={() { a = 'window.ran = true'; url = 'javascript:alert(1)'; rows = ['c', 'b', 'a']; }}>go</button>
+      <button id="cut" onClick={() => said = save('\u{1F600}'.substring(0, 1) + '!')}>{said}</button>
+      {a != '' ? <base href={a} /> : null}
+      {a != '' ? <script>{a}</script> : null}
+      {a != '' ? <p id="shown">{a}</p> : null}
+      <object id="object" data={url}></object>
+      <ul>{rows.map((r) => <li key={r}><input id={'row-' + r} /></li>).toList()}</ul>
+    </main>
+  );
+}
+""");
+      final project = LynProject(LynConfig.load(dir.path));
+      expect(project.compileAll().diagnostics, const []);
+      final String page;
+      try {
+        page = (await project.handle(LynRequest(method: 'GET', rawUri: '/', headers: const {'host': 'localhost'}, remoteAddr: '127.0.0.1'))).body;
+      } finally {
+        project.dispose();
+      }
+      expectContains(page, 'data="/file.pdf"');
+      const start = '__lyn.guard("Broken", () => {\n';
+      expectContains(page, start);
+      final inline = page
+          .replaceFirst(start, "${start}throw new Error('kaput');")
+          .replaceAllMapped(RegExp(r'<script src="[^"]*/(\w+)\.js\?[^"]*"[^>]*></script>'), (m) => '<script>${BrowserRuntime.escapeScriptBody(BrowserRuntime.assetJs(m[1]!))}</script>');
+      write('page.html', inline);
+      if (Directory('node_modules/jsdom').existsSync()) {
+        final r = await Process.run('node', ['test/browser-fixes.mjs', '${dir.path}/page.html']);
+        expect(r.exitCode, 0, '${r.stdout}${r.stderr}');
+      } else {
+        expect(Platform.environment['CI'], null, 'CI has jsdom');
+        print('  (without jsdom: npm ci --ignore-scripts)');
+      }
+    } finally {
+      dir.deleteSync(recursive: true);
+    }
+  });
+
+  test('the address of an <object> is one that runs nothing', () {
+    expect(Html.attribute('data', 'javascript:alert(1)'), ' data="about:blank"');
+    expect(Html.attribute('data', 'data:text/html,<script>'), ' data="about:blank"');
+    expect(Html.attribute('data', '/a.pdf'), ' data="/a.pdf"');
+    expect(Html.attribute('data-x', 'javascript:x'), ' data-x="javascript:x"');
+  });
 }

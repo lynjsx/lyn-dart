@@ -201,7 +201,8 @@ class ComponentContext {
     for (final comp in names) {
       final js = componentJsMap[comp];
       if (js != null && js.isNotEmpty) {
-        sb.write(js);
+        // (each on its own: one that throws is reported by its name, and the others still start)
+        sb.write('__lyn.guard(${LynJson.quote(comp)}, () => {\n$js});\n');
       }
     }
     return sb.toString();

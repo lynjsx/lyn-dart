@@ -16,7 +16,7 @@ class Html {
 
   static const Set<String> urlAttrs = {
     'href', 'xlink:href', 'src', 'action', 'formaction',
-    'poster', 'cite', 'srcset',
+    'poster', 'cite', 'srcset', 'data',
   };
 
   static const Set<String> imageAttrs = {'src', 'poster', 'srcset'};
