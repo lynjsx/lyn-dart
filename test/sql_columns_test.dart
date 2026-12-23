@@ -90,6 +90,7 @@ void registerSqlColumnsTests() {
         ('SELECT * FROM t WHERE (a = ? OR secret = ?) AND NOT (secret = 1 AND a = 2) AND b = ?', 'a secret b'),
         ('SELECT * FROM t WHERE secret IS NOT DISTINCT FROM ? AND SUBSTRING(secret FROM ? FOR 2) = b', 'secret b+secret'),
         ('SELECT * FROM t WHERE ? = (SELECT secret FROM u WHERE id = ? LIMIT 1) AND a = ?::text', 'secret id a'),
+        ('SELECT * FROM t WHERE (SELECT secret FROM u) = ? AND ? = COALESCE(secret, \'\')', 'secret secret'),
         ('SELECT ARRAY[?], b FROM t WHERE secret && ARRAY[?] AND ARRAY[?, 1] = a AND secret = ANY(ARRAY[?])', ' secret a secret'),
         ('UPDATE t SET a = ARRAY[?], secret = ARRAY[b, ?]', 'a secret+b'),
         ('SELECT * FROM t WHERE CASE secret WHEN ? THEN 1 WHEN ? THEN ? ELSE ? END = b', 'b+secret b+secret b b'),

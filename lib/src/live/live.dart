@@ -360,7 +360,9 @@ class Live {
     final now = DateTime.now();
     final ev = LiveEvent(id: max(_cursor + 1, now.millisecondsSinceEpoch), channel: channelName, payload: payload, at: now.toUtc());
     await transport.publish(ev);
-    if (transport is! RedisLiveTransport) _keep(ev);
+    if (transport is RedisLiveTransport) return;
+    // Others may have come while the hub took this one: a page that has read them asks for what is after them
+    _keep(ev.id > _cursor ? ev : LiveEvent(id: _cursor + 1, channel: ev.channel, payload: ev.payload, at: ev.at));
   }
 
   static LiveEvent publish(String channelName, [dynamic payload]) {

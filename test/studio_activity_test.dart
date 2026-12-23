@@ -30,8 +30,9 @@ class Broken<T> implements MailTransport {
 class OwnHub extends LiveTransport {
   final List<LiveEvent> got = [];
   bool isDown = false;
+  Future<void> Function()? takes;
   @override
-  Future<void> publish(LiveEvent event) async => isDown ? throw StateError('no hub at http://app:S3cr/et@1@hub.example') : got.add(event);
+  Future<void> publish(LiveEvent event) async => takes != null ? await takes!() : isDown ? throw StateError('no hub at http://app:S3cr/et@1@hub.example') : got.add(event);
 }
 
 void registerStudioActivityTests() {
@@ -80,6 +81,16 @@ void registerStudioActivityTests() {
           expect((await app.post('live/send', {'channel': 'elsewhere', 'payload': '1'}))['registered'], false);
         }, () => Live.allow('orders')));
 
+    test('Half a surrogate pair is no crash: every answer and event stays readable', () => live((app) async {
+          await app.post('live/send', r'{"channel":"x","payload":"\"a\ud800\""}');
+          await app.post('live/send', r'{"channel":"x","payload":"{\"k\":\"\\udc00\"}"}');
+          expect(_events(await app.get('live')).length, 2);
+          expect((await app.tester.get('/_lyn/live?channels=x&since=0')).status, 200);
+          for (final body in [r'{"id":"\ud800"}', r'{"id":"\udfff:tidy"}']) {
+            await app.refused('schedules/run', body, 404);
+          }
+        }, () => Live.channel('x', (a, b, c) => true)));
+
     test('What can\'t be sent is refused, and nothing is published', () => live((app) async {
           const notJson = '"payload" isn\'t valid JSON';
           for (final (body, status, why) in <(Map<String, Object?>, int, String)>[
@@ -114,6 +125,20 @@ void registerStudioActivityTests() {
           Live.useTransport(hub);
           await app.post('live/send', {'channel': 'x', 'payload': '1'});
           expect([(await app.get('live'))['transport'], hub.got.single.payload, _events(await app.get('live')).length], ['OwnHub', 1, 1]);
+          // While the hub takes one, another comes, which a page reads before the first is there
+          var read = 0;
+          hub.takes = () async {
+            hub.takes = null;
+            Live.publish('x', 'other');
+            await app.post('live/send', {'channel': 'x', 'payload': '"third"'});
+            read = Live.latestCursor();
+          };
+          await app.post('live/send', {'channel': 'x', 'payload': '"slow"'});
+          expect([for (final e in Live.since(['x'], read)) e.payload], ['slow']);
+          expect({for (final e in Live.since(['x'], 0)) e.id}.length, 4);
+          Live.reset();
+          Live.useTransport(hub);
+          await app.post('live/send', {'channel': 'x', 'payload': '1'});
           hub.isDown = true;
           expect(await app.refused('live/send', {'channel': 'x'}, 500), 'no hub at http://••••••••@hub.example');
           expect(_events(await app.get('live')).length, 1);
