@@ -12,6 +12,7 @@ import 'compiler_test.dart';
 import 'docs_test.dart';
 import 'dart_in_browser_test.dart';
 import 'edge_cases_test.dart';
+import 'env_file_test.dart';
 import 'error_details_test.dart';
 import 'flow_test.dart';
 import 'hardening_test.dart';
@@ -44,6 +45,7 @@ Future<void> main() async {
   registerServerFixesTests();
   registerAlignmentTests();
   registerAppToolsTests();
+  registerEnvFileTests();
   registerDocsTests();
   registerLspHostCheckTests();
   registerLocalVisitorTests();

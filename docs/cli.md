@@ -81,6 +81,10 @@ Whole numbers past 9007199254740991, which a browser would round, are texts in t
 **Without `--auth` everyone who can open the app
 can change the rows.** Existing files are kept unless you add `--force`.
 
+**Make pages again that a version before 0.5.2 wrote** (`--force`, with the same fields), or put `.select(['id', 'title', …])` after `Db.table(…)` in their `list…()`
+functions. They send every column of the table to the browser, also a password's hash that the page doesn't show, and change or delete the wrong row when ids are larger than
+9007199254740991.
+
 ## New apps
 
 `lynd new shop` writes `shop/` in the [standard layout](project-structure.md), with every key of `lyn.json`, `.env` (with a fresh `APP_KEY`),
