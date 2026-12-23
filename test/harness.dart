@@ -115,6 +115,14 @@ class TestFailure implements Exception {
   String toString() => message;
 }
 
+/// A port that nothing listens on now. (Other test suites on the same computer may take any fixed one.)
+Future<int> freePort() async {
+  final socket = await ServerSocket.bind('127.0.0.1', 0);
+  final port = socket.port;
+  await socket.close();
+  return port;
+}
+
 Future<(int passed, int failed)> runRegisteredTests() async {
   var passed = 0;
   var failed = 0;
@@ -123,16 +131,28 @@ Future<(int passed, int failed)> runRegisteredTests() async {
   final entries = _queue.where((t) => only.split('|').any(t.name.contains)).toList();
   _queue.clear();
 
-  for (final t in entries) {
+  // The tests' temporary folder: what one leaves in it, because it failed in the middle, goes when all have run
+  final temp = Directory.systemTemp.createTempSync('lyn_tests_');
+  try {
+    await IOOverrides.runZoned(() async {
+      for (final t in entries) {
+        try {
+          await t.body();
+          passed++;
+        } catch (e, st) {
+          failed++;
+          print('  ✗ FAIL: ${t.name}');
+          print('    $e');
+          final frames = st.toString().split('\n').take(4).join('\n    ');
+          print('    $frames');
+        }
+      }
+    }, getSystemTempDirectory: () => temp);
+  } finally {
     try {
-      await t.body();
-      passed++;
-    } catch (e, st) {
-      failed++;
-      print('  ✗ FAIL: ${t.name}');
-      print('    $e');
-      final frames = st.toString().split('\n').take(4).join('\n    ');
-      print('    $frames');
+      temp.deleteSync(recursive: true);
+    } on FileSystemException catch (e) {
+      print('The temporary folder of the tests is still there: $e'); // (a program that is just ending writes to it)
     }
   }
   return (passed, failed);

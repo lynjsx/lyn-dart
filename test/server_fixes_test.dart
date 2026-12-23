@@ -290,10 +290,10 @@ void registerServerFixesTests() {
     List<dynamic> rows() => [for (final r in Db.table('t').orderBy('id').get()) r['who']];
     Future<void> pause([int ms = 30]) => Future.delayed(Duration(milliseconds: ms));
 
-    final file = '${Directory.systemTemp.path}/lyn_tx_$pid.sqlite';
-    for (final dsn in [file, ':memory:']) {
-      test('an asynchronous callback is one transaction, on ${dsn == file ? 'a file' : 'a database in memory'}', () async {
-        await withDb(dsn, () async {
+    String file() => '${Directory.systemTemp.path}/lyn_tx_$pid.sqlite'; // (known when a test runs, see runRegisteredTests)
+    for (final onFile in [true, false]) {
+      test('an asynchronous callback is one transaction, on ${onFile ? 'a file' : 'a database in memory'}', () async {
+        await withDb(onFile ? file() : ':memory:', () async {
           // Committed as a whole, and its value comes back with its type
           final sum = Db.transactionAsync(() async {
             Db.table('t').insert({'who': 'a'});
@@ -347,8 +347,8 @@ void registerServerFixesTests() {
         });
       });
 
-      test('what other requests do meanwhile is not part of it, on ${dsn == file ? 'a file' : 'a database in memory'}', () async {
-        await withDb(dsn, () async {
+      test('what other requests do meanwhile is not part of it, on ${onFile ? 'a file' : 'a database in memory'}', () async {
+        await withDb(onFile ? file() : ':memory:', () async {
           final app = LynApp();
           app.rpc.registerFn('add', (a, n, r) => Db.table('t').insert({'who': 'other'}));
           app.registerEndpoint('/list', 'list', (r) => rows());
@@ -394,13 +394,13 @@ void registerServerFixesTests() {
   });
 
   group('Jobs and schedules', () {
-    final file = '${Directory.systemTemp.path}/lyn_jobs_$pid.sqlite';
+    String file() => '${Directory.systemTemp.path}/lyn_jobs_$pid.sqlite';
     // As another process: nothing in memory, the same database
     void restart(void Function() handlers) {
       Db.disconnectAll();
       LynQueue.reset();
       Live.reset();
-      Db.connect(file);
+      Db.connect(file());
       handlers();
     }
 
@@ -862,7 +862,7 @@ void bootstrap(LynApp app) {
       ]) {
         final dir = Directory.systemTemp.createTempSync('lyn_fixes_');
         _write(dir, files);
-        final served = await Served.start(dir, 8776);
+        final served = await Served.start(dir, await freePort());
         try {
           expect(await served.process.exitCode.timeout(const Duration(seconds: 30)), 1);
           await served.until(line, seconds: 1);
@@ -876,11 +876,11 @@ void bootstrap(LynApp app) {
     test('a port in use ends the command', () async {
       final dir = Directory.systemTemp.createTempSync('lyn_fixes_');
       _write(dir, {'ui/pages/index.lynd': 'LynNode Index() { return (<p>x</p>); }'});
-      final other = await ServerSocket.bind('127.0.0.1', 8776);
-      final served = await Served.start(dir, 8776);
+      final other = await ServerSocket.bind('127.0.0.1', 0);
+      final served = await Served.start(dir, other.port);
       try {
         expect(await served.process.exitCode.timeout(const Duration(seconds: 30)), 1);
-        await served.until("Can't listen on 127.0.0.1:8776", seconds: 1);
+        await served.until("Can't listen on 127.0.0.1:${other.port}", seconds: 1);
       } finally {
         await served.stop();
         await other.close();
@@ -905,7 +905,7 @@ void bootstrap(LynApp app) {
 @Route('/api/say') Dict say() { Live.publish('news', {'n': 1}); return {}; }
 """,
       });
-      final served = await Served.start(dir, 8776);
+      final served = await Served.start(dir, await freePort());
       try {
         await served.until('running at');
         await served.until('in a timer');
@@ -941,7 +941,7 @@ void bootstrap(LynApp app) {
         'ui/pages/index.lynd': page('first'),
       });
       void edit(String path, String code) => File('${dir.path}/$path').writeAsStringSync(code);
-      final served = await Served.start(dir, 8776);
+      final served = await Served.start(dir, await freePort());
       const html = {'accept': 'text/html'};
       try {
         await served.until('running at');
@@ -1012,7 +1012,7 @@ void bootstrap(LynApp app) {
     test('a server that listens by itself streams too', () async {
       final events = StreamController<String>();
       final app = LynApp()..registerEndpoint('/events', 'events', (r) => LynResponse.sse(events.stream));
-      final server = await app.listen(port: 8777);
+      final server = await app.listen(port: 0);
       final client = HttpClient();
       try {
         final res = await (await client.getUrl(Uri.parse('http://127.0.0.1:${server.port}/events'))).close();
@@ -1060,11 +1060,12 @@ LynNode Index() { var r = state(null); return (<button onClick={() { r = charge(
     test('lynd serve --service starts a node that answers signed calls only, and counts their visitors', () async {
       final dir = Directory.systemTemp.createTempSync('lyn_fixes_');
       _write(dir, app);
-      final proc = await Process.start('bin/lynd', ['serve', '--dir', dir.path, '--port', '8776', '--service', 'billing'],
+      final port = await freePort();
+      final proc = await Process.start('bin/lynd', ['serve', '--dir', dir.path, '--port', '$port', '--service', 'billing'],
           environment: {'INTERNAL_SERVICE_KEY': 'k' * 40});
       final client = HttpClient();
       Future<(int, String)> call(Map<String, String> headers, [String fn = 'charge']) async {
-        final req = await client.postUrl(Uri.parse('http://127.0.0.1:8776/_lyn/rpc'));
+        final req = await client.postUrl(Uri.parse('http://127.0.0.1:$port/_lyn/rpc'));
         final all = {..._json, 'x-lyn-rpc': '1', ...headers};
         all.forEach(req.headers.set);
         req.write('{"fn":"$fn","args":[1]}');
@@ -1422,7 +1423,8 @@ void bootstrap(LynApp app) {
       'ui/pages/index.lynd': "LynNode Index() { var n = state(0); return (<main><button onClick={() { n++; }}>{n}</button>{Db.table('notes').first()!['body']}</main>); }",
       'ui/api/a.lynd': "@Route('/api/crash') Dict crash() =>\n  throw StateError('kaput');",
     });
-    final env = {'PATH': '$root/bin:${Platform.environment['PATH']}', 'APP_ENV': 'production', 'PORT': '8777',
+    final port = await freePort();
+    final env = {'PATH': '$root/bin:${Platform.environment['PATH']}', 'APP_ENV': 'production', 'PORT': '$port',
       'APP_KEY': 'k' * 40, 'LYN_ADMIN_PASSWORD': 'secret'};
     Process? server;
     final client = HttpClient();
@@ -1441,7 +1443,7 @@ void bootstrap(LynApp app) {
         await Future<void>.delayed(const Duration(milliseconds: 100));
       }
       Future<(int, String)> get(String path) async {
-        final res = await (await client.getUrl(Uri.parse('http://127.0.0.1:8777$path'))).close();
+        final res = await (await client.getUrl(Uri.parse('http://127.0.0.1:$port$path'))).close();
         return (res.statusCode, await utf8.decodeStream(res));
       }
 
@@ -1618,7 +1620,7 @@ Dict reset(String token) =>
 LynNode Button() { var r = state(''); return (<button onClick={() { r = str(call('x')); }}>go</button>); }
 """,
       });
-      final served = await Served.start(dir, 8776);
+      final served = await Served.start(dir, await freePort());
       try {
         await served.until('running at');
         final (status, page) = await served.get('/order/7?token=QUERYTOKEN');
@@ -1629,7 +1631,7 @@ LynNode Button() { var r = state(''); return (<button onClick={() { r = str(call
         expect((await served.get('/api/reset/PATHTOKEN', {'cookie': 'lyn_session=COOKIESECRET'})).$1, 500);
         await served.until('GET /api/reset/{token}: ');
         await served.until('ui/api/a.lynd:2');
-        final rpc = await served.client.postUrl(Uri.parse('http://127.0.0.1:8776/_lyn/rpc'));
+        final rpc = await served.client.postUrl(Uri.parse('http://127.0.0.1:${served.port}/_lyn/rpc'));
         rpc.headers
           ..set('content-type', 'application/json')
           ..set('x-lyn-rpc', '1');

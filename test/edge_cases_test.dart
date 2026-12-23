@@ -57,13 +57,6 @@ Future<void> _inFolder(Map<String, String> files, Future<void> Function(Director
   }
 }
 
-Future<int> _freePort() async {
-  final socket = await ServerSocket.bind('127.0.0.1', 0);
-  final port = socket.port;
-  await socket.close();
-  return port;
-}
-
 /// An address of this computer that isn't a loopback one: who connects to it is a visitor from the network.
 Future<String?> _networkAddress() async {
   for (final i in await NetworkInterface.list(type: InternetAddressType.IPv4)) {
@@ -100,7 +93,7 @@ void registerEdgeCaseTests() {
   group('lynd serve, from elsewhere', () {
     test('Studio, hot reload, the console and its quick sign-in are for this computer, whatever a tunnel sends', () async {
       await _inFolder(_app, (dir) async {
-        final served = await Served.start(dir, await _freePort(), args: ['--host', '0.0.0.0']);
+        final served = await Served.start(dir, await freePort(), args: ['--host', '0.0.0.0']);
         try {
           await served.until('running at', seconds: 60);
           final here = 'Host: localhost:${served.port}';
@@ -179,7 +172,7 @@ void registerEdgeCaseTests() {
 
     test('a body that is too large gets 413, and the server goes on', () async {
       await _inFolder(_app, (dir) async {
-        final served = await Served.start(dir, await _freePort());
+        final served = await Served.start(dir, await freePort());
         try {
           await served.until('running at', seconds: 60);
           final big = Uint8List(LynRequest.maxUploadBytes + 1); // (one byte more than is taken)
@@ -196,7 +189,7 @@ void registerEdgeCaseTests() {
 
     test('in production there is no Studio, no hot reload and no quick sign-in', () async {
       await _inFolder(_app, (dir) async {
-        final served = await Served.start(dir, await _freePort(), env: {'APP_ENV': 'production', 'APP_KEY': 'k' * 32, 'LYN_ADMIN_PASSWORD': 'correct horse'});
+        final served = await Served.start(dir, await freePort(), env: {'APP_ENV': 'production', 'APP_KEY': 'k' * 32, 'LYN_ADMIN_PASSWORD': 'correct horse'});
         try {
           await served.until('running at', seconds: 60);
           expectNotContains('${served.output}', 'Lyn Studio');
