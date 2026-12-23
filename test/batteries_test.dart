@@ -6,6 +6,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 import 'package:lyn_dart/lyn_dart.dart';
+import 'package:lyn_dart/src/cli/cli.dart';
 import 'harness.dart';
 
 class _Shelf extends Model {
@@ -667,6 +668,112 @@ void registerBatteriesTests() {
       } finally {
         client.close(force: true);
         await server.close(force: true);
+      }
+    });
+
+    test("an app's own tests: what they send arrives as from a browser, and what they expect in vain says what came instead", () async {
+      final app = LynApp()
+        ..registerEndpoint('/form', 'form', (r) {
+          final file = r.file('photo')!;
+          return {'title': r.formFields['title'], 'file': [file.name, file.mimeType, file.size], 'secure': r.isSecure, 'ip': r.clientIp, 'as': r.header('x-as'), 'c': r.cookie('c')};
+        }, methods: const ['POST'])
+        ..registerEndpoint('/text', 'text', (r) => LynResponse.text('got ${r.body}').withCookie(LynCookie(name: 'seen', value: 'a b')), methods: const ['POST'])
+        ..registerEndpoint('/go', 'go', (r) => LynResponse.redirect('/there'));
+      final tester = AppTester(app)
+        ..withHeader('X-As', 'kim')
+        ..withCookie('c', 'x;y')
+        ..fromIp('192.0.2.5')
+        ..overHttps();
+      final sent = await tester.postMultipart('/form', fields: {'title': 'Žluť\r\n--x'}, files: [(field: 'photo', fileName: '../a.png', bytes: utf8.encode('%PDF-1'), contentType: 'image/png')]);
+      expect(jsonDecode(sent.body), {'title': 'Žluť\r\n--x', 'file': ['a.png', 'application/pdf', 6], 'secure': true, 'ip': '192.0.2.5', 'as': 'kim', 'c': 'x;y'});
+      final text = await tester.post('/text', body: 'abc');
+      expect(tester.cookies['seen'], 'a b');
+      final gone = await tester.get('/go');
+      text..assertStatus(200)..assertSee('got abc')..assertDontSee('xyz')..assertHeader('content-type')..assertHeaderMissing('x-none');
+      sent..assertJsonPath('file.2', 6)..assertJsonPath('title', 'Žluť\r\n--x');
+      gone..assertRedirect()..assertRedirect('/there');
+      for (final (wrong, says) in <(void Function(), String)>[
+        (() => text.assertStatus(404), 'got 200'), (() => text.assertRedirect(), 'got 200'), (() => gone.assertRedirect('/here'), '/there'), (() => text.assertSee('xyz'), 'got abc'),
+        (() => text.assertDontSee('abc'), 'abc'), (() => text.assertHeader('x-none'), 'x-none'), (() => text.assertHeader('content-type', 'x'), 'text/plain'),
+        (() => text.assertHeaderMissing('content-type'), 'text/plain'), (() => sent.assertJsonPath('file.9', 1), 'file.9'), (() => sent.assertJsonPath('gone.a', 1), 'gone.a'), (() => sent.assertJsonPath('ip', 1), '192.0.2.5'),
+      ]) {
+        expectContains('${expectThrows<AssertionError>(wrong)}', says);
+      }
+      expect([(await tester.post('/go')).status, (await tester.post('/go')).raw.header('allow'), (await tester.post('/_lyn/health')).status], [405, 'GET', 405]);
+      final slash = await tester.get('/go/?a=1');
+      expect([slash.status, slash.raw.header('location')], [308, '/go?a=1']);
+    });
+
+    test('a job that fails tells the pages nothing but that, its owner sees it, and a later attempt can still succeed', () async {
+      final told = <String?>[];
+      var tries = 0;
+      LynQueue.reset();
+      LynQueue.register('broken', (job) => throw StateError('no route to redis://app:S3cr/et@1@h/0'));
+      LynQueue.register('refused', (job) => throw const RpcError('The file has no rows'));
+      LynQueue.register('shaky', (job) => ++tries == 1 ? throw StateError('once') : 'done');
+      try {
+        for (final name in ['broken', 'refused']) {
+          final id = LynQueue.dispatch(name, const {}, ownerId: '7', maxAttempts: 1);
+          await LynQueue.work();
+          final state = LynQueue.jobProgress(id)!;
+          told.add(state['message'] as String?);
+          expect([state['status'], state['error'], LynQueue.isOwner(id, 7), LynQueue.isOwner(id, 8), LynQueue.isOwner(id, null)], ['failed', state['message'], true, false, false]);
+        }
+        expect(told, ['The job failed', 'The file has no rows']);
+        expect([for (final j in LynQueue.failed()) j['name']].toSet(), {'broken', 'refused'});
+        final id = LynQueue.dispatch('shaky', const {}, maxAttempts: 2);
+        expect([await LynQueue.work(), LynQueue.jobProgress(id)!['status'], await LynQueue.work()], [1, 'pending', 0]);
+        await Future<void>.delayed(const Duration(milliseconds: 2100));
+        LynQueue.start(interval: const Duration(milliseconds: 20));
+        for (var i = 0; i < 100 && LynQueue.jobProgress(id)!['status'] != 'completed'; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+        }
+        expect([LynQueue.jobProgress(id)!['result'], LynQueue.stats()['failed'], tries], ['done', 2, 2]);
+      } finally {
+        LynQueue.stop();
+        LynQueue.reset();
+      }
+    });
+
+    test('commands: help and version, a key pair that signs, and what is no command', () async {
+      Future<(int, String, String)> run(List<String> args) async {
+        final (out, err) = (StringBuffer(), StringBuffer());
+        final code = await LynCli.run(args, out: out, err: err);
+        return (code, '$out', '$err');
+      }
+
+      expectContains((await run(['help'])).$2, 'lynd');
+      expectContains((await run([])).$2, 'serve');
+      expectTrue(RegExp(r'^lyn-dart \d+\.\d+\.\d+ ').hasMatch((await run(['version'])).$2));
+      expectContains((await run(['ui:list'])).$2, 'VirtualList');
+      final (_, keys, _) = await run(['service:keygen', 'web']);
+      final lines = {for (final m in RegExp(r'^(\w+)=(\S+)$', multiLine: true).allMatches(keys)) m[1]!: m[2]!};
+      try {
+        lines.forEach(Env.set);
+        final token = ServiceAuth.issue(callerService: 'web', targetService: 'billing', rawBody: '{}');
+        expect(ServiceAuth.verify(token: token, expectedTargetService: 'billing', rawBody: '{}').callerService, 'web');
+      } finally {
+        Env.reset();
+      }
+      final (code, _, said) = await run(['serv']);
+      expect(code, 1);
+      expectContains(said, 'Unknown command "serv"');
+      final dir = Directory.systemTemp.createTempSync('lyn_cmd_');
+      try {
+        File('${dir.path}/lyn.json').writeAsStringSync('{}');
+        File('${dir.path}/ui/pages/index.lynd')
+          ..parent.createSync(recursive: true)
+          ..writeAsStringSync('LynNode Index() => <p>x</b>;\n');
+        for (final command in ['check', 'build', 'serve', 'schedule:run']) {
+          final (code, _, said) = await run([command, dir.path]);
+          expect(code, 1, command);
+          expectContains(said, 'index.lynd:1:', command);
+        }
+        for (final args in [['--port', 'x'], ['--port', '70000'], ['--split', '--service', 'a']]) {
+          expect((await run(['serve', dir.path, ...args])).$1, 1, '$args');
+        }
+      } finally {
+        dir.deleteSync(recursive: true);
       }
     });
 

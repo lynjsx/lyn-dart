@@ -35,6 +35,8 @@ Look at the file once: a server whose `.env` had a comment behind `APP_ENV=produ
 The error page with source code and stack is for a browser on your own computer. Others get a page without them, also in development. Code that calls
 `DevErrorPage.render` itself must pass the `request`, or everybody gets the plain page.
 
+A page that watches a job gets `The job failed` while developing too, unless the job threw an `RpcError`. The terminal and Studio have the reason.
+
 ## Admin Console
 
 The [console](admin.md) has a new page and a new API, the same in every port.

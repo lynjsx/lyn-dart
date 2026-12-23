@@ -6,7 +6,6 @@ library;
 
 import 'dart:async';
 import 'dart:convert';
-import '../config/env.dart';
 import '../core/crypto.dart';
 import '../core/error_log.dart';
 import '../core/errors.dart';
@@ -147,8 +146,8 @@ class _Job {
         'updatedAt': updatedAt,
       };
 
-  /// What pages may know. The text of an error can hold a path, SQL or a password: production keeps it, unless it was meant
-  /// for the visitor (an [RpcError]).
+  /// What pages may know. The text of an error can hold a path, SQL or a password, so it stays in the log and in Studio, unless it was
+  /// meant for the visitor (an [RpcError]).
   Map<String, dynamic> toProgress() => {
         'id': id,
         'jobId': id,
@@ -576,7 +575,7 @@ class LynQueue {
       job
         ..status = 'failed'
         ..error = '$failure'
-        ..message = failure is RpcError ? failure.message : (Env.isProduction() ? 'The job failed' : '$failure');
+        ..message = failure is RpcError ? failure.message : 'The job failed';
       if (store is _DatabaseJobs) {
         Db.table(failedTable).upsert({
           'job_id': job.id,

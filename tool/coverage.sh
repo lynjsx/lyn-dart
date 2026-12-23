@@ -3,7 +3,7 @@
 # total, and fails when a test fails or the total is under the floor given (a whole percent; none: no floor).
 #
 #   dart pub global activate coverage    (once)
-#   tool/coverage.sh 87
+#   tool/coverage.sh 93
 #
 # The commands that tests start with bin/lynd are counted too (covered_lynd.dart), but not an app that `lynd build --exe` made,
 # nor what an app did before `lynd serve` compiled it again.

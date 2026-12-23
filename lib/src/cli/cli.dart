@@ -275,13 +275,13 @@ class LynCli {
       return 1;
     }
 
+    Env.load(dir); // (APP_ENV and the services' keys may be in the app's .env)
     if (svc != null && svc.isNotEmpty) {
       if (ServiceAuth.hmacSecret() == null && ServiceAuth.configuredPublicKeys().isEmpty) {
         err.writeln('WARNING: --service $svc started without INTERNAL_SERVICE_KEY or LYN_SERVICE_PUBLIC_KEYS; all RPC calls will be refused (finding #10).');
       }
     }
 
-    Env.load(dir); // (APP_ENV may be in the app's .env)
     if (Env.unknownStage != null && node == null) err.writeln('[lyn] ${Env.unknownStage}.');
     var cfg = _config(dir, node == null ? err : StringBuffer(), dev: !Env.isProduction(), admin: enableAdmin ? true : null, studio: !Env.isProduction());
     final port = asked == null ? cfg.port : int.parse(asked);

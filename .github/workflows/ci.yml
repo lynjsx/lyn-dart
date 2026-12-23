@@ -53,11 +53,11 @@ jobs:
         if: matrix.sdk != 'stable'
         run: dart run test/run_all.dart
       # The same tests, with the line coverage of lib/ (tool/coverage.sh): under the floor, the job fails
-      - name: All tests, with the line coverage of lib/ (at least 87%)
+      - name: All tests, with the line coverage of lib/ (at least 93%)
         if: matrix.sdk == 'stable'
         run: |
           dart pub global activate coverage 1.16.2
-          tool/coverage.sh 87
+          tool/coverage.sh 93
       - name: The example apps compile, and their code has no warnings
         run: |
           for ex in site kanban coop roster; do

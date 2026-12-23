@@ -83,7 +83,7 @@ code shares one thread: a job that computes for seconds without `await` holds up
 A job that throws is tried again after 2 seconds, then 4. After the last attempt its status is `failed`, which is written to the terminal and told
 to the pages that watch it. `LynQueue.failed()` lists those, `LynQueue.retry(id)` runs one again, and `LynQueue.forget(id)` drops it.
 
-The page gets the text of the exception as `message`, in production only `The job failed`, because such a text can hold a path or SQL. Throw
+The page gets `The job failed` as `message`, because the text of an exception can hold a path or SQL: that is in the terminal and in [Studio](studio.md). Throw
 `RpcError('The file has no rows')` for a message that the visitor should see.
 
 ### Progress
