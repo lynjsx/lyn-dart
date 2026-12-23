@@ -10,10 +10,13 @@ import 'auth/session.dart';
 import 'cli/app_tasks.dart';
 import 'config/env.dart';
 import 'core/error_log.dart';
+import 'dev/activity_store.dart';
+import 'dev/task_runs.dart';
 import 'http/app.dart';
 import 'http/request.dart';
 import 'http/response.dart';
 import 'runtime/browser_runtime.dart';
+import 'schedule/schedule.dart';
 import 'service/mesh.dart';
 
 Future<void> runLynWorker(List<String> args, SendPort replyTo, LynApp Function(LynConfig) build) async {
@@ -32,6 +35,16 @@ Future<void> runLynWorker(List<String> args, SendPort replyTo, LynApp Function(L
   if (options['replayDir'] is String) ServiceAuth.preventReplay(FileReplayStore(options['replayDir'] as String));
   // Signed in people stay so when the app is compiled again
   if (config.dev) Session.useDirectory('${config.cacheDir}/sessions');
+  final activity = options['activityDir'] as String? ?? config.cacheDir;
+  ActivityStore.keepIn(activity);
+  LynSchedule.defaultLockDirectory = '$activity/schedule';
+  final program = options['program'] as List?;
+  if (program != null) {
+    // This is the dev server
+    TaskRuns.program = program.cast<String>();
+    TaskRuns.environment = {for (final MapEntry(:key, :value) in (options['env'] as Map<String, dynamic>? ?? const {}).entries) key: '$value'};
+    if (config.studio) ActivityStore(activity)..renew()..pruneMails();
+  }
   final app = build(config);
   final inbox = ReceivePort();
   replyTo.send(inbox.sendPort);

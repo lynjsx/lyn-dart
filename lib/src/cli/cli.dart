@@ -7,7 +7,9 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io' hide HttpException;
 import '../../lyn_dart.dart';
+import '../dev/task_runs.dart';
 import 'crud.dart';
+import 'program.dart';
 import 'scaffold.dart';
 import 'split.dart';
 
@@ -304,6 +306,9 @@ class LynCli {
       }
     }
 
+    project
+      ..program = [...thisProgram, 'schedule:run', '--dir=${Directory(dir).absolute.path}']
+      ..activityDir = shared;
     try {
       await project.startWorker();
     } on DartErrors catch (e) {
@@ -378,19 +383,27 @@ class LynCli {
   }
 
   /// Starts the app, without serving it, and runs the command in it.
-  static Future<int> _cmdAppTask(List<String> args, StringSink out, StringSink err) async {
+  static Future<int> _cmdAppTask(List<String> given, StringSink out, StringSink err) async {
+    final args = TaskRuns.withTask(given);
     final project = LynProject(_config(_opt(args, '--dir') ?? Directory.current.path, err, dev: false))..ownBuild();
     final report = project.compileAll();
     if (!report.ok) {
       for (final d in report.diagnostics) {
         err.writeln('${d['file']}:${d['line']}:${d['column']}: ${d['message']}');
       }
+      final first = report.diagnostics.first;
+      TaskRuns.appFailed(args, '${first['file']}:${first['line']}: ${first['message']}');
       return 1;
     }
     try {
       return await project.runTask(args, out: out.writeln, err: err.writeln);
     } on DartErrors catch (e) {
       err.writeln(e);
+      TaskRuns.appFailed(args, e);
+      return 1;
+    } on WorkerStartException catch (e) {
+      err.writeln('The app failed while starting: $e\n${e.stack}');
+      TaskRuns.appFailed(args, e);
       return 1;
     } finally {
       project

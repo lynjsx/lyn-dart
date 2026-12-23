@@ -70,7 +70,8 @@ abstract final class SqlGuard {
   }
 
   /// Runs a statement that [problem] accepted, keeping the first [keep] rows and only counting the rest.
-  static ({List<Map<String, dynamic>> rows, int count}) read(String sql, int keep) => Db.connection().readOnly(sql, keep: keep, limit: limit);
+  static ({List<Map<String, dynamic>> rows, int count}) read(String sql, int keep, [String? connection]) =>
+      Db.connection(connection).readOnly(sql, keep: keep, limit: limit);
 
   static String? _pragmaProblem(List<_Token> given) {
     final tokens = given.length > 1 && given[1].text == '.' ? given.sublist(2) : given; // main.

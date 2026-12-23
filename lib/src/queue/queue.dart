@@ -172,6 +172,9 @@ abstract class _JobStore {
   void save(_Job job);
   void remove(String id);
   List<_Job> list({String? status, int limit = 200});
+
+  /// Those that failed, the last ones first.
+  List<_Job> failed(int limit);
   Map<String, int> counts();
 
   /// How many pending and running jobs each queue has: (queue, status, whether they wait for their time, how many)
@@ -207,6 +210,10 @@ class _MemoryJobs implements _JobStore {
   @override
   List<_Job> list({String? status, int limit = 200}) =>
       jobs.values.toList().reversed.where((j) => status == null || j.status == status).take(limit).toList();
+
+  @override
+  List<_Job> failed(int limit) =>
+      (jobs.values.where((j) => j.status == 'failed').toList()..sort((a, b) => b.updatedAt.compareTo(a.updatedAt))).take(limit).toList();
 
   @override
   Map<String, int> counts() {
@@ -284,6 +291,14 @@ class _DatabaseJobs implements _JobStore {
   }
 
   @override
+  List<_Job> failed(int limit) {
+    final failed = _table.where('status', '=', 'failed').limit(limit);
+    // (a table of an earlier version doesn't say when)
+    final timed = Schema.describe(LynQueue.jobsTable).any((c) => c.name == 'updated_at');
+    return (timed ? failed.orderBy('updated_at', 'DESC') : failed).orderBy('id', 'DESC').get().map(_Job.fromRow).toList();
+  }
+
+  @override
   Map<String, int> counts() => {
         for (final r in Db.select('SELECT status, COUNT(*) AS n FROM ${LynQueue.jobsTable} GROUP BY status')) r['status'] as String: r['n'] as int,
       };
@@ -311,10 +326,23 @@ class LynQueue {
   /// What this process has told live pages about a job last, to notice what another process did to it.
   static final Map<String, String> _told = {};
 
+  static bool _looks = false;
+
   static _JobStore get _store {
     if (!Db.hasConnection) return _memory;
-    ensureTables();
+    if (!_looks) ensureTables();
     return const _DatabaseJobs();
+  }
+
+  /// What [read] finds, without making or changing the tables: they are there, if maybe of an earlier version.
+  static T looking<T>(T Function() read) {
+    final before = _looks;
+    _looks = true;
+    try {
+      return read();
+    } finally {
+      _looks = before;
+    }
   }
 
   static void wireHooks() {
@@ -600,13 +628,17 @@ class LynQueue {
     };
   }
 
+  /// At most [limit] jobs of each of these [states] (null: whatever theirs is), the newest first.
+  static List<Map<String, dynamic>> jobs(List<String>? states, int limit) =>
+      [for (final status in states ?? [null]) ..._store.list(status: status, limit: limit)].take(limit).map((j) => j.toMap()).toList();
+
   static List<Map<String, dynamic>> failed() => _store.list(status: 'failed').map((j) => j.toMap()).toList();
 
   /// The jobs that failed for good, the last ones first, with the class and the trace of what went wrong.
   static List<Map<String, dynamic>> failures([int limit = 50]) {
-    final jobs = _store.list(status: 'failed', limit: limit);
+    final jobs = _store.failed(limit);
     final told = {
-      if (_store is _DatabaseJobs && jobs.isNotEmpty)
+      if (_store is _DatabaseJobs && jobs.isNotEmpty && Schema.hasTable(failedTable))
         for (final r in Db.table(failedTable).whereIn('job_id', [for (final j in jobs) j.id]).get()) r['job_id']: r,
     };
     return [

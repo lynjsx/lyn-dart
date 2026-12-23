@@ -5,6 +5,7 @@ library;
 import 'dart:async';
 import 'dart:convert';
 import '../db/schema.dart';
+import '../dev/task_runs.dart';
 import '../http/app.dart';
 import '../live/live.dart';
 import '../queue/queue.dart';
@@ -61,10 +62,13 @@ Future<int> _run(LynApp app, List<String> args, {required void Function(String l
         return found ? 0 : 1;
       case 'schedule:list':
         for (final t in LynSchedule.list()) {
-          out('${t.cron.expression.padRight(16)} ${t.name}');
+          out('${t.expression.padRight(16)} ${t.name}${t.problem == null ? '' : '  (never: ${t.problem})'}');
         }
         if (LynSchedule.list().isEmpty) out('No scheduled tasks.');
       case 'schedule:run':
+        LynSchedule.stop(); // (the bootstrap file may have started it)
+        final one = await TaskRuns.child(args);
+        if (one != null) return one ? 0 : 1;
         final ran = await LynSchedule.runDue();
         out('Ran ${ran.length} task(s)${ran.isEmpty ? '' : ': ${ran.join(', ')}'}');
         return LynSchedule.lastErrors.isEmpty ? 0 : 1;

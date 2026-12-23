@@ -85,17 +85,21 @@ return text
     ]);
   }
 
-  void _listen(void Function(LiveEvent event, {required bool old}) onEvent) {
-    LiveEvent read(String text) {
-      final m = jsonDecode(text) as Map<String, dynamic>;
-      return LiveEvent(id: m['id'] as int, channel: m['channel'] as String, payload: m['payload'], at: DateTime.parse(m['at'] as String));
-    }
+  static LiveEvent _read(String text) {
+    final m = jsonDecode(text) as Map<String, dynamic>;
+    return LiveEvent(id: m['id'] as int, channel: m['channel'] as String, payload: m['payload'], at: DateTime.parse(m['at'] as String));
+  }
 
+  /// The newest [limit] events that Redis keeps, of every process, oldest first.
+  Future<List<LiveEvent>> recent(int limit) async =>
+      [for (final text in await client.command(['LRANGE', '{$prefix}events', '-$limit', '-1']) as List) _read('$text')];
+
+  void _listen(void Function(LiveEvent event, {required bool old}) onEvent) {
     var last = 0;
     var first = true;
     void take(String text, {bool old = false}) {
       try {
-        final event = read(text);
+        final event = _read(text);
         if (event.id <= last) return;
         last = event.id;
         onEvent(event, old: old);
@@ -256,6 +260,34 @@ class Live {
     _maxStreams = maxConnections;
   }
 
+  /// The names and patterns given to [channel] and [allow], in that order, each once.
+  static List<String> get channels => {for (final r in _rules) r.pattern}.toList();
+
+  /// Whether [name] stands for many channels: it has `*` or `{id}` in it.
+  static bool isPattern(String name) => RegExp(r'\*|\{[^}]*\}').hasMatch(name);
+
+  /// Whether a rule is there for [channelName], whatever it says about a visitor.
+  static bool isRegistered(String channelName) => _rules.any((r) => r.regex.hasMatch(channelName));
+
+  /// Which channels a pattern (or a name) stands for.
+  static bool Function(String channelName) matcher(String pattern) {
+    final rule = _rules.where((r) => r.pattern == pattern).firstOrNull;
+    return rule == null ? (name) => name == pattern : rule.regex.hasMatch;
+  }
+
+  /// How often each channel is followed by a connection of this process that is open.
+  static final Map<String, int> _followed = {};
+  static Map<String, int> get followed => Map.unmodifiable(_followed);
+
+  /// The newest [limit] events that are kept, oldest first: Redis has those of every process, else they are in memory.
+  static Future<List<LiveEvent>> recent(int limit) async {
+    final transport = _transport;
+    if (transport is RedisLiveTransport) return transport.recent(limit);
+    return _events.sublist(max(0, _events.length - limit));
+  }
+
+  static LiveTransport? get transport => _transport;
+
   /// How many pages have a connection open.
   static int get connections => _streams;
 
@@ -315,6 +347,20 @@ class Live {
       if (r.guard(channelName, params, req) == true) return true;
     }
     return false;
+  }
+
+  /// [publish] for who wants to know whether it worked: completes when the event is at the other processes, or fails. A hub
+  /// (Mercure) gets it in the background.
+  static Future<void> publishNow(String channelName, [dynamic payload]) async {
+    final transport = _transport;
+    if (transport == null || transport is MercureLiveTransport) {
+      publish(channelName, payload);
+      return;
+    }
+    final now = DateTime.now();
+    final ev = LiveEvent(id: max(_cursor + 1, now.millisecondsSinceEpoch), channel: channelName, payload: payload, at: now.toUtc());
+    await transport.publish(ev);
+    if (transport is! RedisLiveTransport) _keep(ev);
   }
 
   static LiveEvent publish(String channelName, [dynamic payload]) {
@@ -429,6 +475,10 @@ class Live {
       if (!isOpen) return;
       isOpen = false;
       _streams--;
+      for (final c in channels) {
+        final left = (_followed[c] ?? 0) - 1;
+        left > 0 ? _followed[c] = left : _followed.remove(c);
+      }
       events?.cancel();
       end?.cancel();
       look?.cancel();
@@ -461,6 +511,9 @@ class Live {
       if (_streams >= _maxStreams) return unawaited(out.close());
       isOpen = true;
       _streams++;
+      for (final c in channels) {
+        _followed[c] = (_followed[c] ?? 0) + 1;
+      }
       events = _streamController.stream.listen((ev) {
         if (channels.contains(ev.channel)) send();
       });

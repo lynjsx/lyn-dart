@@ -97,3 +97,12 @@ Object? jsonCell(Object? value) => switch (value) {
     };
 
 Map<String, dynamic> jsonRow(Map<String, dynamic> row) => {for (final e in row.entries) e.key: jsonCell(e.value)};
+
+/// [value] for an answer of Studio or the Admin Console, all the way down: as [jsonCell] has whole numbers past 2^53, and
+/// numbers that JSON has none for as text.
+Object? jsonSafe(Object? value) => switch (value) {
+      Map() => {for (final e in value.entries) '${e.key}': jsonSafe(e.value)},
+      Iterable() => [for (final v in value) jsonSafe(v)],
+      num() => jsonCell(value),
+      _ => value,
+    };

@@ -17,10 +17,11 @@ abstract final class PortInfo {
     'routes.pages', 'routes.endpoints', 'routes.rpc', 'routes.services', 'routes.playground',
     'graph',
     'auth.impersonation', 'auth.matrix', 'auth.global', 'auth.builtin',
-    'db.tables', 'db.sql', 'db.migrations', 'db.queue',
+    'db.tables', 'db.sql', 'db.migrations', 'db.queue', 'db.connections',
+    'activity.live', 'activity.schedules', 'activity.mail',
     'ui.catalog', 'ui.remote', 'ui.crud', 'ui.export', 'ui.install',
     'profiler',
-    'diagnostics',
+    'diagnostics', 'diagnostics.files',
   ];
 
   static const List<String> adminFeatures = ['groups', 'login', 'devLogin', 'rbac', 'rbac.inspect', 'docs', 'csv.import', 'csv.export'];
@@ -50,6 +51,12 @@ abstract final class PortInfo {
         "<code>Db.connect('sqlite:database/app.sqlite')</code> in app/boot.dart.",
     'queueEmpty': "No active or delayed jobs in queue. Dispatch jobs with <code>dispatch('job_name', {...})</code>.",
     'queueProgressEmpty': 'No tracked progress yet. Call <code>job.progress(percent, message)</code> inside a job handler.',
+    'liveEmpty': "No channels. Pages may follow one after <code>Live.channel('orders', (channel, params, request) =&gt; Auth.check())</code> in app/boot.dart.",
+    'liveEventsEmpty': "No events yet. The app sends one with <code>Live.publish('orders', {'id': 1})</code>.",
+    'schedulesEmpty': "No scheduled tasks. Add one with <code>LynSchedule.call('clean-up', '0 3 * * *', () =&gt; cleanUp())</code> in app/boot.dart.",
+    'schedulesNote': 'Due tasks run while <code>lynd schedule:work</code> runs, when cron calls <code>lynd schedule:run</code> every minute, or in the '
+        'server after <code>LynSchedule.start()</code> in app/boot.dart. Times are in the time zone of this computer.',
+    'mailEmpty': 'No mail yet. Mail sent with <code>Mailer.send(message)</code> shows here; queued mail does once <code>lynd queue:work</code> has sent it.',
     'crudAuthLabel': 'Protect with <code>@Auth()</code>',
     'bundlePlaceholder': '{"schema":"lyn-ui/v1","name":"MyCard","source":"LynNode MyCard() { ... }"}',
   };

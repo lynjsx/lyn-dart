@@ -59,6 +59,9 @@ class Env {
     _loadedPath = null;
   }
 
+  /// Every variable there is, those of the .env file first.
+  static Map<String, String> all() => {...Platform.environment, ..._values};
+
   static String? get loadedPath => _loadedPath;
 
   /// Explicit production detection (H-02): LYN_ENV checked first, else APP_ENV.
@@ -102,7 +105,7 @@ class Env {
   static bool isSecretName(String name) => _secretKeyRe.hasMatch(name);
 
   /// The values of variables with such names, for keeping them out of logs.
-  static Iterable<String> secretValues() => {...Platform.environment, ..._values}
+  static Iterable<String> secretValues() => all()
       .entries
       .where((e) => e.value.length >= 8 && isSecretName(e.key))
       .map((e) => e.value);

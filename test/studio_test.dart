@@ -12,21 +12,21 @@ import 'studio_fixture.dart';
 
 /// The files that every Lyn port serves as lyn-php has them. To take over a new version: copy the files, then these.
 const sharedHashes = {
-  'studio.html': '04cc6107cf1c3238d978b1d9bfcdb471a52253e23639d1922503d72c4b33a1e2',
-  'studio-graph.js': '69291bbca5b3c031b65b1c10d7aaad0e07db6b8586d3515fb286b7e72dd87d3c',
-  'admin.html': '9db13d259400e20d6bf354fabc84efa76c0f2383d833af903db3b1ad12124925',
-  'admin-login.html': '6bf88d207a20a44813e0b7640e2326c5bbe7a8d5819b4a17a820387a6501e530',
-  'admin-forbidden.html': 'c0b658c5f8856905640bf945a088e5dd4a6d3075995d7f436e794ab0940e8bcc',
+  'studio.html': '1af507295f019ce5d2013dccbcea52c4df0565350ab44c1b7bfd67b395355c7c',
+  'studio-graph.js': '7fa92d536a4584e9d39c6a51505d993c2cf44e47338fc7f1133c532c4e035125',
+  'admin.html': 'f9b534977f4673dbffa9e72bfd425f4fba7b3fb0e84acf7d586c30bf368269ec',
+  'admin-login.html': '5220f7b6c6574481085bf999c6433bf12d7172de22af5c00d9eecd8f4c4ddc14',
+  'admin-forbidden.html': '0bed1b8ecdfe8ff33415ce8d042afc007ca486075eadeed1a5bd02b8ab32e16a',
 };
 
 String sharedFile(String name) => File('lib/src/dev/ui/$name').readAsStringSync();
 
-const _reads = ['overview', 'routes', 'graph', 'services', 'middlewares', 'impersonation', 'db/tables', 'migrations', 'queue', 'cache', 'profiler', 'ui/catalog', 'diagnostics'];
+const _reads = ['overview', 'routes', 'graph', 'services', 'middlewares', 'impersonation', 'db/connections', 'db/tables', 'migrations', 'queue', 'schedules', 'cache', 'profiler', 'ui/catalog', 'diagnostics'];
 const _mutations = [
   'impersonation/start', 'impersonation/stop', 'env/reveal', 'db/query', 'migrations/run', 'migrations/rollback', 'queue/work', 'queue/retry', //
-  'queue/forget', 'cache/forget', 'cache/flush', 'profiler/clear', 'ui/remote/install', 'ui/add', 'ui/crud', 'ui/export', 'ui/install',
+  'queue/forget', 'live/send', 'schedules/run', 'mail/clear', 'cache/forget', 'cache/flush', 'profiler/clear', 'ui/remote/install', 'ui/add', 'ui/crud', 'ui/export', 'ui/install',
 ];
-const _calls = ['ui/remote', 'ui/remote/preview'];
+const _calls = ['live', 'mail', 'mail/message', 'ui/remote', 'ui/remote/preview'];
 
 /// Names that a table, column or file can have, and a page must take.
 const _oddNames = ['order-items', 'select', 'two words', 'quo"te', "apos'trophe", 'back`tick', 'br]acket', 'größe', '😀', '</script>', 'new\nline', r'back\slash', '%', '1st'];
@@ -111,7 +111,7 @@ void registerStudioTests() {
       for (final key in PortInfo.adminText.keys) {
         expectContains(admin, key);
       }
-      expect([PortInfo.studioFeatures.length, PortInfo.studioFeatures.toSet().length], [24, 24]);
+      expect([PortInfo.studioFeatures.length, PortInfo.studioFeatures.toSet().length], [29, 29]);
     });
 
     test('Studio answers only at names of this computer, and to its own page', () async {
@@ -532,8 +532,9 @@ void registerStudioTests() {
   });
 
   test('Studio contract :: every action has a shape, and none is left untried', () {
-    final named = {..._reads, ..._mutations, 'db/rows', 'ui/remote', 'ui/remote/preview'};
-    expect(Shapes.contract.names.where((n) => !named.contains(n)).toList(), ['schema', 'rbac', 'rbac/permissions', 'rbac/roles', 'rbac/groups', 'rbac/inspect']);
+    final named = {..._reads, ..._mutations, ..._calls, 'db/rows'};
+    // (lyn-dart has no workflows and no traces)
+    expect(Shapes.contract.names.where((n) => !named.contains(n)).toList(), ['workflows', 'workflows/run', 'traces', 'traces/trace', 'traces/clear', 'schema', 'rbac', 'rbac/permissions', 'rbac/roles', 'rbac/groups', 'rbac/inspect']);
   });
 }
 

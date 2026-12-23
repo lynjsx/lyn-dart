@@ -8,6 +8,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 import '../core/crypto.dart';
+import '../dev/activity_store.dart';
 import '../http/outbound.dart';
 import '../queue/queue.dart';
 import '../runtime/lyn_node.dart';
@@ -109,6 +110,13 @@ class MailMessage {
   String? textBody;
   final Map<String, String> customHeaders = {};
   final List<MailAttachment> attachments = [];
+
+  /// The headers that [toMime] made last, besides those of the addresses and the subject.
+  List<(String, String)>? _written;
+
+  /// What a mail client would show under "all headers": those of the message as it was handed over, or what the app set where
+  /// the mailer makes none.
+  Iterable<(String, String)> get topHeaders => _written ?? customHeaders.entries.map((h) => (h.key, h.value));
 
   MailMessage();
 
@@ -248,10 +256,16 @@ class MailMessage {
     if (replyToAddr != null) sb.write('Reply-To: ${replyToAddr!.format()}\r\n');
     sb.write('Subject: ${_encodedWords(subjectLine)}\r\n');
     final own = customHeaders.keys.map((k) => k.toLowerCase()).toSet();
-    if (!own.contains('date')) sb.write('Date: ${HttpDate.format(DateTime.now().toUtc()).replaceFirst('GMT', '+0000')}\r\n');
-    if (!own.contains('message-id')) sb.write('Message-ID: <${randomHex(16)}@${fromAddr?.email.split('@').last ?? 'localhost'}>\r\n');
-    sb.write('MIME-Version: 1.0\r\n');
-    customHeaders.forEach((k, v) => sb.write('$k: $v\r\n'));
+    final written = [
+      if (!own.contains('date')) ('Date', HttpDate.format(DateTime.now().toUtc()).replaceFirst('GMT', '+0000')),
+      if (!own.contains('message-id')) ('Message-ID', '<${randomHex(16)}@${fromAddr?.email.split('@').last ?? 'localhost'}>'),
+      ('MIME-Version', '1.0'),
+      for (final h in customHeaders.entries) (h.key, h.value),
+    ];
+    _written = written;
+    for (final (name, value) in written) {
+      sb.write('$name: $value\r\n');
+    }
 
     String part(String type, String text) =>
         'Content-Type: $type; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n${_base64Lines(utf8.encode(text))}\r\n';
@@ -634,7 +648,33 @@ class Mailer {
 
   static List<MailMessage> get sent => _faked?.messages ?? const [];
 
-  static Future<void> send(MailMessage message) => _transport.send(message);
+  /// Hands [message] to the transport. While developing, Lyn Studio keeps a copy (see its Sent Mail page).
+  static Future<void> send(MailMessage message) async {
+    final transport = _transport;
+    final at = DateTime.now();
+    message._written = null;
+    void keep(String status, [Object? error]) {
+      if (identical(transport, _faked)) return; // (a test asked for it)
+      ActivityStore.keeping?.addMail(message, transport: _nameOf(transport), status: status, at: at, error: error);
+    }
+
+    try {
+      await transport.send(message);
+    } catch (e) {
+      keep('failed', e);
+      rethrow;
+    }
+    // A mail that only lies in a file or in memory reaches nobody
+    keep(transport is LogMailTransport || transport is ArrayMailTransport ? 'logged' : 'sent');
+  }
+
+  static String _nameOf(MailTransport transport) => switch (transport) {
+        SmtpTransport() => 'smtp',
+        LogMailTransport() => 'log',
+        ArrayMailTransport() => 'memory',
+        HttpApiMailTransport(:final driver) => const {'resend', 'postmark', 'mailgun'}.contains(driver.toLowerCase()) ? driver.toLowerCase() : 'http',
+        _ => '${transport.runtimeType}'.replaceFirst(RegExp('<.*'), ''),
+      };
 
   static const String _job = '_lyn_mail_send';
 

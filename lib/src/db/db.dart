@@ -103,6 +103,9 @@ class DbConnection {
 
   String get dialect => driver.dialect;
 
+  /// (BEGIN alone starts a block of statements in SQL Server.)
+  String get _begin => dialect == 'sqlsrv' ? 'BEGIN TRANSACTION' : 'BEGIN';
+
   /// Strict SQL identifier validation & per-dialect quoting (H-22).
   String quoteIdentifier(String raw) {
     final trimmed = raw.trim();
@@ -158,9 +161,10 @@ class DbConnection {
     final target = _target(reads: false);
     final d = target.driver;
     if (d is SqliteDbDriver) return d.readOnly(sql, keep: keep, limit: limit);
-    if (target._txDepth > 0 || !const {'mysql', 'pgsql'}.contains(dialect)) return _first(d.select(sql), keep);
+    if (target._txDepth > 0) return _first(d.select(sql), keep);
+    // (SQL Server has no read-only transaction: what the statement did is undone)
     if (dialect == 'mysql') d.execute('SET TRANSACTION READ ONLY'); // the next one
-    d.execute('BEGIN');
+    d.execute(_begin);
     try {
       if (dialect == 'pgsql') d.execute('SET TRANSACTION READ ONLY');
       return _first(d.select(sql), keep);
@@ -219,7 +223,7 @@ class DbConnection {
     if (scope != null) return scope.target._nested(fn, scope);
     final target = _target(reads: false);
     final own = _TransactionScope(target);
-    target._run(immediate && dialect == 'sqlite' ? 'BEGIN IMMEDIATE' : 'BEGIN');
+    target._run(immediate && dialect == 'sqlite' ? 'BEGIN IMMEDIATE' : _begin);
     _txDepth++;
     final T result;
     try {
@@ -316,7 +320,7 @@ class DbConnection {
       }
       final target = _fork ?? this;
       final scope = _TransactionScope(target);
-      target._run(dialect == 'sqlite' ? 'BEGIN IMMEDIATE' : 'BEGIN');
+      target._run(dialect == 'sqlite' ? 'BEGIN IMMEDIATE' : _begin);
       target._txDepth++;
       _awaiting = scope;
       final T result;
@@ -366,6 +370,7 @@ class Db {
   static final RegExp _identRe = RegExp(r'^[A-Za-z_][A-Za-z0-9_]*$');
   static final Map<String, DbConnection> _connections = {};
   static final Map<String, DbConnection Function()> _factories = {};
+  static final Map<String, String> _dialects = {};
   static String _defaultName = 'default';
 
   /// The file of [useDefault], until a connection by that name is made.
@@ -378,12 +383,16 @@ class Db {
 
   static bool validIdentifier(String s) => _identRe.hasMatch(s);
 
+  /// A connection that [factory] opens when something uses it first. [dialect] (`sqlite`, `mysql`, `pgsql`, `sqlsrv`) is for
+  /// Lyn Studio, which names it without opening the connection.
   static void register(
     String name,
     DbConnection Function() factory, {
     bool isDefault = false,
+    String? dialect,
   }) {
     _factories[name] = factory;
+    dialect == null ? _dialects.remove(name) : _dialects[name] = dialect;
     if (isDefault || _connections.isEmpty && _factories.length == 1) {
       _defaultName = name;
     }
@@ -427,6 +436,16 @@ class Db {
 
   static bool get hasConnection =>
       _connections.containsKey(_defaultName) || _factories.containsKey(_defaultName) || (_defaultFile != null && _defaultName == 'default');
+
+  /// The name of the connection that code uses which names none.
+  static String get defaultName => _defaultName;
+
+  /// The names of all connections, the default one first and then as they were registered, each with its dialect. None is
+  /// opened for that: the dialect is null where the app didn't tell it.
+  static Map<String, String?> get connections => {
+        for (final name in {if (hasConnection) _defaultName, ..._factories.keys, ..._connections.keys, if (_defaultFile != null) 'default'})
+          name: _connections[name]?.dialect ?? (_factories.containsKey(name) ? _dialects[name] : 'sqlite'),
+      };
 
   static DbConnection connection([String? name]) {
     final key = name ?? _defaultName;
@@ -538,6 +557,7 @@ class Db {
     }
     _connections.clear();
     _factories.clear();
+    _dialects.clear();
     _defaultFile = null;
     _defaultName = 'default';
   }

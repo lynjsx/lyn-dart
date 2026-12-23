@@ -85,6 +85,12 @@ class LynProject {
 
   /// Where the nodes of one service remember used tokens together.
   String? replayDir;
+
+  /// The command that runs one of the app's tasks, for Run now of Lyn Studio.
+  List<String>? program;
+
+  /// The cache folder where Lyn Studio looks for the app's mails and task runs, when it isn't this process's own.
+  String? activityDir;
   String? lastBundlePath;
 
   /// How the folder of the generated code is named, before a number. A command that runs next to another one has a name of
@@ -1029,6 +1035,8 @@ Future<void> main(List<String> args, SendPort replyTo) => runLynWorker(args, rep
       if (serviceName != null) 'service': serviceName,
       if (extraEnv.isNotEmpty) 'env': extraEnv,
       if (replayDir != null) 'replayDir': replayDir,
+      if (program != null) 'program': program,
+      if (activityDir != null) 'activityDir': activityDir,
       if (BrowserRuntime.resolveDistDir() != null) 'distDir': BrowserRuntime.resolveDistDir(),
     }));
     final old = _worker;

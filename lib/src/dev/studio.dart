@@ -6,13 +6,14 @@
 library;
 
 import 'dart:async';
-import 'dart:io';
+import 'dart:io' hide HttpException;
 import '../auth/auth.dart';
 import '../cache/cache.dart';
 import '../cli/crud.dart';
 import '../compiler/analyzer.dart';
 import '../config/env.dart';
 import '../core/errors.dart';
+import '../core/json_util.dart';
 import '../core/resources.dart';
 import '../db/db.dart';
 import '../db/schema.dart';
@@ -28,10 +29,13 @@ import '../runtime/server_registry.dart';
 import '../service/mesh.dart';
 import '../ui/remote_registry.dart';
 import '../ui/uikit.dart';
+import 'activity_store.dart';
+import 'mask.dart';
 import 'port_info.dart';
 import 'profiler.dart';
 import 'remote_demo.dart';
 import 'sql_guard.dart';
+import 'studio_activity.dart';
 
 typedef StudioGuard = bool Function(LynRequest request);
 typedef DiagnosticsProvider = List<Map<String, dynamic>> Function();
@@ -59,6 +63,7 @@ class LynStudio {
   final DiagnosticsProvider? diagnosticsProvider;
   final List<Map<String, dynamic>> Function()? impersonationUsersProvider;
   final RemoteDemo remoteDemo;
+  late final StudioActivity activity = StudioActivity(config.root, ActivityStore.chosen?.cacheDir ?? config.cacheDir);
 
   LynStudio({
     required this.config,
@@ -82,6 +87,8 @@ class LynStudio {
 
   static LynResponse _refused(String error, [int status = 403, Map<String, String> headers = const {}]) =>
       LynResponse.json({'error': error}, status: status, headers: {..._noStore, ...headers});
+
+  static LynResponse _json(Map<String, dynamic> data) => LynResponse.json(jsonSafe(data), headers: _noStore);
 
   // ---- Guards ----
 
@@ -145,7 +152,7 @@ class LynStudio {
     if (request.header(headerName) != '1') return _refused('Missing $headerName header');
     final site = (request.header('sec-fetch-site') ?? '').trim().toLowerCase();
     if (!const {'', 'same-origin', 'none'}.contains(site)) return _refused('Cross-site requests to Lyn Studio are not allowed');
-    return LynResponse.json(await answer(), headers: _noStore);
+    return _json(await answer());
   }
 
   // ---- Answers ----
@@ -153,6 +160,7 @@ class LynStudio {
   Future<LynResponse> handle(LynRequest request) async {
     final refused = refuseRequest(request);
     if (refused != null) return refused;
+    activity.store.renew(); // Studio is in use: mails and runs are kept for the next day
     final sub = request.path.substring(prefix.length);
     if (sub.isEmpty || sub == '/') {
       return LynResponse.html(pageHtml(), headers: const {..._noStore, 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'no-referrer'});
@@ -161,11 +169,13 @@ class LynStudio {
     try {
       return await _api(sub.substring(5), request);
     } on RpcError catch (e) {
-      return _refused(e.message, e.status); // what is wrong with the request
+      return _refused(Mask.message(e.message), e.status); // what is wrong with the request
+    } on HttpException catch (e) {
+      return _refused(Mask.message(e.message), e.status, e.headers);
     } on ArgumentError catch (e) {
-      return _refused('${e.message}', 400);
+      return _refused(Mask.error(e), 400);
     } catch (e) {
-      return _refused('$e'.replaceFirst(RegExp(r'^(?:Exception|Bad state|FormatException|FileSystemException): '), ''), 500);
+      return _refused(Mask.error(e), 500);
     }
   }
 
@@ -174,7 +184,7 @@ class LynStudio {
       Resources.page('dev/ui/studio.html', {'__STUDIO_GRAPH_JS__': Resources.read('dev/ui/studio-graph.js') ?? ''});
 
   Future<LynResponse> _api(String action, LynRequest request) async {
-    LynResponse json(Map<String, dynamic> data) => LynResponse.json(data, headers: _noStore);
+    const json = _json;
     Future<LynResponse> mutation(Map<String, dynamic> Function(JsonBody body) act) => _requireMutation(request, () => act(JsonBody.of(request)));
     return switch (action) {
       'overview' => json(await _overview()),
@@ -190,19 +200,25 @@ class LynStudio {
         }),
       // A secret's full value: only for Studio's own page, so that no other site can read it
       'env/reveal' => mutation(_reveal),
-      'db/tables' => json(_tables()),
-      'db/rows' => json(_rows(request.query)),
-      'db/query' => mutation(_query),
-      'migrations' => json(Db.hasConnection
-          ? {'connected': true, 'directory': config.migrationsDir, 'migrations': _migrations()}
-          : const {'connected': false, 'migrations': <Object>[]}),
-      'migrations/run' => mutation((_) => {'ok': true, 'applied': _connected(() => migrator?.run() ?? const <String>[]), 'migrations': _migrations()}),
-      'migrations/rollback' =>
-        mutation((_) => {'ok': true, 'rolledBack': _connected(() => migrator?.rollback() ?? const <String>[]), 'migrations': _migrations()}),
+      'db/connections' => json(_connections()),
+      'db/tables' => json(_tables(_chosen(request.query['connection']))),
+      'db/rows' => json(_rows(request.query, _chosen(request.query['connection']))),
+      'db/query' => mutation((body) => _query(body, _chosen(body.text('connection')))),
+      'migrations' => json(_migrationList(_chosen(request.query['connection']))),
+      'migrations/run' => mutation((body) => _migrate(body, 'applied', (m) => m.run())),
+      'migrations/rollback' => mutation((body) => _migrate(body, 'rolledBack', (m) => m.rollback())),
       'queue' => json(_queue()),
       'queue/work' => _requireMutation(request, () => _work(JsonBody.of(request))),
       'queue/retry' => mutation((body) => _failedJobs(body, 'retried', LynQueue.retry, withId: true)),
       'queue/forget' => mutation((body) => _failedJobs(body, 'removed', (id) => LynQueue.forget(id, failed: true))),
+      // These answers hold what the app sent to people: only for Studio's own page
+      'live' => _requireStudioCall(request, activity.live),
+      'live/send' => _requireMutation(request, () => activity.send(JsonBody.of(request))),
+      'schedules' => json(activity.schedules()),
+      'schedules/run' => _requireMutation(request, () => activity.run(JsonBody.of(request))),
+      'mail' when StudioActivity.keepsMail => _requireStudioCall(request, activity.mail),
+      'mail/message' when StudioActivity.keepsMail => _requireStudioCall(request, () => activity.message(request.query['id'] ?? '')),
+      'mail/clear' when StudioActivity.keepsMail => mutation((_) => activity.clearMail()),
       'cache' => json(await _cache()),
       'cache/forget' => _requireMutation(request, () async {
           final key = JsonBody.of(request).text('key');
@@ -236,7 +252,8 @@ class LynStudio {
     };
   }
 
-  static T _connected<T>(T Function() act) => Db.hasConnection ? act() : throw const RpcError('Database is not connected', 400);
+  static T _connected<T>(String? connection, T Function() act) =>
+      connection != null || Db.hasConnection ? act() : throw const RpcError('Database is not connected', 400);
 
   String _relative(String path) => path.startsWith('${config.root}/') ? path.substring(config.root.length + 1) : path;
 
@@ -280,7 +297,7 @@ class LynStudio {
     try {
       tables = Db.hasConnection ? Schema.tables().length : null;
     } catch (_) {
-      // a database that can't be reached: the rest is still worth showing
+      // a database that can't be reached: the rest is still worth showing, and its own pages say what is wrong with it
     }
     return {
       'root': config.root,
@@ -293,7 +310,7 @@ class LynStudio {
       'endpointsCount': router.endpoints.length,
       'serverFunctionsCount': rpcRegistry.all.length,
       'dbConnected': tables != null,
-      'dbDriver': tables == null ? null : Db.connection().dialect,
+      'dbDriver': Db.hasConnection ? Db.connections[Db.defaultName] : null,
       'tablesCount': tables ?? 0,
       'recentRequests': entries.length,
       'recentErrors': entries.where((e) => (e['status'] as int) >= 500 || e['error'] != null).length,
@@ -301,7 +318,7 @@ class LynStudio {
       'refreshMs': refreshMs,
       'env': Env.partlyMasked(),
       'framework': PortInfo.framework(),
-      'features': PortInfo.studioFeatures,
+      'features': [for (final f in PortInfo.studioFeatures) if (f != 'activity.mail' || StudioActivity.keepsMail) f],
       'text': PortInfo.studioText,
     };
   }
@@ -479,47 +496,64 @@ class LynStudio {
 
   // ---- Database ----
 
+  /// The connection that a request chose, null for the app's default. Another one never stands in for one that isn't there.
+  static String? _chosen(String? name) {
+    if (name == null || name.isEmpty || (Db.hasConnection && name == Db.defaultName)) return null;
+    return Db.connections.containsKey(name) ? name : throw RpcError('No connection is called "${Mask.cut(name, 100)}"', 404);
+  }
+
+  static Map<String, dynamic> _connections() => {
+        'default': Db.hasConnection ? Db.defaultName : null,
+        'connections': [for (final c in Db.connections.entries) {'name': c.key, 'driver': c.value}],
+      };
+
   /// Any name a table can have, `order-items` or one with a quote in it: unlike the app's own, it comes from the database.
-  static String _quoted(String name) => switch (Db.connection().dialect) {
+  static String _quoted(String name, String dialect) => switch (dialect) {
         'mysql' => '`${name.replaceAll('`', '``')}`',
         'sqlsrv' => '[${name.replaceAll(']', ']]')}]',
         _ => '"${name.replaceAll('"', '""')}"',
       };
 
-  static int _count(String table) => (Db.select('SELECT COUNT(*) AS n FROM ${_quoted(table)}').first['n'] as num).toInt();
+  static int _count(DbConnection db, String table) =>
+      (db.select('SELECT COUNT(*) AS n FROM ${_quoted(table, db.dialect)}').first['n'] as num).toInt();
 
-  Map<String, dynamic> _tables() {
-    if (!Db.hasConnection) return const {'connected': false, 'tables': <Object>[]};
+  static Map<String, dynamic> _tables(String? connection) {
+    if (connection == null && !Db.hasConnection) return const {'connected': false, 'tables': <Object>[]};
+    final db = Db.connection(connection);
     return {
       'connected': true,
-      'driver': Db.connection().dialect,
+      'driver': db.dialect,
       'tables': [
-        for (final t in Schema.tables())
+        for (final t in Schema.tables(connName: connection))
           () {
             try {
-              return {'name': t, 'rows': _count(t), 'columns': [for (final c in Schema.describe(t)) c.toMap()]};
+              final columns = [for (final c in Schema.describe(t, connName: connection)) c.toMap()];
+              // (another database than the app's own can have tables of billions: nothing is counted there)
+              return {'name': t, 'rows': connection == null ? _count(db, t) : null, 'columns': columns};
             } catch (e) {
               // One that can't be read doesn't hide the others
-              return {'name': t, 'rows': null, 'columns': const <Object>[], 'error': '$e'};
+              return {'name': t, 'rows': null, 'columns': const <Object>[], 'error': Mask.error(e)};
             }
           }(),
       ],
     };
   }
 
-  Map<String, dynamic> _rows(Map<String, String> query) => _connected(() {
+  static Map<String, dynamic> _rows(Map<String, String> query, String? connection) => _connected(connection, () {
+        final db = Db.connection(connection);
         final table = query['table'] ?? '';
-        if (table.isEmpty || !Schema.hasTable(table)) throw const RpcError('Unknown table', 404);
+        if (table.isEmpty || !Schema.tables(connName: connection).contains(table)) throw const RpcError('Unknown table', 404);
         int number(String key, int fallback, int max) => (int.tryParse(query[key] ?? '') ?? fallback).clamp(1, max);
         final page = number('page', 1, 1 << 31);
         final perPage = number('perPage', 25, 100);
-        final columns = Schema.describe(table);
-        final keys = [for (final c in columns) if (c.primaryKey) _quoted(c.name)].join(', ');
+        final columns = Schema.describe(table, connName: connection);
+        final name = _quoted(table, db.dialect);
+        final keys = [for (final c in columns) if (c.primaryKey) _quoted(c.name, db.dialect)].join(', ');
         final from = (page - 1) * perPage;
-        final rows = Db.select(Db.connection().dialect == 'sqlsrv'
-            ? 'SELECT * FROM ${_quoted(table)} ORDER BY ${keys.isEmpty ? '(SELECT NULL)' : keys} OFFSET $from ROWS FETCH NEXT $perPage ROWS ONLY'
-            : 'SELECT * FROM ${_quoted(table)}${keys.isEmpty ? '' : ' ORDER BY $keys'} LIMIT $perPage OFFSET $from');
-        final total = _count(table);
+        final rows = db.select(db.dialect == 'sqlsrv'
+            ? 'SELECT * FROM $name ORDER BY ${keys.isEmpty ? '(SELECT NULL)' : keys} OFFSET $from ROWS FETCH NEXT $perPage ROWS ONLY'
+            : 'SELECT * FROM $name${keys.isEmpty ? '' : ' ORDER BY $keys'} LIMIT $perPage OFFSET $from');
+        final total = _count(db, table);
         final last = total == 0 ? 1 : (total / perPage).ceil();
         return {
           'items': rows.map(jsonRow).toList(),
@@ -532,25 +566,28 @@ class LynStudio {
         };
       });
 
-  Map<String, dynamic> _query(JsonBody body) => _connected(() {
+  static Map<String, dynamic> _query(JsonBody body, String? connection) => _connected(connection, () {
         final sql = body.text('sql').trim();
         final allowWrite = body.flag('allowWrite');
         if (sql.isEmpty) throw const RpcError('SQL query is required', 400);
-        final problem = SqlGuard.problem(sql, Db.connection().dialect);
+        final db = Db.connection(connection);
+        final problem = const {'sqlite', 'mysql', 'pgsql', 'sqlsrv'}.contains(db.dialect)
+            ? SqlGuard.problem(sql, db.dialect)
+            : 'this database has no read-only mode';
         if (problem != null && !allowWrite) {
           throw RpcError('Not run, because $problem. To run it anyway, enable "Allow write queries"', 403);
         }
         final watch = Stopwatch()..start();
         if (problem == null) {
-          final (:rows, :count) = SqlGuard.read(sql, 200);
+          final (:rows, :count) = SqlGuard.read(sql, 200, connection);
           return {'type': 'select', 'rows': rows.map(jsonRow).toList(), 'count': count, 'durationMs': _ms(watch)};
         }
-        final affected = Db.execute(sql);
+        final affected = db.execute(sql);
         return {'type': 'statement', 'affected': affected, 'durationMs': _ms(watch)};
       });
 
-  List<Map<String, dynamic>> _migrations() => [
-        for (final m in migrator?.status() ?? const <Map<String, dynamic>>[])
+  List<Map<String, dynamic>> _migrations([String? connection]) => [
+        for (final m in Migrator(migrator?.migrations ?? const [], connName: connection).status())
           {
             'migration': m['name'],
             'status': m['applied'] == true ? 'ran' : 'pending',
@@ -558,6 +595,23 @@ class LynStudio {
             'ran_at': m['applied_at'] == null ? null : '${m['applied_at']}',
           },
       ];
+
+  Map<String, dynamic> _migrationList(String? connection) {
+    if (connection == null && !Db.hasConnection) return const {'connected': false, 'migrations': <Object>[]};
+    return {
+      'connected': true,
+      'directory': config.migrationsDir,
+      'runnable': connection == null,
+      'migrations': _migrations(connection),
+    };
+  }
+
+  /// A migration is code of the app, whose statements go to the default connection: on another one they would change that.
+  Map<String, dynamic> _migrate(JsonBody body, String done, List<String> Function(Migrator migrator) act) {
+    final connection = _chosen(body.text('connection'));
+    if (connection != null) throw const RpcError("This app's migrations run on the default connection only", 422);
+    return _connected(null, () => {'ok': true, done: act(migrator ?? Migrator(const [])), 'migrations': _migrations()});
+  }
 
   // ---- Queue, cache ----
 
@@ -574,52 +628,56 @@ class LynStudio {
       };
     }
     int seconds(Object? ms) => (ms as int) ~/ 1000;
-    final recent = (LynQueue.stats()['jobs'] as List).cast<Map<String, dynamic>>();
-    return {
-      'connected': true,
-      'initialized': true,
-      'stats': LynQueue.totals(),
-      'jobs': [
-        for (final j in recent.where((j) => j['status'] == 'pending' || j['status'] == 'running').take(50))
-          {
-            for (final k in const ['id', 'queue', 'name', 'payload', 'attempts', 'maxAttempts', 'priority', 'uniqueKey']) k: j[k],
-            'availableAt': seconds(j['availableAt']),
-            'reservedAt': j['claimedAt'] == null ? null : seconds(j['claimedAt']),
-            'reservedBy': null,
-            'lastError': j['error'],
-            'createdAt': seconds(j['createdAt']),
-          },
-      ],
-      'failed': [
-        for (final j in LynQueue.failures(50))
-          {
-            for (final k in const ['id', 'queue', 'name', 'attempts', 'trace']) k: j[k],
-            'payload': LynResponse.json(j['payload']).body,
-            'exception_class': j['exception'],
-            'error_message': '${j['error'] ?? ''}',
-            'failed_at': seconds(j['failedAt']),
-          },
-      ],
-      'progress': [
-        for (final j in recent.take(25))
-          {
-            'jobId': j['id'],
-            for (final k in const ['queue', 'name', 'status', 'progress', 'message', 'result', 'error']) k: j[k],
-            'updatedAt': seconds(j['updatedAt']),
-          },
-      ],
-    };
+    // (whole, unlike other messages; a job's error may repeat the address of what it couldn't reach)
+    String? masked(Object? text) => text == null ? null : Mask.secrets('$text');
+    return LynQueue.looking(() => {
+          'connected': true,
+          'initialized': true,
+          'stats': LynQueue.totals(),
+          'jobs': [
+            for (final j in LynQueue.jobs(const ['running', 'pending'], 50))
+              {
+                for (final k in const ['id', 'queue', 'name', 'payload', 'attempts', 'maxAttempts', 'priority', 'uniqueKey']) k: j[k],
+                'availableAt': seconds(j['availableAt']),
+                'reservedAt': j['claimedAt'] == null ? null : seconds(j['claimedAt']),
+                'reservedBy': null,
+                'lastError': masked(j['error']),
+                'createdAt': seconds(j['createdAt']),
+              },
+          ],
+          'failed': [
+            for (final j in LynQueue.failures(50))
+              {
+                for (final k in const ['id', 'queue', 'name', 'attempts']) k: j[k],
+                'payload': LynJson.encode(j['payload']),
+                'exception_class': j['exception'],
+                'error_message': masked(j['error']) ?? '',
+                'trace': masked(j['trace']),
+                'failed_at': seconds(j['failedAt']),
+              },
+          ],
+          'progress': [
+            for (final j in LynQueue.jobs(null, 25))
+              {
+                'jobId': j['id'],
+                for (final k in const ['queue', 'name', 'status', 'progress', 'result']) k: j[k],
+                'message': masked(j['message']) ?? '',
+                'error': masked(j['error']),
+                'updatedAt': seconds(j['updatedAt']),
+              },
+          ],
+        });
   }
 
   Future<Map<String, dynamic>> _work(JsonBody body) async {
-    _connected(() => null);
+    _connected(null, () => null);
     final queue = body.text('queue').trim();
     final processed = await LynQueue.work(queue: queue.isEmpty ? null : queue, maxJobs: body.number('maxJobs', 25, 1, 100));
     return {'ok': true, 'processed': processed, 'stats': LynQueue.totals()};
   }
 
   /// Does [act] to the failed job that the request names, or to all of them.
-  Map<String, dynamic> _failedJobs(JsonBody body, String done, bool Function(String id) act, {bool withId = false}) => _connected(() {
+  Map<String, dynamic> _failedJobs(JsonBody body, String done, bool Function(String id) act, {bool withId = false}) => _connected(null, () {
         if (body.flag('all')) {
           var count = 0;
           for (final jobs = LynQueue.failures(1 << 30); jobs.isNotEmpty;) {
@@ -641,7 +699,7 @@ class LynStudio {
     try {
       if (store case final CacheListing listing) entries = await listing.entries(200);
     } catch (e) {
-      error = '$e';
+      error = Mask.error(e);
     }
     return {
       'store': '${store.runtimeType}',
@@ -705,7 +763,7 @@ class LynStudio {
       final html = await remoteDemo.render('${component['source']}', '${shown['source']}', title, lockDir: config.cacheDir);
       return LynResponse.html(html, headers: RemoteDemo.headers);
     } catch (e) {
-      return text('$e', 500);
+      return text(Mask.error(e), 500);
     }
   }
 
@@ -769,13 +827,26 @@ class LynStudio {
   Map<String, dynamic> _diagnostics() {
     final given = diagnosticsProvider?.call();
     final project = LynProject(config);
-    final report = given == null ? project.compileAll(writeToCache: false) : null;
+    final found = given ?? project.compileAll(writeToCache: false).diagnostics;
+    final files = project.discoverLyndFiles().map(_relative).toList();
+    final problems = [
+      for (final d in found)
+        {
+          'message': '${d['message']}',
+          'file': _relative('${d['file'] ?? ''}'),
+          'line': d['line'] ?? 0,
+          'column': d['column'] ?? 0,
+          if (d['severity'] == 'warning') 'severity': 'warning',
+        },
+    ];
+    int count(String file, bool warnings) => problems.where((p) => p['file'] == file && (p['severity'] == 'warning') == warnings).length;
+    final checked = [
+      for (final file in {...files, for (final p in problems) if (p['file'] != '') '${p['file']}'}) (file: file, errors: count(file, false), warnings: count(file, true)),
+    ]..sort((a, b) => a.errors != b.errors ? b.errors - a.errors : (a.warnings != b.warnings ? b.warnings - a.warnings : a.file.compareTo(b.file)));
     return {
-      'files': report?.fileCount ?? project.discoverLyndFiles().length,
-      'problems': [
-        for (final d in given ?? report!.diagnostics)
-          {'message': '${d['message']}', 'file': _relative('${d['file'] ?? ''}'), 'line': d['line'] ?? 0, 'column': d['column'] ?? 0},
-      ],
+      'files': files.length,
+      'checked': [for (final c in checked) {'file': c.file, 'errors': c.errors, 'warnings': c.warnings}],
+      'problems': problems,
     };
   }
 }

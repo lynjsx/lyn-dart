@@ -3,9 +3,12 @@ library;
 
 import 'dart:io';
 import '../config/env.dart';
+import '../dev/activity_store.dart';
+import '../dev/task_runs.dart';
 import '../http/app.dart';
 import '../project.dart';
 import '../runtime/browser_runtime.dart';
+import '../schedule/schedule.dart';
 import 'app_tasks.dart';
 
 class AppBuild {
@@ -97,13 +100,17 @@ Future<void> main(List<String> args) => runBuiltApp(args, buildLynApp);
 
 /// The program of a built app: serves it, or runs one of its commands (`./server migrate`). It works in its own folder, and
 /// in production mode unless `APP_ENV` or `LYN_ENV` says otherwise.
-Future<void> runBuiltApp(List<String> args, LynApp Function(LynConfig) build) async {
+Future<void> runBuiltApp(List<String> given, LynApp Function(LynConfig) build) async {
+  final args = TaskRuns.withTask(given);
   final home = File(Platform.resolvedExecutable).parent.path;
   Directory.current = home;
   Env.load(home);
   if ((Env.get('APP_ENV') ?? '').isEmpty && (Env.get('LYN_ENV') ?? '').isEmpty) Env.set('APP_ENV', 'production');
   try {
     final config = LynConfig.load(home);
+    TaskRuns.program = [Platform.resolvedExecutable, 'schedule:run'];
+    ActivityStore.keepIn(config.cacheDir);
+    LynSchedule.defaultLockDirectory = '${config.cacheDir}/schedule';
     final app = build(config);
     if (args.isNotEmpty && args.first != 'serve') {
       exit(await runAppTask(app, args, out: stdout.writeln, err: stderr.writeln));
@@ -116,6 +123,7 @@ Future<void> runBuiltApp(List<String> args, LynApp Function(LynConfig) build) as
     exit(1);
   } catch (e, st) {
     stderr.writeln('The app failed while starting: $e\n$st');
+    TaskRuns.appFailed(args, e);
     exit(1);
   }
 }
