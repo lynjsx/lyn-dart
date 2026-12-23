@@ -8,6 +8,7 @@ import 'dart:io';
 import '../db/db.dart';
 import '../http/request.dart';
 import '../http/response.dart';
+import 'mask.dart';
 import 'redactor.dart';
 
 /// What the parts of the app that handle a request say about it.
@@ -140,7 +141,7 @@ class Profiler {
           if (hide.query(q.sql, q.bindings) case (:final sql, :final bindings))
             {'connection': q.connection, 'sql': sql, 'bindings': bindings, 'durationMs': _round(q.durationMs), 'rows': q.rows, 'time': q.time},
       ],
-      'error': notes.error == null ? null : hide.text(notes.error!),
+      'error': notes.error == null ? null : Mask.message(hide.text(notes.error!)),
     };
   }
 

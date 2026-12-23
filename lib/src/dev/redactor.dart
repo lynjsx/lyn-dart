@@ -3,6 +3,7 @@
 library;
 
 import 'dart:convert';
+import 'mask.dart';
 import 'sql_columns.dart';
 
 class Redactor {
@@ -126,23 +127,25 @@ class Redactor {
 
   Map<String, String> headers(Map<String, String> headers) => {for (final e in headers.entries) e.key: isSecret(e.key) ? mask : url(e.value)};
 
-  /// A statement and its bindings, without those that go to a secret column.
+  /// The longest statement that is kept, in characters.
+  static const int _maxSql = 100000;
+
+  /// A statement and its bindings, without those that go to a secret column, and those of which nothing tells where they go.
   ({String sql, List<Object?> bindings}) query(String sql, List<Object?> bindings) {
-    final out = [...bindings];
-    final hidden = StringBuffer();
-    var from = 0;
-    for (final v in SqlColumns.of(sql)) {
-      final secret = v.column != null && isSecret(v.column!);
-      final n = v.binding;
-      if (n != null) {
-        if (secret && n >= 0 && n < out.length && out[n] != null) out[n] = mask;
-      } else if (secret) {
-        hidden.write("${sql.substring(from, v.start)}'$mask'");
-        from = v.end;
-      }
-    }
+    final found = SqlColumns.of(sql, bindings.length);
+    final known = <String, bool>{}; // (thousands of values can have the same column)
+    bool secret(String column) => known[column] ??= isSecret(column);
+    final out = [
+      for (final (i, value) in bindings.indexed)
+        switch (found?.bindings[i] ?? const [SqlColumns.unknown]) {
+          _ when value == null || value is bool => value,
+          final columns when columns.any(secret) || (value is! num && columns.contains(SqlColumns.unknown)) => mask,
+          _ => value,
+        },
+    ];
+    final shown = _cutSql(forget(_withoutTexts(sql, found?.texts.where((t) => t.columns.any((c) => c == SqlColumns.unknown || secret(c))))));
     return (
-      sql: text('$hidden${sql.substring(from)}'),
+      sql: text(shown),
       bindings: [
         for (final b in out)
           b is List<int>
@@ -154,5 +157,28 @@ class Redactor {
                       : '$b',
       ],
     );
+  }
+
+  /// [sql] with a mask for each of [texts]; for each text there is when they aren't known.
+  static String _withoutTexts(String sql, Iterable<SqlText>? texts) {
+    final out = StringBuffer();
+    var from = 0;
+    void hide(int start, int end) {
+      out.write("${sql.substring(from, start)}'$mask'");
+      from = end;
+    }
+
+    texts?.forEach((t) => hide(t.start, t.end));
+    while (texts == null) {
+      final start = sql.indexOf("'", from), end = start < 0 ? -1 : sql.indexOf("'", start + 1);
+      if (start < 0) break;
+      hide(start, end < 0 ? sql.length : end + 1);
+    }
+    return '$out${sql.substring(from)}';
+  }
+
+  static String _cutSql(String sql) {
+    final cut = Mask.cut(sql, _maxSql);
+    return cut == sql ? sql : '$cut (cut at 100,000 characters)';
   }
 }

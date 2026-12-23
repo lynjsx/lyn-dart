@@ -17,6 +17,7 @@ import '../core/errors.dart';
 import '../core/page.dart';
 import '../db/db.dart';
 import '../db/schema.dart';
+import '../dev/activity_store.dart';
 import '../dev/error_page.dart';
 import '../dev/hmr.dart';
 import '../dev/profiler.dart';
@@ -599,6 +600,13 @@ class LynApp {
   Future<HttpServer> listen({String host = '127.0.0.1', int port = 8080}) async {
     final server = await HttpServer.bind(host, port);
     _server = server;
+    if (_studio != null && ActivityStore.chosen == null) {
+      // An app that starts itself, without `lynd serve`
+      ActivityStore.keepIn(config.cacheDir);
+      _studio!.activity.store
+        ..renew()
+        ..pruneMails();
+    }
     server.listen((httpReq) async {
       try {
         final lynReq = await LynRequest.fromHttpRequest(httpReq);

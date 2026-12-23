@@ -337,6 +337,18 @@ void registerStudioActivityTests() {
           expect([shown['cut'], (shown['text'] as String).length < 100000], [true, true]);
         }));
 
+    test('An app that serves itself keeps them as well, with Studio on', () async {
+      for (final studio in [true, false]) {
+        await withStudio((app) async {
+          Mailer.use(ArrayMailTransport());
+          await app.app.listen(port: 0);
+          await Mailer.send(message());
+          expect(ActivityStore(app.path('.lyn-cache')).mails().length, studio ? 1 : 0);
+          await app.app.close();
+        }, database: false, studio: studio);
+      }
+    });
+
     test('A mail that a job sends in another process is in the list', () async {
       await withStudio((app) async {
         await app.get('overview');

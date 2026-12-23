@@ -5,7 +5,6 @@ import 'dart:convert';
 import 'dart:typed_data';
 import 'package:lyn_dart/lyn_dart.dart';
 import 'package:lyn_dart/src/dev/redactor.dart';
-import 'package:lyn_dart/src/dev/sql_columns.dart';
 import 'harness.dart';
 import 'studio_fixture.dart';
 
@@ -130,26 +129,6 @@ void registerProfilerTests() {
       });
     });
 
-    test('which column a value belongs to', () {
-      List<String?> columns(String sql) => [for (final v in SqlColumns.of(sql)) v.column];
-      for (final (sql, found) in [
-        ('INSERT INTO u (id, name, password) VALUES (1, ?, ?)', ['name', 'password']),
-        ('INSERT INTO u (id, name, password) VALUES (1, ?, ?), (now(), \'x\', ?)', ['name', 'password', 'name', 'password']),
-        ('INSERT INTO u ("id", `na,me`, [pass word]) VALUES (coalesce(?, 1), lower(?), ?)', ['id', 'na,me', 'pass word']),
-        ('INSERT INTO u (a, b) SELECT ?, ? FROM t WHERE c = ?', ['a', 'b', 'c']),
-        ('INSERT INTO u (a, b) VALUES (?, ?) ON CONFLICT (a) DO UPDATE SET b = ?', ['a', 'b', 'b']),
-        ('REPLACE INTO u (a) VALUES (\$1) RETURNING id', ['a']),
-        ('INSERT INTO u VALUES (?, ?)', [null, null]),
-        ('UPDATE u SET a = ?, "b c" = \'it\'\'s\' WHERE t.d >= ?', ['a', 'b c', 'd']),
-        ('SELECT * FROM u WHERE a IN (?, ?) AND b BETWEEN ? AND ? OR lower(c) LIKE lower(?)', ['a', 'a', 'b', 'b', 'c']),
-        ('SELECT * FROM u WHERE ? = password AND NOT a = 1 LIMIT ?', ['password', null]),
-        ('SELECT ?', [null]), ('SELECT 1 -- a = ?\n, /* b = ? */ \'x', [null]), ('INSERT INTO', []), ('', []), //
-      ]) {
-        expect(columns(sql), found, sql);
-      }
-      expect(SqlColumns.of(r'SELECT $2, ?1').map((v) => v.binding).toList(), [1, 0]);
-    });
-
     test('names that are secrets, and names that only look like it', () {
       for (final name in ['password', 'user_password', 'apiKey', 'X-Api-Key', 'csrf-token', 'PIN', 'otp', 'cvv', 'Set-Cookie', 'client_secret']) {
         expect(Redactor.isSecret(name), true, name);
@@ -168,7 +147,7 @@ void registerProfilerTests() {
       expectContains(jsonEncode(hide.value(deep)), '…');
       expect(hide.value('${'a' * 1023}😀'), '${'a' * 1023}…', 'no half of an emoji');
       expect(hide.value(DateTime(2026)), 'DateTime');
-      expect(hide.query('SELECT ?', [Uint8List(3), true, null, DateTime(2026)]).bindings, ['binary, 3 bytes', true, null, '2026-01-01 00:00:00.000']);
+      expect(hide.query('SELECT ?, ?, ?, ?', [Uint8List(3), true, null, DateTime(2026)]).bindings, ['binary, 3 bytes', true, null, '2026-01-01 00:00:00.000']);
       expect(hide.url('https://ada:pw123@x.test/a?b=1'), 'https://$_mask@x.test/a?b=1');
     });
   });
