@@ -97,7 +97,7 @@ class RemoteDemo {
         throw const RemoteDemoException(_busy);
       }
       // (a folder that only this user can open; with its real path, which the sandbox goes by)
-      dir = Directory(Directory.systemTemp.createTempSync('lyn-demo-').resolveSymbolicLinksSync());
+      dir = Directory(Directory.systemTemp.createTempSync('lyn-demo-$pid-').resolveSymbolicLinksSync());
       Directory('${dir.path}/tmp').createSync();
       File('${dir.path}/demo.lynd').writeAsStringSync('${component.trim()}\n\n${demo.trim()}\n'.replaceAll('\r\n', '\n'));
       final dist = BrowserRuntime.resolveDistDir();

@@ -360,6 +360,86 @@ void registerStudioRunsTests() {
         dir.deleteSync(recursive: true);
       }
     });
+
+    test('the next run is the first minute at which it is due, also in the nights when the clocks change', () async {
+      for (final (zone, nights) in [
+        ('Europe/Berlin', ['2026-03-28 23:00', '2026-10-24 23:00']), ('America/New_York', ['2026-03-07 23:00', '2026-10-31 23:00']), //
+        ('Australia/Lord_Howe', ['2026-04-04 23:00', '2026-10-03 23:00']), ('America/Santiago', ['2026-04-04 21:00', '2026-09-05 22:00']), ('Asia/Singapore', ['2026-05-01 23:00']),
+      ]) {
+        final res = await Process.run(Platform.resolvedExecutable, ['test/next_run.dart', ...nights], environment: {'TZ': zone});
+        expect('${res.stdout}${res.stderr}'.trim(), '${nights.length * 8 * 22} compared', zone);
+      }
+      final watch = Stopwatch()..start();
+      expect(CronExpression('0 0 31 2 *').next(DateTime.utc(2026)), null);
+      expect(CronExpression('0 0 29 2 *').next(DateTime.utc(2026)), DateTime.utc(2028, 2, 29));
+      expect(CronExpression('* * * * *').next(DateTime.utc(2026, 1, 1, 0, 0)), DateTime.utc(2026, 1, 1, 0, 1), 'after, not at');
+      expectTrue(watch.elapsedMilliseconds < 1000);
+    });
+
+    test('who sees that a run has ended can start the next one: the lock goes first', () async {
+      final dir = Directory.systemTemp.createTempSync('lyn_order_');
+      try {
+        ActivityStore('${dir.path}/c').renew();
+        ActivityStore.keepIn('${dir.path}/c');
+        LynSchedule.setLockDirectory('${dir.path}/l');
+        for (final (status, work) in [('ran', () {}), ('failed', () => throw StateError('no'))]) {
+          LynSchedule.reset();
+          final task = LynSchedule.call('report', '@daily', work, withoutOverlapping: true);
+          final states = <(bool, bool)>{};
+          var watching = true;
+          bool isFree() {
+            final lock = PrivateFiles.lock(Directory('${dir.path}/l').listSync().single.path, create: false)..release();
+            return lock.isHeld;
+          }
+
+          // (its end is noted by moving a file into its place)
+          final result = await IOOverrides.runZoned(() => LynSchedule.runNow(task), createFile: (path) {
+            final file = Zone.root.run(() => File(path));
+            if (watching && path.endsWith('schedule.json')) {
+              watching = false;
+              states.add((ActivityStore('${dir.path}/c').runs().values.single.running, isFree()));
+            }
+            return file;
+          });
+          expect([result.status, states], [status, {(true, true)}]);
+          expect(ActivityStore('${dir.path}/c').runs().values.single.last?['status'], status);
+        }
+      } finally {
+        ActivityStore.keepIn(null);
+        LynSchedule.setLockDirectory(null);
+        LynSchedule.reset();
+        dir.deleteSync(recursive: true);
+      }
+    });
+
+    test('what a server left that died goes when the next one starts; what one that runs has there stays', () async {
+      final ended = await Process.start(Platform.resolvedExecutable, ['--version']);
+      await ended.exitCode;
+      final dir = Directory.systemTemp.createTempSync('lyn_left_');
+      try {
+        final (gone, here) = (ended.pid, pid);
+        final temp = Directory.systemTemp.path;
+        final now = '${dir.path}/studio/now';
+        for (final file in ['$now/$gone-a.wait', '$now/$gone-a.done', '$now/$gone-b.task', '$now/$gone-c.task', '$now/$here-a.wait', '$now/x.lock', '$now/old.wait', '$now/new.wait']) {
+          File(file)
+            ..createSync(recursive: true)
+            ..setLastModifiedSync(file.contains(RegExp('$gone-c|old')) ? DateTime.now().subtract(Duration(days: file.contains('old') ? 2 : 0, minutes: 2)) : DateTime.now());
+        }
+        for (final folder in ['${dir.path}/gen/task$gone-1', '${dir.path}/gen/task$here-1', '${dir.path}/gen/b1', '$temp/lyn-demo-$gone-x', '$temp/lyn-demo-$here-x', '$temp/other-$gone-x']) {
+          File('$folder/tmp/a').createSync(recursive: true);
+        }
+        TaskRuns.tidy(dir.path);
+        List<String> names(String folder) => [for (final e in Directory(folder).listSync()) e.path.split('/').last]..sort();
+        expect(names(now), ['$gone-b.task', '$here-a.wait', 'new.wait', 'x.lock']..sort());
+        expect(names('${dir.path}/gen'), ['b1', 'task$here-1']);
+        expect([for (final n in names(temp)) if (n.contains(RegExp('-($gone|$here)-x'))) n], ['lyn-demo-$here-x', 'other-$gone-x']);
+        Directory('$temp/lyn-demo-$here-x').deleteSync(recursive: true);
+        Directory('$temp/other-$gone-x').deleteSync(recursive: true);
+        TaskRuns.tidy('${dir.path}/none'); // (nothing there is nothing to do)
+      } finally {
+        dir.deleteSync(recursive: true);
+      }
+    });
   });
 }
 

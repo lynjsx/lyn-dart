@@ -89,8 +89,8 @@ abstract final class TaskRuns {
 
     final dir = '$cacheDir/studio/now';
     if (!PrivateFiles.folder('$cacheDir/studio') || !PrivateFiles.folder(dir)) return notStarted('$dir can\'t be written to, so the task didn\'t run');
-    _tidy(dir);
-    final base = '$dir/${randomHex(12)}';
+    tidy(cacheDir);
+    final base = '$dir/$pid-${randomHex(12)}';
     final List<String> command;
     try {
       command = [...program ?? await _lynd(root), '--studio=$base'];
@@ -138,16 +138,38 @@ abstract final class TaskRuns {
     return [Platform.resolvedExecutable, if (packages != null) '--packages=${packages.toFilePath()}', script.path, 'schedule:run', '--dir=$root'];
   }
 
-  /// Files of runs that nobody waits for: a server that was stopped left them.
-  static void _tidy(String dir) {
-    try {
-      final old = DateTime.now().subtract(const Duration(days: 1));
-      for (final f in Directory(dir).listSync(followLinks: false)) {
-        if (f is File && !f.path.endsWith('.lock') && FileStat.statSync(f.path).modified.isBefore(old)) PrivateFiles.delete(f.path);
+  static final _owner = RegExp(r'^(?:lyn-demo-|task)?(\d+)-');
+
+  /// Removes what a server left that ended without tidying up: files of runs that nobody waits for, the compiled app of a task
+  /// that called `exit()`, and component demos. A server does it when it starts, and before each run.
+  static void tidy(String cacheDir) {
+    void clean(String dir, {String start = ''}) {
+      final List<FileSystemEntity> found;
+      try {
+        found = Directory(dir).listSync(followLinks: false);
+      } on FileSystemException {
+        return; // (there is none)
       }
-    } on FileSystemException {
-      // the next run tries again
+      final now = DateTime.now();
+      for (final e in found) {
+        final name = e.path.split(RegExp(r'[/\\]')).last;
+        if (!name.startsWith(start) || name.endsWith('.lock')) continue;
+        final owner = int.tryParse(_owner.firstMatch(name)?[1] ?? '');
+        final age = now.difference(FileStat.statSync(e.path).modified);
+        // (what names a task is for a process that is starting; it reads the file first of all)
+        final gone = owner != null && !PrivateFiles.isRunning(owner) && (!name.endsWith('.task') || age > const Duration(minutes: 1));
+        if (!gone && (start.isNotEmpty || age < const Duration(days: 1))) continue;
+        try {
+          e.deleteSync(recursive: true);
+        } on FileSystemException {
+          // another process was faster, or the next one tries again
+        }
+      }
     }
+
+    clean('$cacheDir/studio/now');
+    clean('$cacheDir/gen', start: 'task');
+    clean(Directory.systemTemp.path, start: 'lyn-demo-');
   }
 
   static Object? _take(String file) {

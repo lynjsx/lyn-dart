@@ -383,7 +383,7 @@ class OAuth {
       }
       return OAuthUser(
         provider: 'github',
-        id: raw['id'].toString(),
+        id: _idOf(cfg, raw['id']),
         name: (raw['name'] ?? raw['login'])?.toString(),
         email: verifiedEmail,
         unverifiedEmail: verifiedEmail == null ? (unverifiedEmail ?? profileEmail) : null,
@@ -403,7 +403,7 @@ class OAuth {
       }
       return OAuthUser(
         provider: 'google',
-        id: (raw['sub'] ?? raw['id']).toString(),
+        id: _idOf(cfg, raw['sub'] ?? raw['id']),
         name: raw['name']?.toString(),
         email: verifiedEmail,
         unverifiedEmail: unverifiedEmail,
@@ -422,7 +422,7 @@ class OAuth {
       }
       return OAuthUser(
         provider: 'discord',
-        id: raw['id'].toString(),
+        id: _idOf(cfg, raw['id']),
         name: (raw['global_name'] ?? raw['username'])?.toString(),
         email: verifiedEmail,
         unverifiedEmail: unverifiedEmail,
@@ -437,7 +437,7 @@ class OAuth {
       final rawEmail = (raw['mail'] ?? raw['userPrincipalName'])?.toString();
       return OAuthUser(
         provider: 'microsoft',
-        id: (raw['id'] ?? raw['sub']).toString(),
+        id: _idOf(cfg, raw['id'] ?? raw['sub']),
         name: (raw['displayName'] ?? raw['name'])?.toString(),
         email: null,
         unverifiedEmail: rawEmail,
@@ -453,7 +453,7 @@ class OAuth {
         raw['email_verified'] == 'true';
     return OAuthUser(
       provider: cfg.name,
-      id: (raw['sub'] ?? raw['id']).toString(),
+      id: _idOf(cfg, raw['sub'] ?? raw['id']),
       name: raw['name']?.toString(),
       email: isVerified ? rawEmail : null,
       unverifiedEmail: isVerified ? null : rawEmail,
@@ -461,6 +461,13 @@ class OAuth {
       accessToken: accessToken,
       raw: raw,
     );
+  }
+
+  /// Who somebody is at the provider. Without it everybody would be one and the same person here.
+  static String _idOf(OAuthProviderConfig cfg, Object? id) {
+    final text = id is String ? id.trim() : (id is int || id is double && id.isFinite) ? '$id' : '';
+    if (text.isEmpty) throw StateError("The profile that ${cfg.name} sent has no id, so it can't be told who signed in");
+    return text;
   }
 
   static void reset() {

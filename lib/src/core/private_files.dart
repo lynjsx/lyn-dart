@@ -20,6 +20,11 @@ abstract final class PrivateFiles {
   static final _mkdir = _libc.lookupFunction<Int Function(Pointer<Uint8>, Uint32), int Function(Pointer<Uint8>, int)>('mkdir');
   static final _chmod = _libc.lookupFunction<Int Function(Pointer<Uint8>, Uint32), int Function(Pointer<Uint8>, int)>('chmod');
 
+  static final _kill = _libc.lookupFunction<Int Function(Int, Int), int Function(int, int)>('kill');
+
+  /// Whether this user has a process with this number. On Windows that isn't known, and it says yes.
+  static bool isRunning(int pid) => Platform.isWindows || pid > 0 && _kill(pid, 0) == 0;
+
   static const int _readWrite = 2;
   static final int _create = Platform.isMacOS ? 0x200 : 0x40;
   static final int _isNew = Platform.isMacOS ? 0x800 : 0x80;

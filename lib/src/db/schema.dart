@@ -365,6 +365,24 @@ class Migration {
   });
 }
 
+/// A migration that failed: which one, and why. What it had done is undone.
+class MigrationException implements Exception {
+  final String migration;
+  final Object error;
+  const MigrationException(this.migration, this.error);
+
+  static T named<T>(String migration, T Function() run) {
+    try {
+      return run();
+    } catch (e, st) {
+      Error.throwWithStackTrace(MigrationException(migration, e), st);
+    }
+  }
+
+  @override
+  String toString() => 'The migration $migration failed: $error';
+}
+
 class Migrator {
   static const String tableName = '_lyn_migrations';
   final List<Migration> migrations;
@@ -403,7 +421,7 @@ class Migrator {
 
     for (final m in migrations) {
       if (done.contains(m.name)) continue;
-      final mine = Db.transaction(() {
+      final mine = MigrationException.named(m.name, () => Db.transaction(() {
         if (Db.table(tableName, connName).where('name', m.name).exists()) return false;
         m.up();
         Db.table(tableName, connName).insert({
@@ -412,7 +430,7 @@ class Migrator {
           'applied_at': DateTime.now().toUtc().toIso8601String(),
         });
         return true;
-      }, connName: connName, immediate: true);
+      }, connName: connName, immediate: true));
       if (mine) ran.add(m.name);
     }
     return ran;
@@ -431,12 +449,12 @@ class Migrator {
     for (final r in rows) {
       final name = r['name'].toString();
       final m = byName[name];
-      final mine = Db.transaction(() {
+      final mine = MigrationException.named(name, () => Db.transaction(() {
         if (!Db.table(tableName, connName).where('name', name).exists()) return false;
         m?.down();
         Db.table(tableName, connName).where('name', name).delete();
         return true;
-      }, connName: connName, immediate: true);
+      }, connName: connName, immediate: true));
       if (mine) rolled.add(name);
     }
     return rolled;

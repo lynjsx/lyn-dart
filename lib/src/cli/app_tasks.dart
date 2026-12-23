@@ -5,6 +5,7 @@ library;
 import 'dart:async';
 import 'dart:convert';
 import '../db/schema.dart';
+import '../dev/mask.dart';
 import '../dev/task_runs.dart';
 import '../http/app.dart';
 import '../live/live.dart';
@@ -100,7 +101,7 @@ Future<int> _run(LynApp app, List<String> args, {required void Function(String l
     }
     return 0;
   } catch (e) {
-    err('${args.first} failed: $e');
+    err(Mask.secrets('${args.first} failed: $e'));
     return 1;
   }
 }

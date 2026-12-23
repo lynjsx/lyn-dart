@@ -65,17 +65,16 @@ class CronExpression {
 
   /// The first minute after [from] at which this is due, or null when there is none within four years.
   DateTime? next(DateTime from) {
-    DateTime at(int days, int hour, int minute) =>
-        from.isUtc ? DateTime.utc(from.year, from.month, from.day + days, hour, minute) : DateTime(from.year, from.month, from.day + days, hour, minute);
-    for (var days = 0; days <= 4 * 366; days++) {
-      if (!_isOnDay(at(days, 12, 0))) continue;
-      for (var hour = 0; hour < 24; hour++) {
-        if (!_fields[1].contains(hour)) continue;
-        for (var minute = 0; minute < 60; minute++) {
-          final minuteOf = at(days, hour, minute); // (an hour that a change of the clock leaves out is another one)
-          if (minuteOf.isAfter(from) && isDue(minuteOf)) return minuteOf;
-        }
-      }
+    // By instants, so that an hour that the clocks repeat counts twice, and one that they leave out not at all
+    var at = from.add(const Duration(minutes: 1)).subtract(Duration(seconds: from.second, milliseconds: from.millisecond, microseconds: from.microsecond));
+    final end = at.add(const Duration(days: 4 * 366 + 1));
+    while (at.isBefore(end)) {
+      if (isDue(at)) return at;
+      final toHour = 60 - at.minute;
+      final steps = [if (!_isOnDay(at)) (23 - at.hour) * 60 + toHour, if (!_isOnDay(at) || !_fields[1].contains(at.hour)) toHour];
+      // (never past a change of the clocks in one step)
+      at = steps.map((minutes) => at.add(Duration(minutes: minutes))).firstWhere((later) => later.timeZoneOffset == at.timeZoneOffset,
+          orElse: () => at.add(const Duration(minutes: 1)));
     }
     return null;
   }
@@ -257,20 +256,19 @@ class LynSchedule {
     final index = _tasks.indexWhere((t) => identical(t, task));
     final mark = index < 0 ? null : store?.runStarted(keys[index]);
     final watch = Stopwatch()..start();
-    double took() => watch.elapsedMicroseconds / 1000;
+    Object? error;
     try {
       await task.action();
       task.lastRun = at ?? DateTime.now();
-      store?.runEnded(mark, durationMs: took(), tasks: keys);
-      return (status: 'ran', durationMs: took(), error: null);
     } catch (e, st) {
-      final ms = took();
+      error = e;
       _failed(task, e, st);
-      store?.runEnded(mark, durationMs: ms, error: e, tasks: keys);
-      return (status: 'failed', durationMs: ms, error: e);
-    } finally {
-      if (task.withoutOverlapping) _releaseLock(task.name);
     }
+    final ms = watch.elapsedMicroseconds / 1000;
+    // (first the lock: who sees that the run has ended can start the next one)
+    if (task.withoutOverlapping) _releaseLock(task.name);
+    store?.runEnded(mark, durationMs: ms, error: error, tasks: keys);
+    return (status: error == null ? 'ran' : 'failed', durationMs: ms, error: error);
   }
 
   static bool _acquireLock(String name) {
