@@ -135,7 +135,7 @@ class ActivityStore {
       };
 
   void clearMails() {
-    for (final file in [..._files('mail', '.json'), ..._files('mail', '.tmp')]) {
+    for (final file in [..._files('mail', '.json'), ..._files('mail', '.tmp')].where(_isOurs)) {
       PrivateFiles.delete(file);
     }
   }
@@ -143,7 +143,7 @@ class ActivityStore {
   /// Deletes the mails that are too old or too many, and gives the files that stay, newest first.
   List<String> pruneMails() {
     final now = DateTime.now();
-    for (final file in _files('mail', '.tmp')) {
+    for (final file in _files('mail', '.tmp').where(_isOurs)) {
       final stat = FileStat.statSync(file);
       // (of a process that died while it wrote)
       if (stat.type == FileSystemEntityType.file && now.difference(stat.modified) > const Duration(minutes: 1)) PrivateFiles.delete(file);
@@ -151,7 +151,7 @@ class ActivityStore {
     final keep = <String>[];
     final oldest = _stamp(now.subtract(const Duration(seconds: _seconds)));
     var bytes = 0;
-    for (final file in _files('mail', '.json').reversed) {
+    for (final file in _files('mail', '.json').where(_isOurs).toList().reversed) {
       bytes += FileStat.statSync(file).size;
       keep.length >= _mails || bytes > _mailBytes || _name(file).compareTo(oldest) < 0 ? PrivateFiles.delete(file) : keep.add(file);
     }
@@ -289,6 +289,9 @@ class ActivityStore {
 
   /// A name that sorts by time: 16 digits of microseconds.
   static String _stamp(DateTime at) => '${'${at.microsecondsSinceEpoch}'.padLeft(16, '0')}-';
+
+  /// Whether this store wrote a file of `mail/`, by its name: the cache folder can be one that others use too.
+  static bool _isOurs(String path) => RegExp(r'^(\d{16}-[0-9a-f]{8}\.json|[0-9a-f]{12}\.tmp)$').hasMatch(_name(path));
 
   static String _name(String path) => path.substring(path.lastIndexOf(RegExp(r'[/\\]')) + 1);
 
