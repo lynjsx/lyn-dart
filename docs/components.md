@@ -37,7 +37,7 @@ Functions that start with a small letter are [server functions](#server-function
 
 | Write | For |
 | --- | --- |
-| `<p>{name}</p>` | A value. Text is escaped. `null`, `true` and `false` show nothing |
+| `<p>{name}</p>` | A value. Text is escaped. `null`, `true` and `false` show nothing, a list its values one after the other, a map `{a: 1}` |
 | `<img src={url} alt="Photo" />` | Attributes: a Dart expression in braces, or a string in quotes. `"…"` doesn't interpolate `$name`: use `title={'Hi $name'}` |
 | `<>…</>` | Several elements without one around them |
 | `<input disabled />` | An attribute that is `true`. A `false` or `null` attribute is left out |

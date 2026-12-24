@@ -328,6 +328,44 @@ class DartToJs {
     return flow.typeOf(e, a.scope) == 'double' ? _dart('x_double', [js]) : js;
   }
 
+  /// [e] between tags. What may be a map is shown as Dart writes it: {a: 1}
+  String content(Expr e, At a) {
+    final js = shown(e, a);
+    return _mayBeMap(e, a.scope) ? _dart('x_shown', [js]) : js;
+  }
+
+  /// Whether [e] can give a map, or a list with one, as far as the code says it.
+  bool _mayBeMap(Expr e, Scope s) {
+    final type = flow.typeOf(e, s);
+    if (const {'String', 'int', 'double', 'num', 'bool', 'LynNode'}.contains(type)) return false;
+    switch (e) {
+      case Lit() || Str() || Jsx():
+        return false;
+      case Wrapped(:final value):
+        return _mayBeMap(value, s);
+      case Ternary(:final then, :final orElse):
+        return _mayBeMap(then, s) || _mayBeMap(orElse, s);
+      case Bin(op: '??' || '+', :final left, :final right):
+        return _mayBeMap(left, s) || _mayBeMap(right, s);
+      case Bin():
+        return false;
+      case ListLit(:final items):
+        return items.any((i) => _mayBeMap(i, s));
+      case IfItem(:final then, :final orElse):
+        return _mayBeMap(then, s) || orElse != null && _mayBeMap(orElse, s);
+      case ForItem(:final item):
+        return _mayBeMap(item, s);
+      // rows.map((r) => <li>…</li>).toList(), and the same as a function
+      case Call(callee: Prop(name: 'toList', :final target), args: []):
+        return _mayBeMap(target, s);
+      case Call(:final callee, :final args) when args.isNotEmpty && (callee is Prop && callee.name == 'map' || callee is Ident && callee.name == 'map'):
+        final f = Flow.bare(args.last.value);
+        return !(f is Lambda && f.expr != null && Flow.bare(f.expr!) is Jsx);
+      default:
+        return true;
+    }
+  }
+
   /// [e], of which the caller says what it reads.
   _Out out(Expr e, At a) {
     switch (e) {
@@ -1510,7 +1548,7 @@ class DartToJs {
 
   String vnode(JsxNode node, At a) {
     if (node is JsxText) return LynJson.quote(_decodeEntities(node.text));
-    if (node is JsxExpr) return shown(flow.code(node), a);
+    if (node is JsxExpr) return content(flow.code(node), a);
     final el = node as JsxElement;
     if (el.isFragment) return '__pe.frag(${el.children.map((c) => vnode(c, a)).join(', ')})';
     if (el.isComponent) {

@@ -442,10 +442,10 @@ class ComponentCompiler {
         alive(n);
         final slot = _slots++;
         if (reads.markup || reads.events || _isBlock(e, env)) {
-          u.blocks['$slot'] = '(s, p) => (${_js.shown(e, at.copy())})';
+          u.blocks['$slot'] = '(s, p) => (${_js.content(e, at.copy())})';
           _slotOf[n] = ('b', slot);
         } else {
-          u.texts['$slot'] = '(s, p) => (${_js.shown(e, at.copy())})';
+          u.texts['$slot'] = '(s, p) => (${_js.content(e, at.copy())})';
           _slotOf[n] = ('t', slot);
         }
         return;
