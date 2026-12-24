@@ -6,10 +6,15 @@ import 'dart:io';
 import '../compiler/source_file.dart';
 import '../config/lyn_config.dart';
 import '../db/db.dart';
+import '../db/migration_files.dart';
 import '../db/schema.dart';
 import '../dev/redactor.dart';
 import '../project.dart';
 import '../ui/uikit.dart';
+import 'command_line.dart';
+
+/// Who may open a page of [Crud], and change its rows.
+enum CrudAccess { everyone, signedIn, admins }
 
 class _Field {
   final String name;
@@ -62,7 +67,7 @@ class _Field {
 
 class Crud {
   static const types = ['string', 'text', 'int', 'float', 'bool', 'date', 'email'];
-  static const _typeNames = {'integer': 'int', 'double': 'float', 'number': 'float', 'boolean': 'bool'};
+  static const _typeNames = {'integer': 'int', 'double': 'float', 'number': 'float', 'decimal': 'float', 'boolean': 'bool'};
 
   /// Columns that aren't typed in.
   static const _own = {'id', 'created_at', 'updated_at', 'deleted_at'};
@@ -73,6 +78,8 @@ class Crud {
 
   final String name;
   final String table;
+
+  /// Whether visitors have to sign in. A page of the accounts (`users`) is for admins then.
   final bool auth;
 
   /// With all rows at once, of which the page shows the ones in view.
@@ -105,13 +112,13 @@ class Crud {
   }
 
   /// [fields] as `title`, `price:float`, `note:text?` or `note:text:nullable`.
-  factory Crud(String name, List<String> fields, {bool auth = false, bool virtual = false}) => Crud._(
-        _pascal(name), '${_pascal(name).toLowerCase()}s', [for (final f in fields.isEmpty ? const ['name'] : fields) _field(f)], //
+  factory Crud(String name, List<String> fields, {bool auth = true, bool virtual = false, String? table}) => Crud._(
+        _pascal(name), table ?? tableFor(name), [for (final f in fields.isEmpty ? const ['name'] : fields) _field(f)], //
         auth: auth, virtual: virtual,
       );
 
   /// For a model or a table by [name]: the table that is there, with its own name and columns, or a new one.
-  factory Crud.of(String name, List<String> fields, {bool auth = false, bool virtual = false}) {
+  factory Crud.of(String name, List<String> fields, {bool auth = true, bool virtual = false}) {
     final pascal = _pascal(name);
     final table = Db.hasConnection ? _tableOf(name) : null;
     if (table == null) return Crud(name, fields, auth: auth, virtual: virtual);
@@ -146,11 +153,26 @@ class Crud {
         timestamps: columns.containsKey('created_at') && columns.containsKey('updated_at'), countsChangesOnly: Db.connection().dialect == 'mysql', leftOut: leftOut);
   }
 
+  /// The name of a new table for the model [name]: LogEntry is `log_entries`. With a folder of [migrations] in which an
+  /// earlier version made `logentrys`, it is that one.
+  static String tableFor(String name, [String? migrations]) {
+    final pascal = _pascal(name), earlier = '${pascal.toLowerCase()}s';
+    final word = pascal.replaceAllMapped(RegExp('([a-z0-9])([A-Z])'), (m) => '${m[1]}_${m[2]}').toLowerCase();
+    final table = RegExp('[^aeiou_0-9]y\$').hasMatch(word)
+        ? '${word.substring(0, word.length - 1)}ies'
+        : RegExp('(?:ss|x|z|ch|sh)\$').hasMatch(word)
+            ? '${word}es'
+            : word.endsWith('s') ? word : '${word}s';
+    return migrations != null && MigrationFiles.making(migrations, table) == null && MigrationFiles.making(migrations, earlier) != null ? earlier : table;
+  }
+
+  CrudAccess get access => !auth ? CrudAccess.everyone : (table.toLowerCase() == 'users' ? CrudAccess.admins : CrudAccess.signedIn);
+
   /// The table that [name] means: by that name, or that of the model (Person: person, persons), in any case.
   static String? _tableOf(String name) {
     final tables = Schema.tables();
     final snake = name.replaceAllMapped(RegExp('([a-z0-9])([A-Z])'), (m) => '${m[1]}_${m[2]}').toLowerCase();
-    for (final wanted in {name, name.toLowerCase(), snake, '${name.toLowerCase()}s', '${snake}s'}) {
+    for (final wanted in {name, name.toLowerCase(), snake, '${name.toLowerCase()}s', '${snake}s', tableFor(name)}) {
       if (tables.contains(wanted)) return wanted;
       final same = tables.where((t) => t.toLowerCase() == wanted.toLowerCase()).firstOrNull;
       if (same != null) return same;
@@ -207,15 +229,60 @@ class Crud {
     if (wrong.isNotEmpty) throw ArgumentError('The page would not work here, so it was not written: ${wrong.first}');
     UiKit.writeNew(page, pageSource, overwrite: overwrite, what: 'page');
     final files = [page];
-    final dir = Directory(cfg.migrationsDir);
-    final there = dir.existsSync() && dir.listSync().whereType<File>().any((f) => f.path.endsWith('_create_$table.dart'));
-    if (!exists && !there) {
-      final stamp = DateTime.now().toUtc().millisecondsSinceEpoch;
-      final file = '${dir.path}/${stamp}_create_$table.dart';
-      UiKit.writeNew(file, _migration('${stamp}_create_$table'), what: 'migration');
+    if (!exists && MigrationFiles.making(cfg.migrationsDir, table) == null) {
+      final id = MigrationFiles.next(cfg.migrationsDir, 'create_$table');
+      final file = '${cfg.migrationsDir}/$id.dart';
+      UiKit.writeNew(file, _migration(id), what: 'migration');
       files.add(file);
     }
     return files;
+  }
+
+  /// Who may open the page and how to get in, after `lynd make:crud` wrote [files].
+  String nextSteps(LynConfig cfg, List<String> files, {String? lynd}) {
+    final command = lynd ?? Shell.lynd(), at = 'http://127.0.0.1:${cfg.port}';
+    final project = LynProject(cfg)..compileAll(writeToCache: false);
+    final pages = {for (final p in project.pages) p.pattern};
+    final path = project.pages.where((p) => p.file == files.first).firstOrNull?.pattern ?? '/$table';
+    final own = MigrationFiles.making(cfg.migrationsDir, table);
+    final access = switch (this.access) {
+      CrudAccess.everyone => 'Everyone can open it and change the rows: put @Auth() on its functions and the page before others can reach the app.',
+      CrudAccess.signedIn => 'Whoever is signed in can open it and change the rows.',
+      CrudAccess.admins => "Only admins can open it (@Auth('admin')).",
+    };
+    final enter = !auth
+        ? ''
+        : !pages.contains('/login')
+            ? ' This app has no sign-in page (/login), so nobody can yet: make one (docs/auth-and-middleware.md, "Signing in"), or open the page to everyone with --public --force.'
+            : pages.contains('/register')
+                ? ' Sign up at $at/register, or sign in at $at/login.'
+                : ' Sign in at $at/login.';
+    return [
+      if (files.length < 2 && !exists && own != null) '$own makes the table "$table" already, so no other was written: its columns have to be those of the page.',
+      'Next:',
+      if (!AppFolder.isSame(cfg.root, Directory.current.path)) '  cd ${Shell.quote(cfg.root)}',
+      if (own != null) '  $command migrate',
+      '  $command serve',
+      'Then open $at$path',
+      '$access$enter',
+      if (this.access == CrudAccess.admins && pages.contains('/login')) ...[
+        'To make an account an admin, run this in Studio ($at/_lyn/studio, Database, with "Allow write queries"):',
+        "  UPDATE users SET role = 'admin' WHERE email = 'you@example.com'",
+        if (!_hasAdminGate(cfg)) ...[
+          "This app doesn't say who is an admin yet. Put this into its bootstrap function (app/boot.dart):",
+          "  Auth.defineGate('admin', (user, args) => Db.table('users').where('id', user['id']).first()?['role'] == 'admin');",
+        ],
+      ],
+    ].join('\n');
+  }
+
+  static bool _hasAdminGate(LynConfig cfg) {
+    final gate = RegExp('defineGate\\s*\\(\\s*["\']admin["\']');
+    final app = Directory('${cfg.root}/app');
+    return [
+      if (cfg.bootstrap != null) File(cfg.bootstrap!),
+      if (app.existsSync()) ...app.listSync(recursive: true).whereType<File>().where((f) => f.path.endsWith('.dart')),
+    ].any((f) => f.existsSync() && gate.hasMatch(f.readAsStringSync()));
   }
 
   String _migration(String id) => '''
@@ -238,9 +305,11 @@ ${_fields.map((f) => '      ${f.column}').join('\n')}
 
   String get _head => '<thead><tr>${_fields.map((f) => '<th>${f.label}</th>').join()}<th></th></tr></thead>';
 
+  String get _guard => switch (access) { CrudAccess.everyone => '', CrudAccess.signedIn => '@Auth()\n', CrudAccess.admins => "@Auth('admin')\n" };
+
   /// The code of the page's server functions.
   String get _functions {
-    final guard = auth ? '@Auth()\n' : '';
+    final guard = _guard;
     final texts = [for (final f in _fields) if (const {'string', 'text', 'email'}.contains(f.type)) f.name];
     final find = texts.isEmpty
         ? ''
@@ -370,7 +439,7 @@ $row
 """;
     return """
 $_functions
-${auth ? '@Auth()\n' : ''}LynNode ${name}Crud() {
+${_guard}LynNode ${name}Crud() {
   Page.title('$name');
   Dict list = state(list$name(''${virtual ? '' : ', 1'}));
   Dict draft = state($empty);

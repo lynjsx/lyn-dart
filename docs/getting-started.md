@@ -5,12 +5,23 @@ returns markup. The server renders it to HTML; the parts that react to state are
 
 ## Requirements
 
-- **Dart SDK 3.5 or newer** (below 4.0).
-- **SQLite 3** on the system, if you use the database. It is loaded through `dart:ffi`: `libsqlite3.dylib` on macOS,
+- **Dart SDK 3.5 or newer** (below 4.0). It is in none of Ubuntu's own packages: take [Google's](https://dart.dev/get-dart), as below.
+- **SQLite 3** on the system, if you use the database. It is loaded through `dart:ffi`: `libsqlite3.dylib` on macOS, which has it,
   `libsqlite3.so.0` on Linux, `sqlite3.dll` on Windows.
 - **Node.js** only to work on Lyn Dart itself (its tests and the browser runtime). Apps don't need it.
 
 Lyn Dart has no package dependencies.
+
+On Ubuntu or Debian:
+
+```bash
+sudo apt install apt-transport-https wget gpg git unzip libsqlite3-0
+wget -qO- https://dl-ssl.google.com/linux/linux_signing_key.pub | sudo gpg --dearmor -o /usr/share/keyrings/dart.gpg
+echo "deb [signed-by=/usr/share/keyrings/dart.gpg arch=$(dpkg --print-architecture)] https://storage.googleapis.com/download.dartlang.org/linux/debian stable main" | sudo tee /etc/apt/sources.list.d/dart_stable.list
+sudo apt update && sudo apt install dart
+```
+
+On a Mac: `brew install dart-lang/dart/dart`.
 
 ## Install
 
@@ -21,20 +32,21 @@ git clone https://github.com/lynjsx/lyn-dart
 cd lyn-dart && dart pub get
 export PATH="$PWD/bin:$PATH"
 lynd version
-# lyn-dart 0.6.0 (.lynd)
+# lyn-dart 0.7.0 (.lynd)
 ```
 
-Add the folder to `PATH` rather than linking the script from somewhere else: `bin/lynd` finds the framework from its own location.
+The `export` counts for this terminal. To keep the command, put the line with the whole path into `~/.zshrc` or `~/.bashrc`, or make a link in a folder
+that is on your `PATH`: `ln -s "$PWD/bin/lynd" /usr/local/bin/lynd`. Without either, `lynd new` prints the whole path in what to do next. Keep the clone:
+the command runs from it.
 
 ## Make an app
+
+Go out of the framework's folder first (`cd ..`), so that the app isn't in its repository.
 
 ```bash
 lynd new hello
 # Created "Hello" (default) in hello
-#   cd hello
-#   lynd migrate
-#   lynd serve
-# Sign in at /login with admin@example.com and the password "password" (only while developing).
+# Next: …
 cd hello
 lynd migrate
 lynd serve
@@ -43,9 +55,11 @@ lynd serve
 #   Admin Console: http://127.0.0.1:8080/_lyn/admin
 ```
 
-`lynd new --minimal` leaves out the accounts, `--api` the pages: [New apps](cli.md#new-apps).
+Open `http://127.0.0.1:8080/`. People sign up at `/register` and in at `/login`, and `/dashboard` is for those who did. While developing there is an admin
+too: `admin@example.com` with the password `password`. `lynd new --minimal` leaves out the accounts, `--api` the pages, and `--saas` adds projects and
+settings: [New apps](cli.md#new-apps).
 
-Open `http://127.0.0.1:8080/`. `lynd serve` serves the app in the current folder, or in the one you name:
+`lynd serve` serves the app in the current folder, or in the one you name:
 
 ```bash
 lynd serve examples/kanban --port 8764
@@ -90,6 +104,15 @@ Save it and reload the page. What happens here:
 - `greet` starts with a small letter: a plain Dart function, which stays on the server. A handler that calls it makes an HTTP
   request (`POST /_lyn/rpc`) and waits for the answer. There is no `await` to write.
 - `Add one` makes no request at all.
+
+## A page over a table
+
+```bash
+lynd make:crud Tea --fields=name:string,price:float
+lynd migrate
+```
+
+`/teas` now lists the rows, with a form to add and change them, for whoever is signed in: [A page for a table](cli.md#a-page-for-a-table).
 
 ## Project layout
 

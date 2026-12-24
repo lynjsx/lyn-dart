@@ -192,7 +192,7 @@ class _SqliteBindings {
         lastErr = e;
       }
     }
-    throw StateError('Failed to open system SQLite3 library: $lastErr');
+    throw StateError("SQLite isn't on this computer: ${Platform.isLinux ? 'on Ubuntu or Debian, sudo apt install libsqlite3-0' : 'install its library, sqlite3'} ($lastErr)");
   }
 
   Pointer<Uint8> allocUtf8(String s) {

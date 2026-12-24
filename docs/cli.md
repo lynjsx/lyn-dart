@@ -2,9 +2,11 @@
 
 `lynd` makes, checks, runs and builds apps. [Getting Started](getting-started.md#install) has the installation.
 
-Commands work on the app in the current folder, the one with `lyn.json`. They take the folder of another one as their last argument
-(`lynd check my-app`, `lynd make Card my-app`), or with `--dir`. A word too many is refused, so that no command works on the wrong app. Only `make:crud`
-takes nothing but `--dir`, since its words are fields.
+Commands work on the app in the current folder, or in the one that this folder is in: where `lyn.json` is. They take the folder of another one as their last
+argument (`lynd check my-app`, `lynd make Card my-app`), or with `--dir`. Only `make:crud` takes nothing but `--dir`, since its words are fields.
+
+An unknown command, an unknown option and a word too many are refused with exit code 1, and nothing is written. So is a folder without an app:
+`There is no lyn.json in /srv or above: lynd new my-app makes an app`.
 
 | Command | Does |
 | --- | --- |
@@ -12,14 +14,15 @@ takes nothing but `--dir`, since its words are fields.
 | `lynd serve [dir] [--port N] [--host 127.0.0.1] [--admin] [--service NAME]` | Runs the app and [compiles it again](hot-reloading.md) when a file changes. The port is `lyn.json`'s, or 8080 |
 | `lynd serve --split [--replicas N]` | The same, with each [service](microservices.md) in a process of its own |
 | `lynd check [dir]` | Finds mistakes in markup, and code that the browser can't run |
+| `lynd clear [dir]` | Deletes the builds in the cache folder. Sessions, caches and mails stay |
 | `lynd build [dir]` | Writes the app as Dart code, for [a binary](building-and-deploying.md) and [tests](testing.md). `lynd compile` is the same |
 | `lynd build --exe [--out dist] [--target-os linux --target-arch x64]` | Makes [a folder for the server](building-and-deploying.md): program, scripts and static files |
 | `lynd list [dir]` | Shows pages, endpoints, server functions and permissions |
-| `lynd make <Component>`, `lynd make:page <name>` | Writes `ui/components/<Component>.lynd` or `ui/pages/<name>.lynd`. An existing file is kept, here and below |
-| `lynd make:crud <Name> [field:type …] [--auth] [--virtual] [--force]` | Writes a [page for a table](#a-page-for-a-table), and the migration |
+| `lynd make:component <Component>`, `lynd make:page <name>` | Writes `ui/components/<Component>.lynd` or `ui/pages/<name>.lynd`. An existing file is kept, here and below. `lynd make` is the same as `make:component` |
+| `lynd make:crud <Name> [field:type …] [--public] [--virtual] [--force]` | Writes a [page for a table](#a-page-for-a-table), and the migration |
 | `lynd make:model <Name>` | Writes a [model](database.md#models) to `app/models/` |
 | `lynd make:migration <name>` | Writes a [migration](database.md#migrations) to `database/migrations/` |
-| `lynd ui:list`, `ui:add`, `ui:crud`, `ui:export`, `ui:install` | [UI components](ui-components.md) |
+| `lynd ui:list`, `ui:add <Name>`, `ui:add --all`, `ui:crud`, `ui:export`, `ui:install` | [UI components](ui-components.md) |
 | `lynd split:plan [--replicas N]`, `lynd service:keygen [name]` | [Microservices](microservices.md) |
 | `lynd lsp` | The [language server](editors.md) |
 | `lynd version`, `lynd help` | |
@@ -42,24 +45,24 @@ lynd serve
 lynd serve examples/kanban --port 8764
 ```
 
-- A folder without `lyn.json` is refused: `There is no lyn.json in /srv, so this is not the folder of a Lyn app.`
 - `--port 0` takes a free port and prints it.
 - When the port is taken, the command ends with `Can't listen on 127.0.0.1:8080`.
 - `--host 0.0.0.0` lets other devices in your network open the app. Studio still answers this computer only.
-- An unknown option is ignored. Values can be written `--port 9000` or `--port=9000`.
+- Values can be written `--port 9000` or `--port=9000`.
 - The app runs with the folder you are in as its working directory, also when it is another app's.
 - `APP_ENV=production lynd serve` runs in [production mode](building-and-deploying.md#what-production-mode-changes), without watching.
 
 ## A page for a table
 
 ```bash
-lynd make:crud Product title price:float 'note:text?' active:bool --auth
+lynd make:crud Product title price:float 'note:text?' active:bool
 # Created /app/ui/pages/products.lynd
-# Created /app/database/migrations/1797654321000_create_products.dart
+# Created /app/database/migrations/2026_12_24_231527_create_products.dart
+# Next: …
 lynd migrate
 ```
 
-`/products` then lists the rows, with search, pages, a form to add and change, and delete. The input is checked on the server, and the page
+`--fields=title,price:float,note:text?,active:bool` says the same in one option. `/products` then lists the rows, with search, pages, a form to add and change, and delete. The input is checked on the server, and the page
 is yours to change.
 
 | Type | In the form | In the table |
@@ -78,8 +81,15 @@ and names in a comment those that a new row needs. Name them as fields if the pa
 Whole numbers past 9007199254740991, which a browser would round, are texts in the page: an id like that is still the row's own, and a form saves them as they were
 ([`LynJson.exact`](browser-stdlib.md#small-differences) in the page's functions). When the database keeps a row or leaves one out, the page says so.
 
-**Without `--auth` everyone who can open the app
-can change the rows.** Existing files are kept unless you add `--force`.
+Who may open the page and change the rows:
+
+| | |
+| --- | --- |
+| Without an option, or `--auth` | Whoever is signed in. Others are sent to `/login`, and the page's functions answer 401. In an app without a sign-in page nobody gets in, which the command says |
+| The page of `users`, the accounts | Admins: `@Auth('admin')`. The command prints how to make an account one |
+| `--public` | Everyone who can open the app |
+
+Without fields, a table that is in the database already gives the page its columns. The table of `LogEntry` is `log_entries`. Existing files are kept unless you add `--force`.
 
 **Make pages again that a version before 0.5.2 wrote** (`--force`, with the same fields), or put `.select(['id', 'title', …])` after `Db.table(…)` in their `list…()`
 functions. They send every column of the table to the browser, also a password's hash that the page doesn't show, and change or delete the wrong row when ids are larger than
@@ -92,13 +102,14 @@ functions. They send every column of the table to the browser, also a password's
 
 | Option | The app has |
 | --- | --- |
-| none | A layout, a home page, sign-in at `/login` with a `users` table, and `/dashboard` for who is signed in |
+| none | A layout, a home page, sign-up at `/register` and sign-in at `/login` with a `users` table, and `/dashboard` for who is signed in |
 | `--minimal` | A layout and a home page |
 | `--api` | Endpoints `/api/health` and `/api/items`, with a table, and no pages |
-| `--saas` | The same as without an option, and `/projects`, where each user has their own |
+| `--saas` | The same as without an option, `/projects`, where each user has their own, and `/settings` |
 | `--ext=ldart` | Files that end in [`.ldart`](project-structure.md#file-extensions). It goes with each of the others |
 
-Run `lynd migrate` before the first `lynd serve`. A folder that exists must be empty, but for `.git`, `.gitignore`, `README.md` and `LICENSE`:
+The command ends with what to do next. Run `lynd migrate` before the first `lynd serve`. In production there is no account in advance: the one that
+`app/boot.dart` makes, `admin@example.com`, is for developing. A folder that exists must be empty, but for `.git`:
 `The folder "shop" exists already and is not empty. Name another one.`
 
 ## Checking in CI

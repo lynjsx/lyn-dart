@@ -6,7 +6,7 @@ Dart 3.5 or newer and has no package dependencies.
 
 **[Lyn Dart on lynjsx.com](https://lynjsx.com/dart)** · [Guides](https://lynjsx.com/dart/docs) · [Live demos](https://lynjsx.com/dart/demo)
 
-Version 0.6.0 is an early release. Read [Limits](docs/limits.md) and [Security](docs/security.md#check-these-first) before you put an app
+Version 0.7.0 is an early release. Read [Limits](docs/limits.md) and [Security](docs/security.md#check-these-first) before you put an app
 online.
 
 Lyn Dart belongs to the [LynJSX](https://lynjsx.com) family, with the same ideas for other languages.
@@ -74,6 +74,9 @@ LynNode Index() {
 
 ## Quickstart
 
+You need Dart 3.5 or newer and SQLite. On a Mac: `brew install dart-lang/dart/dart`. On Ubuntu or Debian: `sudo apt install git libsqlite3-0`, and Dart from
+[Google's packages](docs/getting-started.md#requirements), since the system has none.
+
 ```bash
 git clone https://github.com/lynjsx/lyn-dart
 cd lyn-dart && dart pub get
@@ -81,7 +84,15 @@ export PATH="$PWD/bin:$PATH"
 
 cd .. && lynd new hello && cd hello
 lynd migrate
-lynd serve                # http://127.0.0.1:8080
+lynd serve                # http://127.0.0.1:8080. Sign up at /register
+```
+
+And later:
+
+```bash
+lynd make:crud Tea --fields=name:string,price:float   # a page over a table, and its migration
+lynd check                # mistakes in markup and browser code
+lynd build --exe          # a folder for the server: dist/, with the program dist/server
 ```
 
 To look at one of the [example apps](examples), name it, from the repository's folder:

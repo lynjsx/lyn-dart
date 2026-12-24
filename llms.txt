@@ -1,4 +1,4 @@
-# Lyn Dart (.lynd · v0.6.0)
+# Lyn Dart (.lynd · v0.7.0)
 
 > Version: v0.5.1 · Repository: https://github.com/lynjsx/lyn-dart
 > Full-stack web framework for Dart 3.5+, without package dependencies. A `.lynd` file (or `.ldart`, the same) is Dart with markup. A top-level function that starts with a capital and returns `LynNode` is a component; others are plain Dart on the server. The server renders HTML; event handlers, derived values and changing markup are translated to JavaScript. A handler that calls a top-level function calls it on the server (`POST /_lyn/rpc`), without `await`.
@@ -7,13 +7,13 @@
 
 ```bash
 export PATH="/path/to/lyn-dart/bin:$PATH"      # not on pub.dev: clone the repository
-lynd new my-app && cd my-app && lynd migrate    # --minimal: no accounts, --api: no pages
+lynd new my-app && cd my-app && lynd migrate    # --minimal: no accounts, --api: no pages, --saas: projects and settings too
 lynd serve --port 8080                         # serves the current folder; another one: lynd serve path/to/app
 lynd check                                     # errors in markup, and Dart that the browser can't run
 dart analyze .lyn-cache/gen/b1                 # Dart errors, in the code that `lynd check` or `lynd build` wrote
 lynd list                                      # pages, endpoints, server functions
 lynd migrate                                   # also migrate:status, migrate:rollback, queue:work, schedule:work
-lynd make:crud Product title price:float 'note:text?' --auth   # a page with list, search, form, delete, and its migration
+lynd make:crud Product title price:float 'note:text?'   # a page with list, search, form, delete, and its migration; for who is signed in, --public for everyone
 lynd build                                     # writes .lyn-cache/gen/b1/lyn_bundle.dart (buildLynApp) for tests
 lynd build --exe                               # dist/ with a program `server` and all files for a server; ./server migrate works there
 lynd serve --split --replicas 2                # each @Service in processes of its own

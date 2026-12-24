@@ -460,6 +460,13 @@ class LynApp {
     }
   }
 
+  /// What a page behind `@Auth` answers to who isn't signed in: the way to `/login`, when the app has that page.
+  LynResponse _signIn(PageRoute route) {
+    final login = router.matchPage('/login')?.route;
+    final isOpen = login != null && login != route && login.auth == null && login.layoutAuth.isEmpty;
+    return isOpen ? LynResponse.redirect('/login', status: 302) : LynResponse.text('Unauthenticated', status: 401);
+  }
+
   Future<LynResponse> _renderPageRoute(
     PageRoute route,
     Map<String, String> params,
@@ -470,7 +477,7 @@ class LynApp {
     final req = request.withRouteParams(params);
     return MiddlewarePipeline(route.middlewares).run(req, (r) async {
       for (final auth in [...route.layoutAuth, if (route.auth != null) route.auth!]) {
-        if (!Auth.check()) return LynResponse.text('Unauthenticated', status: 401);
+        if (!Auth.check()) return _signIn(route);
         if (!_authorized(auth)) return LynResponse.text('Forbidden', status: 403);
       }
       for (final p in route.permissions) {

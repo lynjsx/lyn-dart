@@ -760,15 +760,38 @@ class LynProject {
     // (those of commands that were killed)
     final old = DateTime.now().subtract(const Duration(days: 1));
     for (final dir in gen.listSync(followLinks: false).whereType<Directory>()) {
-      if (dir.uri.pathSegments.lastWhere((s) => s.isNotEmpty).startsWith('task') && dir.statSync().modified.isBefore(old)) _remove(dir);
+      final name = dir.uri.pathSegments.lastWhere((s) => s.isNotEmpty);
+      if (RegExp(r'^task\d+-\d+$').hasMatch(name) && dir.statSync().modified.isBefore(old)) _remove(dir);
     }
+  }
+
+  /// Deletes the builds in the cache folder [cacheDir], and says how many there were: only folders of [_writeGeneratedBundle].
+  static int clearBuilds(String cacheDir) {
+    final split = Directory('$cacheDir/split');
+    final caches = [cacheDir, if (split.existsSync()) for (final d in split.listSync(followLinks: false).whereType<Directory>()) d.path];
+    var n = 0;
+    for (final gen in caches.map((c) => Directory('$c/gen')).where((d) => d.existsSync())) {
+      for (final dir in gen.listSync(followLinks: false).whereType<Directory>()) {
+        final name = dir.uri.pathSegments.lastWhere((s) => s.isNotEmpty);
+        if (!RegExp(r'^(b\d+|task\d+-\d+)$').hasMatch(name) || !File('${dir.path}/lyn_bundle.dart').existsSync()) continue;
+        _remove(dir);
+        n++;
+      }
+    }
+    return n;
   }
 
   void removeBuild() {
     if (lastBundlePath != null) _remove(File(lastBundlePath!).parent);
   }
 
+  /// Whether a folder in `gen/` was written by [_writeGeneratedBundle]. The cache folder of lyn.json can have other things in
+  /// it, and `"cache": "."` makes `gen/` one of the app's own folders: what Lyn didn't make isn't deleted.
+  static bool _isBuild(Directory dir) =>
+      !FileSystemEntity.isLinkSync(dir.path) && ['lyn_shared.dart', 'lyn_bundle.dart'].any((name) => File('${dir.path}/$name').existsSync());
+
   static void _remove(Directory dir) {
+    if (!_isBuild(dir)) return;
     try {
       dir.deleteSync(recursive: true);
     } on FileSystemException {
@@ -776,13 +799,16 @@ class LynProject {
     }
   }
 
+  /// A file's address for a line `import '…'`. (Uri leaves an apostrophe in a folder's name as it is.)
+  static String _importOf(String path) => Uri.file(path).toString().replaceAll("'", '%27');
+
   /// Writes compiled `.dart` modules + `lyn_bundle.dart` + `lyn_worker.dart` + `package_config.json`.
   String _writeGeneratedBundle(int buildId) {
     final genDir = Directory('${config.cacheDir}/gen/$_build$buildId');
-    if (genDir.existsSync()) genDir.deleteSync(recursive: true); // (of an earlier run)
+    if (_isBuild(genDir)) genDir.deleteSync(recursive: true); // (of an earlier run)
     genDir.createSync(recursive: true);
     final outdated = Directory('${config.cacheDir}/gen/$_build${buildId - 3}');
-    if (buildId > 3 && outdated.existsSync()) outdated.deleteSync(recursive: true);
+    if (buildId > 3 && _isBuild(outdated)) outdated.deleteSync(recursive: true);
 
     final modFiles = <String>[];
     for (final cf in compiledFiles.values) {
@@ -816,7 +842,7 @@ class LynProject {
     final middlewareOf = _writeMiddlewareFiles(genDir, sb);
     String middlewares(Iterable<String> owners) => '[${owners.map((o) => middlewareOf[o]).nonNulls.map((m) => '...$m').join(', ')}]';
     if (config.bootstrap != null && File(config.bootstrap!).existsSync()) {
-      final relBoot = Uri.file(File(config.bootstrap!).absolute.path).toString();
+      final relBoot = _importOf(File(config.bootstrap!).absolute.path);
       sb.writeln("import '$relBoot' as app_bootstrap;");
     }
     final migrations = [
@@ -825,7 +851,7 @@ class LynProject {
           if (f.path.endsWith('.dart') && RegExp(r'\bmigration\s*=').hasMatch(f.readAsStringSync())) f.absolute.path,
     ]..sort();
     for (final (i, path) in migrations.indexed) {
-      sb.writeln("import '${Uri.file(path)}' as migration_$i;");
+      sb.writeln("import '${_importOf(path)}' as migration_$i;");
     }
     sb.writeln();
     sb.writeln('LynApp buildLynApp(LynConfig cfg) {');

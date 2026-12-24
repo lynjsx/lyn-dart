@@ -70,7 +70,7 @@ start at the folder of `lyn.json`; absolute ones work too.
 | `components` | Where `lynd make`, `ui:add`, Studio and the [remote components](ui-components.md#components-from-a-repository) put components | `components` in the first source folder |
 | `extension` | What the generators name source files: `"lynd"` or `"ldart"`. Files of both are always read | `"lynd"` |
 | `public` | Static files, served as they are, but never files whose names start with a dot. A folder of its own | `public` |
-| `cache` | Generated code, sessions while developing, the file cache | `.lyn-cache` |
+| `cache` | Generated code, sessions while developing, the file cache. Give it a folder of its own; a build deletes only what an earlier one made there | `.lyn-cache` |
 | `navigation` | `"spa"`: links swap the page in place and keep shared layouts; `"mpa"`: every link loads a whole page. See [Navigation](pages.md#navigation) | `"spa"` |
 | `bootstrap` | The Dart file that runs before the first request: connections, sign-in, jobs. See [below](#the-bootstrap-file) | `app/boot.dart` when that file exists |
 | `database` | The default SQLite database, or `":memory:"`; `sqlite:` in front of it is fine, another kind of database is refused. Used when the bootstrap file connects none. Opened by the first query | none |
@@ -115,14 +115,14 @@ are lowercase (`ui/pages/index.lynd`), component files have their component's na
 
 | Preset | `ui/` | Other |
 | --- | --- | --- |
-| (default) | layout, home, `/login`, `/dashboard`, `<Counter>` | A `users` table with one account, sign-in |
+| (default) | layout, home, `/register`, `/login`, `/dashboard`, `<Counter>` | A `users` table, sign-up and sign-in |
 | `--minimal` | layout, home, `<Counter>` | No database code (`database` still works) |
 | `--api` | `ui/api/health.lynd`, `ui/api/items.lynd` | An `items` table |
-| `--saas` | the default ones, `/projects` | `users` and `projects` tables, `app/models/project.dart` |
+| `--saas` | the default ones, `/projects`, `/settings` | `users` and `projects` tables, `app/models/project.dart` |
 
-The app's name comes from its folder: `lynd new my-shop` names it "My Shop". The folder may exist when it is empty, or has only `.git`,
-`.gitignore`, `README.md` and `LICENSE`; nothing in it is written over. After `lynd migrate` you sign in at `/login` with `admin@example.com` and
-the password `password`. That account is made while developing only.
+The app's name comes from its folder: `lynd new my-shop` names it "My Shop". The folder may exist when it is empty, or has only `.git`.
+After `lynd migrate` people sign up at `/register`. While developing there is an admin in advance, `admin@example.com` with the password `password`; in
+production there is no account until somebody signs up ([The first account](building-and-deploying.md#the-first-account)).
 
 ## Older projects
 

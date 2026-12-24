@@ -1,5 +1,18 @@
 # Upgrading
 
+## From 0.6 to 0.7
+
+- **`lynd make:crud` makes a page for who is signed in**, and that of `users` for admins. It was open to everyone. `--public` says so now; the pages that you have stay as they are.
+- **A page behind `@Auth` sends visitors to `/login`** when the app has that page. It answered 401 before. Server functions and endpoints still do.
+- Unknown options are refused, by every command. Look at scripts that pass one: it did nothing before.
+- `lynd new` wants an empty folder, but for `.git`. A README or a license in it is no longer enough to go on.
+- New migrations are named `2026_12_24_231527_create_teas`. Those with the older numbers stay valid and run before them.
+- New tables of names with several words are `log_entries`, not `logentrys`. For a name whose table a migration has made already, the old one is used.
+- A page without a title has the name of the app: `name` in `lyn.json`, else `APP_NAME`, else the folder's. It was `Lyn Dart App`.
+- A command finds the app from a folder inside it, too.
+
+## From 0.5 or older
+
 What changes for an existing app that comes from 0.5 or older to 0.6.0. Older projects keep working; the points below are the ones to look at.
 
 ## The project

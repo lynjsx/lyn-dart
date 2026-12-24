@@ -36,7 +36,7 @@ void registerCliTests() {
         for (final cmd in ['serve', 'check', 'list', 'build', 'split:plan']) {
           final (code, _, err) = await _run([cmd, tmp.path]);
           expect(code, 1, cmd);
-          expectContains(err, 'There is no lyn.json in ${tmp.path}');
+          expectContains(err, 'There is no lyn.json in ${tmp.path} or above: ');
           expectNotContains(err, 'Null check');
           final (missing, _, missingErr) = await _run([cmd, '${tmp.path}/nope']);
           expect(missing, 1, cmd);
@@ -45,7 +45,7 @@ void registerCliTests() {
         // Without a folder: the current one (here the repository itself, which is not an app)
         final (code, _, err) = await _run(['serve', '--port', '8755']);
         expect(code, 1);
-        expectContains(err, 'lynd serve <folder>');
+        expectContains(err, 'lynd new my-app makes an app');
       } finally {
         tmp.deleteSync(recursive: true);
       }

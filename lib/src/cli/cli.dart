@@ -8,13 +8,21 @@ import 'dart:convert';
 import 'dart:io' hide HttpException;
 import '../../lyn_dart.dart';
 import '../compiler/source_file.dart';
+import '../db/migration_files.dart';
 import '../dev/mask.dart';
 import '../dev/task_runs.dart';
 import '../lsp/host_check.dart';
+import 'command_line.dart';
 import 'crud.dart';
 import 'program.dart';
 import 'scaffold.dart';
 import 'split.dart';
+
+/// There is no app in a folder.
+class _NoApp implements Exception {
+  final String dir;
+  const _NoApp(this.dir);
+}
 
 class LynCli {
   static const String version = lynVersion;
@@ -23,13 +31,18 @@ class LynCli {
     final stdoutSink = out ?? stdout;
     final stderrSink = err ?? stderr;
 
-    if (args.isEmpty || args.first == '--help' || args.first == '-h' || args.first == 'help') {
+    if (args.isEmpty || args.first == '-h' || args.first == 'help' || args.first != 'lsp' && args.contains('--help')) {
       _printHelp(stdoutSink);
       return 0;
     }
 
     final cmd = args.first;
     final rest = args.sublist(1);
+    final wrong = CommandOptions.problem(cmd, rest);
+    if (wrong != null) {
+      stderrSink.writeln(wrong);
+      return 1;
+    }
 
     try {
       switch (cmd) {
@@ -47,9 +60,13 @@ class LynCli {
           return await _cmdCompile(rest, stdoutSink, stderrSink);
         case 'list':
           return _cmdList(rest, stdoutSink, stderrSink);
+        case 'clear':
+          return _cmdClear(rest, stdoutSink, stderrSink);
+        case 'dev':
         case 'serve':
           return await _cmdServe(rest, stdoutSink, stderrSink);
         case 'make':
+        case 'make:component':
           return _cmdMakeComponent(rest, stdoutSink, stderrSink);
         case 'make:page':
           return _cmdMakePage(rest, stdoutSink, stderrSink);
@@ -64,8 +81,19 @@ class LynCli {
             stdoutSink.writeln('  ${c.name.padRight(14)} [${c.category}] ${c.summary}');
           }
           return 0;
+        case 'ui:add' when rest.contains('--all'):
+          final dir = _appDir(cmd, rest, stderrSink);
+          if (dir == null) return 1;
+          final config = _config(dir, stderrSink);
+          for (final c in UiKit.catalog) {
+            final path = SourceFile.target(config.componentsDir, c.name, config.extension);
+            final isThere = File(path).existsSync() && !rest.contains('--force');
+            if (!isThere) UiKit.add(c.name, config.componentsDir, overwrite: true, extension: config.extension);
+            stdoutSink.writeln('${isThere ? 'Kept what is there' : 'Installed UI component'} -> $path');
+          }
+          return 0;
         case 'ui:add':
-          final (names, config) = _namesAndApp(cmd, rest, stderrSink, '<ComponentName> [folder] [--force]');
+          final (names, config) = _namesAndApp(cmd, rest, stderrSink, '<ComponentName>|--all [folder] [--force]');
           final path = UiKit.add(names.first, config.componentsDir, overwrite: rest.contains('--force'), extension: config.extension);
           stdoutSink.writeln('Installed UI component -> $path');
           return 0;
@@ -106,9 +134,12 @@ class LynCli {
           await LspServer().serveStdio();
           return 0;
         default:
-          stderrSink.writeln('Unknown command "$cmd". Run `lynd help` for usage.');
+          stderrSink.writeln(CommandOptions.unknown(cmd));
           return 1;
       }
+    } on _NoApp catch (e) {
+      stderrSink.writeln(AppFolder.missing(e.dir));
+      return 1;
     } on ArgumentError catch (e) {
       stderrSink.writeln('Error: ${e.message}');
       return 1;
@@ -123,11 +154,12 @@ class LynCli {
 
   static int _cmdNew(List<String> args, StringSink out, StringSink err) {
     final extension = _opt(args, '--ext');
-    final folder = _positional(args);
-    final options = args.where((a) => a.startsWith('--') && !a.startsWith('--ext=') && a != '--ext').map((a) => a.substring(2)).toList();
-    final unknown = options.where((o) => !NewApp.presets.contains(o)).firstOrNull;
-    if (folder == null || folder.trim().isEmpty || unknown != null) {
-      if (unknown != null) err.writeln('There is no option --$unknown.');
+    final words = _positionals(args);
+    final folder = words.firstOrNull;
+    final options = args.where((a) => a.startsWith('--') && !a.startsWith('--ext=') && a != '--ext').map((a) => a.substring(2)).toSet();
+    if (folder == null || folder.trim().isEmpty || words.length > 1 || options.length > 1) {
+      if (words.length > 1) err.writeln('"${words[1]}" is one word too many: write a name with spaces in quotes.');
+      if (options.length > 1) err.writeln('Choose one of --${options.join(', --')}.');
       err.writeln('Usage: lynd new <folder> [--minimal|--api|--saas] [--ext=ldart]');
       return 1;
     }
@@ -139,10 +171,7 @@ class LynCli {
     }
     NewApp.write(folder, preset, extension: extension == null ? null : SourceFile.checked(extension));
     out.writeln('Created "${NewApp.titleOf(folder)}" ($preset) in $folder');
-    out.writeln('  cd $folder');
-    if (preset != 'minimal') out.writeln('  lynd migrate');
-    out.writeln('  lynd serve');
-    if (preset == 'default' || preset == 'saas') out.writeln('Sign in at /login with admin@example.com and the password "password" (only while developing).');
+    out.writeln(NewApp.nextSteps(folder, preset));
     return 0;
   }
 
@@ -226,10 +255,25 @@ class LynCli {
       return 1;
     }
     out.writeln('Built ${report.fileCount} .lynd file(s) -> $program');
-    out.writeln('Copy its folder to the server and start the program there. It needs, as variables or in an .env file next to it:');
+    out.writeln('Copy its folder to the server. The program needs, as variables or in an .env file next to it:');
     out.writeln('  APP_KEY               a secret of your own, such as ${randomHex(32)}');
     if (proj.config.admin) out.writeln('  LYN_ADMIN_PASSWORD    for the admin console, unless your code says who may open it');
     out.writeln('  PORT                  ${proj.config.port} without it');
+    final migrations = Directory(proj.config.migrationsDir);
+    final hasMigrations = migrations.existsSync() && migrations.listSync().any((f) => f.path.endsWith('.dart'));
+    out.writeln('Start it there${hasMigrations ? ', after the migrations' : ''}:');
+    if (hasMigrations) out.writeln('  ./server migrate');
+    out.writeln('  ./server');
+    if (proj.pages.any((p) => p.pattern == '/register')) out.writeln('No account is made in advance: the first one signs up at /register.');
+    return 0;
+  }
+
+  static int _cmdClear(List<String> args, StringSink out, StringSink err) {
+    final dir = _appDir('clear', args, err, only: true);
+    if (dir == null) return 1;
+    final config = _config(dir, err);
+    final n = LynProject.clearBuilds(config.cacheDir);
+    out.writeln(n == 0 ? 'Nothing to clear in ${config.cacheDir}.' : 'Cleared $n build${n == 1 ? '' : 's'} from ${config.cacheDir}. Sessions, caches and mails stay.');
     return 0;
   }
 
@@ -282,6 +326,7 @@ class LynCli {
       }
     }
 
+    if (Env.isProduction() && node == null) Env.warnWithoutKey(err.writeln);
     if (Env.unknownStage != null && node == null) err.writeln('[lyn] ${Env.unknownStage}.');
     var cfg = _config(dir, node == null ? err : StringBuffer(), dev: !Env.isProduction(), admin: enableAdmin ? true : null, studio: !Env.isProduction());
     final port = asked == null ? cfg.port : int.parse(asked);
@@ -502,25 +547,51 @@ class LynCli {
     // (a folder could also be the name of a field)
     if (given.length > 1 && File('${given.last}/lyn.json').existsSync()) throw ArgumentError('"${given.last}" is the folder of an app: write --dir ${given.last}');
     if (given.isEmpty) {
-      err.writeln('Usage: lynd make:crud <Name> [title price:float note:text? done:bool ...] [--auth] [--virtual] [--force] [--dir DIR]');
+      err.writeln('Usage: lynd make:crud <Name> [title price:float note:text? done:bool ...] [--public] [--virtual] [--force] [--dir DIR]');
+      err.writeln('The fields can also be written --fields=title,price:float');
       err.writeln('Types: ${Crud.types.join(', ')}. A ? at the end: the field may be empty.');
       return 1;
     }
-    final crud = Crud(given.first, given.sublist(1), auth: args.contains('--auth'), virtual: args.contains('--virtual'));
-    for (final path in crud.write(_here(args, err), overwrite: args.contains('--force'))) {
+    final auth = !args.contains('--public'), virtual = args.contains('--virtual');
+    if (!auth && args.contains('--auth')) throw ArgumentError('Choose one: --auth (whoever is signed in, as without it) or --public (everyone)');
+    final fields = [...given.sublist(1), ...?_opt(args, '--fields')?.split(',').map((f) => f.trim()).where((f) => f.isNotEmpty)];
+    final config = _here(args, err);
+    final crud = _forTable(config, given.first, fields, auth: auth, virtual: virtual) ??
+        Crud(given.first, fields, auth: auth, virtual: virtual, table: Crud.tableFor(given.first, config.migrationsDir));
+    final pageIsThere = File(SourceFile.target(config.pagesDir ?? '${config.uiDir}/pages', crud.table, config.extension)).existsSync();
+    final own = fields.isEmpty && !crud.exists && !pageIsThere ? MigrationFiles.making(config.migrationsDir, crud.table) : null;
+    if (own != null) {
+      throw ArgumentError('$own makes the table "${crud.table}", which the database doesn\'t have yet: run `${Shell.lynd()} migrate` first and the page gets its columns, or name the fields');
+    }
+    final files = crud.write(config, overwrite: args.contains('--force'));
+    for (final path in files) {
       out.writeln('Created $path');
     }
-    out.writeln('Make the table with `lynd migrate`, then open /${crud.table}.');
-    if (!args.contains('--auth')) {
-      out.writeln('Everyone who can open the app can change these rows. With --auth only those who signed in can.');
-    }
+    out.writeln(crud.nextSteps(config, files));
     return 0;
+  }
+
+  /// Without fields, for a table that is in the app's SQLite file: the page of its columns.
+  static Crud? _forTable(LynConfig config, String name, List<String> fields, {required bool auth, required bool virtual}) {
+    final file = config.databaseFile;
+    if (fields.isNotEmpty || Db.hasConnection || file == null || !File(file).existsSync()) return null;
+    try {
+      Db.connect('sqlite:$file');
+      final crud = Crud.of(name, fields, auth: auth, virtual: virtual);
+      return crud.exists ? crud : null;
+    } on ArgumentError {
+      rethrow;
+    } catch (_) {
+      return null; // (a file that can't be read: `lynd migrate` says why)
+    } finally {
+      Db.disconnectAll();
+    }
   }
 
   static int _cmdMakeModel(List<String> args, StringSink out, StringSink err) {
     final (names, config) = _namesAndApp('make:model', args, err, '<ModelName> [folder]');
     final name = _name(names.first);
-    final table = '${name.toLowerCase()}s';
+    final table = Crud.tableFor(name, config.migrationsDir);
     final f = File('${config.root}/app/models/${name.toLowerCase()}.dart');
     if (_exists(f, err)) return 1;
     _write(f, '''import 'package:lyn_dart/lyn_dart.dart';
@@ -546,25 +617,28 @@ class $name extends Model {
   static int _cmdMakeMigration(List<String> args, StringSink out, StringSink err) {
     final (names, config) = _namesAndApp('make:migration', args, err, '<name> [folder]');
     final name = _name(names.first);
-    final ts = DateTime.now().toUtc().millisecondsSinceEpoch;
-    final f = File('${config.migrationsDir}/${ts}_$name.dart');
+    final id = MigrationFiles.next(config.migrationsDir, name);
+    final f = File('${config.migrationsDir}/$id.dart');
+    // `create_teas` and `create_teas_table` make the table teas, a name of one word that table
+    final table = RegExp(r'^create_(\w+?)(?:_table)?$').firstMatch(name)?[1] ?? (name.contains('_') ? null : name);
     _write(f, '''import 'package:lyn_dart/lyn_dart.dart';
 
 final migration = Migration(
-  name: '${ts}_$name',
+  name: '$id',
   up: () {
-    Schema.create('$name', (t) {
+${table == null ? "    // Schema.table('teas', (t) => t.string('origin').nullable());" : """    Schema.create('$table', (t) {
       t.id();
       t.string('name');
       t.timestamps();
-    });
+    });"""}
   },
   down: () {
-    Schema.dropIfExists('$name');
+${table == null ? '    // What undoes it' : "    Schema.dropIfExists('$table');"}
   },
 );
 ''');
     out.writeln('Created migration -> ${f.path}');
+    out.writeln('Run it with `${Shell.lynd()} migrate`.');
     return 0;
   }
 
@@ -576,7 +650,11 @@ final migration = Migration(
     return null;
   }
 
-  static LynConfig _here(List<String> args, StringSink err) => _config(_opt(args, '--dir') ?? Directory.current.path, err);
+  static LynConfig _here(List<String> args, StringSink err) {
+    final dir = _opt(args, '--dir') ?? Directory.current.path;
+    if (!Directory(dir).existsSync()) throw ArgumentError('There is no folder "$dir"');
+    return _config(AppFolder.find(dir) ?? (throw _NoApp(dir)), err);
+  }
 
   /// A name that becomes one in Dart code, and a file's.
   static String _name(String text) => RegExp(r'^[A-Za-z][A-Za-z0-9_]{0,99}$').hasMatch(text)
@@ -588,7 +666,7 @@ final migration = Migration(
     ..writeAsStringSync(text);
 
   /// Options that take the next argument as their value.
-  static const _valueOptions = {'--dir', '--host', '--port', '--service', '--replicas', '--node', '--out', '--target-os', '--target-arch', '--queue', '--ext'};
+  static const _valueOptions = {'--dir', '--host', '--port', '--service', '--replicas', '--node', '--out', '--target-os', '--target-arch', '--queue', '--ext', '--fields'};
 
   /// The arguments that are neither options nor an option's value.
   static List<String> _positionals(List<String> args) => [
@@ -628,14 +706,9 @@ final migration = Migration(
       err.writeln('There is no folder "$dir".');
       return null;
     }
-    if (!File('$dir${Platform.pathSeparator}lyn.json').existsSync()) {
-      err.writeln('There is no lyn.json in ${Directory(dir).absolute.path}, so this is not the folder of a Lyn app.');
-      err.writeln(given == null
-          ? 'Go to the folder that has one, or name it: lynd $command <folder>'
-          : 'Name the folder that has one (`lynd new <name>` makes a new app).');
-      return null;
-    }
-    return dir;
+    final app = AppFolder.find(dir);
+    if (app == null) err.writeln(AppFolder.missing(dir));
+    return app;
   }
 
   static String? _opt(List<String> args, String flag) {
@@ -654,21 +727,24 @@ Usage: lynd <command> [options]
 
 Commands:
   new <folder> [--minimal|--api|--saas]  Make a new app; with --ext=ldart its files end in .ldart
-  serve [dir] [--port N]               Start dev server with Isolate HMR & Studio
+  serve [dir] [--port N] (or dev)      Start dev server with Isolate HMR & Studio
         [--host 127.0.0.1] [--admin] [--service NAME]
         [--split [--replicas N]]       The same, with each @Service in processes of its own
   check [dir]                          Compile & type-check all .lynd files
-  build [dir] | compile <file|dir>     Compile .lynd files to Dart + JS bundles
+  build [dir] (or compile)             Compile .lynd files to Dart + JS bundles
   build [dir] --exe [--out dist]       Make a folder to run on a server: program, scripts, public files
         [--target-os linux --target-arch x64]
   list [dir]                           List discovered pages, endpoints, RPCs & RBAC
-  make <Component>                     Generate a .lynd component
+  clear [dir]                          Delete what builds wrote into the cache folder
+  make:component <Component>           Generate a .lynd component
   make:page <name>                     Generate a .lynd page
   make:crud <Name> [field:type ...]    Generate a page that lists, adds, changes and deletes rows, and its table
-        [--auth] [--virtual] [--force]
+        [--fields=name,price:float]    The fields, written in one option
+        [--public]                     Open to everyone. Without it, to who is signed in; the accounts to admins
+        [--virtual] [--force]
   make:model <Model>                   Generate a model in app/models/
   make:migration <name>                Generate a database migration
-  ui:list | ui:add | ui:crud           Manage pre-built zero-JS UI Kit components
+  ui:list | ui:add <Name>|--all | ui:crud  Manage pre-built zero-JS UI Kit components
   ui:export | ui:install               Export / install portable component JSON bundles
   migrate [:status | :rollback]        Apply the migrations of the app, list them, or undo the last batch
   queue:work [--watch] [--queue NAME]  Run the jobs that are due; with --watch, go on until stopped
@@ -678,7 +754,9 @@ Commands:
   split:plan [--replicas N]            Print microservice --split topology plan
   service:keygen [name]                Generate Ed25519 signing/public key pair
   lsp                                  Start built-in LSP 3.17 stdio language server
-  version                              Show lyn-dart version
+  version, help                        Show lyn-dart's version, or this
+
+Commands work in the app of the current folder, or in the one that is named: lynd check my-app, or --dir my-app.
 ''');
   }
 }

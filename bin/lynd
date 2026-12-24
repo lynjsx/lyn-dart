@@ -1,7 +1,20 @@
 #!/usr/bin/env bash
 set -euo pipefail
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
-DART_BIN="${DART_BIN:-$(command -v dart || echo /opt/homebrew/bin/dart)}"
+# The file itself, when this is a link to it
+SELF="${BASH_SOURCE[0]}"
+while [[ -L "$SELF" ]]; do
+  LINK="$(readlink "$SELF")"
+  case "$LINK" in /*) SELF="$LINK" ;; *) SELF="$(dirname "$SELF")/$LINK" ;; esac
+done
+ROOT_DIR="$(cd "$(dirname "$SELF")/.." && pwd -P)"
+DART_BIN="${DART_BIN:-$(command -v dart || true)}"
+for place in /opt/homebrew/bin/dart /usr/local/bin/dart /usr/lib/dart/bin/dart; do # (where its installers put it)
+  if [[ -z "$DART_BIN" && -x "$place" ]]; then DART_BIN="$place"; fi
+done
+if [[ -z "$DART_BIN" ]]; then
+  echo "lynd: Dart isn't here, or not on the PATH. Install Dart 3.5 or newer: https://dart.dev/get-dart (on a Mac: brew install dart-lang/dart/dart)" >&2
+  exit 1
+fi
 export LYN_DART_HOME="$ROOT_DIR"
+export LYND_COMMAND="$ROOT_DIR/bin/lynd" # (what `lynd new` prints to run next)
 exec "$DART_BIN" run "$ROOT_DIR/bin/lynd.dart" "$@"

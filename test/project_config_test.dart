@@ -6,6 +6,7 @@ import 'dart:io';
 import 'package:lyn_dart/lyn_dart.dart';
 import 'package:lyn_dart/src/cli/cli.dart';
 import 'package:lyn_dart/src/cli/scaffold.dart';
+import 'package:lyn_dart/src/dev/activity_store.dart';
 import 'harness.dart';
 import 'served.dart';
 
@@ -43,6 +44,38 @@ String _refusal(String dir) {
 
 void registerProjectConfigTests() {
   group('Project configuration', () {
+    test('a build deletes nothing but earlier builds, also when "cache" is the app itself', () async {
+      final theirs = ['gen/tasks/a.csv', 'gen/task-lists/a.csv', 'gen/task1-1/a.csv', 'studio/mail/list.json', 'public/a.css', 'data/a.csv'];
+      await _inFolder({
+        'lyn.json': jsonEncode({'cache': '.'}),
+        'ui/pages/index.lynd': "import 'package:lyn_dart/lyn_dart.dart';\n\nLynNode Index() {\n  return (<main>Home</main>);\n}\n",
+        for (final f in theirs) f: f,
+        'gen/task2-1/lyn_bundle.dart': '// of a command that was killed',
+      }, (dir) async {
+        for (final d in ['gen/tasks', 'gen/task-lists', 'gen/task1-1', 'gen/task2-1']) {
+          Process.runSync('touch', ['-t', '202601010000', '$dir/$d']);
+        }
+        final project = LynProject(LynConfig.load(dir))..ownBuild();
+        expect(project.compileAll().ok, true);
+        final task = File(project.lastBundlePath!).parent;
+        expect(task.existsSync(), true);
+        project.removeBuild();
+        expect(task.existsSync(), false);
+        final first = LynProject(LynConfig.load(dir))..compileAll();
+        final number = int.parse(RegExp(r'[/\\]b(\d+)[/\\]lyn_bundle').firstMatch(first.lastBundlePath!)![1]!);
+        File('$dir/gen/b${number + 1}/a.csv')
+          ..parent.createSync()
+          ..writeAsStringSync('theirs');
+        expect(LynProject(LynConfig.load(dir)).compileAll().ok, true);
+        expect(File('$dir/gen/b${number + 1}/a.csv').readAsStringSync(), 'theirs');
+        ActivityStore(dir).clearMails();
+        for (final f in theirs) {
+          expect(File('$dir/$f').existsSync() ? File('$dir/$f').readAsStringSync() : 'gone', f);
+        }
+        expect(Directory('$dir/gen/task2-1').existsSync(), false);
+      });
+    });
+
     test('every standard key counts, and has its default when it is missing', () async {
       await _inFolder({
         'lyn.json': jsonEncode({
@@ -241,16 +274,16 @@ void registerProjectConfigTests() {
       });
     });
 
-    test('a folder with files of yours is left alone; one with a new repository\'s isn\'t, and keeps them', () async {
-      await _inFolder({'taken/notes.txt': 'mine', 'repo/README.md': 'mine', 'repo/.gitignore': 'mine', 'repo/.git/HEAD': 'x', 'file': ''}, (dir) async {
-        for (final target in ['taken', 'file']) {
+    test('a folder with files of yours is left alone; one that has only .git isn\'t', () async {
+      await _inFolder({'taken/notes.txt': 'mine', 'mixed/.git/HEAD': 'x', 'mixed/README.md': 'mine', 'repo/.git/HEAD': 'x', 'file': ''}, (dir) async {
+        for (final target in ['taken', 'mixed', 'file']) {
           final (code, _, err) = await _run(['new', '$dir/$target']);
           expect(code, 1, target);
           expectContains(err, target);
         }
         expect(Directory('$dir/taken').listSync().length, 1);
         expect((await _run(['new', '$dir/repo', '--minimal'])).$1, 0);
-        expect([File('$dir/repo/README.md').readAsStringSync(), File('$dir/repo/.gitignore').readAsStringSync()], ['mine', 'mine']);
+        expect(File('$dir/repo/.git/HEAD').readAsStringSync(), 'x');
         expect((await _run(['new', '$dir/repo'])).$1, 1, 'a second time');
         expect((await _run(['new'])).$1, 1);
         expect((await _run(['new', '$dir/x', '--fancy'])).$1, 1);

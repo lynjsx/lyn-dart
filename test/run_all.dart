@@ -14,6 +14,7 @@ import 'dart_in_browser_test.dart';
 import 'edge_cases_test.dart';
 import 'env_file_test.dart';
 import 'error_details_test.dart';
+import 'first_install_test.dart';
 import 'flow_test.dart';
 import 'hardening_test.dart';
 import 'headers_test.dart';
@@ -37,6 +38,7 @@ Future<void> main() async {
   registerCompilerTests();
   registerCliTests();
   registerFlowTests();
+  registerFirstInstallTests();
   registerPageTests();
   registerDartInBrowserTests();
   registerHardeningTests();
