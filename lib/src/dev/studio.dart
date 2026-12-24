@@ -802,9 +802,11 @@ class LynStudio {
   Map<String, dynamic> _crud(JsonBody body) {
     final model = body.text('model').trim();
     final fields = body.text('fields').split(RegExp(r'[,\s]+')).where((f) => f.isNotEmpty).toList();
-    final auth = body.flag('auth'), virtual = body.flag('virtual'), force = body.flag('force');
+    final auth = body.flag('auth') || !body.has('auth'), virtual = body.flag('virtual'), force = body.flag('force');
     if (model.isEmpty) throw const RpcError('Model or table name is required', 400);
-    final made = Crud.of(model, fields, auth: auth, virtual: virtual);
+    // (the accounts are for admins, whatever the box says)
+    var made = Crud.of(model, fields, auth: auth, virtual: virtual);
+    if (made.table.toLowerCase() == 'users') made = Crud.of(model, fields, virtual: virtual);
     final files = made.write(config, overwrite: force);
     final page = _current().pages.where((p) => p.file == files.first).firstOrNull;
     return {
@@ -813,7 +815,7 @@ class LynStudio {
       'component': '${made.name}Crud',
       'table': made.table,
       'route': page?.pattern,
-      'mode': '${virtual ? 'VirtualList' : 'Paginated DataTable'}${files.length > 1 ? ', with the migration ${_relative(files[1])} to run' : ''}',
+      'mode': '${virtual ? 'VirtualList' : 'Paginated DataTable'}${switch (made.access) { CrudAccess.signedIn => '', CrudAccess.admins => ', for admins only', CrudAccess.everyone => ', which everyone can open and change: put @Auth() on it before others can reach the app' }}${files.length > 1 ? ', with the migration ${_relative(files[1])} to run' : ''}',
     };
   }
 

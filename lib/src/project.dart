@@ -764,6 +764,22 @@ class LynProject {
     }
   }
 
+  /// Deletes the builds in the cache folder [cacheDir], and says how many there were: only folders of [_writeGeneratedBundle].
+  static int clearBuilds(String cacheDir) {
+    final split = Directory('$cacheDir/split');
+    final caches = [cacheDir, if (split.existsSync()) for (final d in split.listSync(followLinks: false).whereType<Directory>()) d.path];
+    var n = 0;
+    for (final gen in caches.map((c) => Directory('$c/gen')).where((d) => d.existsSync())) {
+      for (final dir in gen.listSync(followLinks: false).whereType<Directory>()) {
+        final name = dir.uri.pathSegments.lastWhere((s) => s.isNotEmpty);
+        if (!RegExp(r'^(b\d+|task\d+-\d+)$').hasMatch(name) || !File('${dir.path}/lyn_bundle.dart').existsSync()) continue;
+        _remove(dir);
+        n++;
+      }
+    }
+    return n;
+  }
+
   void removeBuild() {
     if (lastBundlePath != null) _remove(File(lastBundlePath!).parent);
   }
@@ -775,6 +791,9 @@ class LynProject {
       // (another one removed it)
     }
   }
+
+  /// A file's address for a line `import '…'`. (Uri leaves an apostrophe in a folder's name as it is.)
+  static String _importOf(String path) => Uri.file(path).toString().replaceAll("'", '%27');
 
   /// Writes compiled `.dart` modules + `lyn_bundle.dart` + `lyn_worker.dart` + `package_config.json`.
   String _writeGeneratedBundle(int buildId) {
@@ -816,7 +835,7 @@ class LynProject {
     final middlewareOf = _writeMiddlewareFiles(genDir, sb);
     String middlewares(Iterable<String> owners) => '[${owners.map((o) => middlewareOf[o]).nonNulls.map((m) => '...$m').join(', ')}]';
     if (config.bootstrap != null && File(config.bootstrap!).existsSync()) {
-      final relBoot = Uri.file(File(config.bootstrap!).absolute.path).toString();
+      final relBoot = _importOf(File(config.bootstrap!).absolute.path);
       sb.writeln("import '$relBoot' as app_bootstrap;");
     }
     final migrations = [
@@ -825,7 +844,7 @@ class LynProject {
           if (f.path.endsWith('.dart') && RegExp(r'\bmigration\s*=').hasMatch(f.readAsStringSync())) f.absolute.path,
     ]..sort();
     for (final (i, path) in migrations.indexed) {
-      sb.writeln("import '${Uri.file(path)}' as migration_$i;");
+      sb.writeln("import '${_importOf(path)}' as migration_$i;");
     }
     sb.writeln();
     sb.writeln('LynApp buildLynApp(LynConfig cfg) {');

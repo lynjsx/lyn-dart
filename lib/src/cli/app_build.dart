@@ -10,6 +10,7 @@ import '../project.dart';
 import '../runtime/browser_runtime.dart';
 import '../schedule/schedule.dart';
 import 'app_tasks.dart';
+import 'command_line.dart';
 
 class AppBuild {
   static const _marker = '.lynd-build';
@@ -104,6 +105,18 @@ Future<void> runBuiltApp(List<String> given, LynApp Function(LynConfig) build) a
   final args = TaskRuns.withTask(given);
   final home = File(Platform.resolvedExecutable).parent.path;
   Directory.current = home;
+  // Said before the app starts, which may already write
+  final command = args.firstOrNull ?? 'serve';
+  final option = command.startsWith('-') ? command : (command == 'serve' ? args.elementAtOrNull(1) : null);
+  final wrong = option == null && command != 'serve' && !appTasks.contains(command)
+      ? 'Unknown command "$command". There are serve, ${appTasks.join(', ')}'
+      : option != null
+          ? 'The program takes PORT and HOST as variables, or from .env: $option is not an option'
+          : CommandOptions.problem(command, args.skip(1).toList());
+  if (wrong != null) {
+    stderr.writeln(wrong);
+    exit(1);
+  }
   Env.load(home);
   if ((Env.get('APP_ENV') ?? '').isEmpty && (Env.get('LYN_ENV') ?? '').isEmpty) Env.set('APP_ENV', 'production');
   try {
@@ -115,6 +128,7 @@ Future<void> runBuiltApp(List<String> given, LynApp Function(LynConfig) build) a
     if (args.isNotEmpty && args.first != 'serve') {
       exit(await runAppTask(app, args, out: stdout.writeln, err: stderr.writeln));
     }
+    if (Env.isProduction()) Env.warnWithoutKey(stderr.writeln);
     final host = Env.get('HOST', '127.0.0.1')!;
     final server = await app.listen(host: host, port: int.parse(Env.get('PORT', '${config.port}')!));
     stdout.writeln('Listening on http://$host:${server.port}');

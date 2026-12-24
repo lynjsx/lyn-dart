@@ -241,16 +241,16 @@ void registerProjectConfigTests() {
       });
     });
 
-    test('a folder with files of yours is left alone; one with a new repository\'s isn\'t, and keeps them', () async {
-      await _inFolder({'taken/notes.txt': 'mine', 'repo/README.md': 'mine', 'repo/.gitignore': 'mine', 'repo/.git/HEAD': 'x', 'file': ''}, (dir) async {
-        for (final target in ['taken', 'file']) {
+    test('a folder with files of yours is left alone; one that has only .git isn\'t', () async {
+      await _inFolder({'taken/notes.txt': 'mine', 'mixed/.git/HEAD': 'x', 'mixed/README.md': 'mine', 'repo/.git/HEAD': 'x', 'file': ''}, (dir) async {
+        for (final target in ['taken', 'mixed', 'file']) {
           final (code, _, err) = await _run(['new', '$dir/$target']);
           expect(code, 1, target);
           expectContains(err, target);
         }
         expect(Directory('$dir/taken').listSync().length, 1);
         expect((await _run(['new', '$dir/repo', '--minimal'])).$1, 0);
-        expect([File('$dir/repo/README.md').readAsStringSync(), File('$dir/repo/.gitignore').readAsStringSync()], ['mine', 'mine']);
+        expect(File('$dir/repo/.git/HEAD').readAsStringSync(), 'x');
         expect((await _run(['new', '$dir/repo'])).$1, 1, 'a second time');
         expect((await _run(['new'])).$1, 1);
         expect((await _run(['new', '$dir/x', '--fancy'])).$1, 1);

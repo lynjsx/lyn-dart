@@ -25,8 +25,6 @@ class JsonBody {
     throw const RpcError('Send a JSON object', 400);
   }
 
-  bool has(String key) => _fields[key] != null;
-
   Object? operator [](String key) => _fields[key];
 
   /// Text (or a number, as text); '' when it is missing or null.
@@ -66,6 +64,8 @@ class JsonBody {
         true => true,
         _ => throw RpcError('"$key" must be true or false', 422),
       };
+
+  bool has(String key) => _fields[key] != null;
 
   /// A list of texts or whole numbers, as text; empty when it is missing or null.
   List<String> texts(String key) {

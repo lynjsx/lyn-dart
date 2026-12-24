@@ -134,6 +134,11 @@ class Env {
         _ => null,
       };
 
+  /// Says once, when a server starts in production, that it has no APP_KEY.
+  static void warnWithoutKey(void Function(String line) say) {
+    if ((get('APP_KEY') ?? '').trim().isEmpty) say('[lyn] WARNING: APP_KEY is not set. Tokens, signed links and OAuth fail without it: put a secret of 32 random bytes or more into .env');
+  }
+
   static (String, String)? _stage() {
     for (final variable in const ['LYN_ENV', 'APP_ENV']) {
       final name = get(variable)?.trim() ?? '';

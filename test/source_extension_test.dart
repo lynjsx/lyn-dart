@@ -252,7 +252,7 @@ void registerSourceExtensionTests() {
         expect((await _run(['queue:retry', '--dir', '$dir/a', 'job_1'])).$3, 'There is no failed job job_1.\n');
         expect((await _run(['queue:work', '--queue', 'mails', '$dir/a'])).$2, 'Processed 0 job(s).\n');
         for (final (args, why) in [
-          (['migrate', '$dir/none'], 'There is no folder'), (['migrate', '$dir/b'], 'There is no lyn.json'), (['migrate', '$dir/a', 'x'], '"x" is one word too many'), //
+          (['migrate', '$dir/none'], 'There is no folder'), (['migrate', '$dir/b'], 'There are no .lynd files in'), (['migrate', '$dir/a', 'x'], '"x" is one word too many'), //
           (['queue:status', '$dir/a', '--dir', '$dir/a'], 'is one word too many'),
           (['make', 'Card', '$dir/b'], 'is not the folder of a Lyn app'), (['make', 'Card', 'Other'], '"Other" is not the folder'), (['make', 'Card', '$dir/a', 'x'], '"x" is one word too many'),
           (['make', '--dir', '$dir/a'], 'Usage: lynd make <ComponentName>'), (['make:crud', 'Tea', 'name', '$dir/a'], 'is the folder of an app: write --dir'),
