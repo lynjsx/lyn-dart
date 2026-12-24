@@ -32,6 +32,7 @@ import '../runtime/component_context.dart';
 import '../runtime/lyn_node.dart';
 import '../runtime/server_registry.dart';
 import '../runtime/zindex.dart';
+import '../service/mesh.dart';
 import 'middleware.dart';
 import 'request.dart';
 import 'response.dart';
@@ -73,6 +74,7 @@ class LynApp {
             ) {
     // For code that connects no database itself: the one lyn.json names
     if (this.config.databaseFile != null) Db.useDefault(this.config.databaseFile);
+    Mesh.configure(this.config.services);
     Permissions.wireHooks();
     Live.wireHooks();
     LynQueue.wireHooks();

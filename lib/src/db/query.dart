@@ -328,7 +328,14 @@ class Query {
     final total = count();
     final lastPage = total == 0 ? 1 : ((total + safePer - 1) ~/ safePer);
     final cur = page.clamp(1, lastPage);
-    final items = limit(safePer).offset((cur - 1) * safePer).get();
+    final (ownLimit, ownOffset) = (_limit, _offset); // the query may be used again, for an update() for example
+    final List<Map<String, dynamic>> items;
+    try {
+      items = limit(safePer).offset((cur - 1) * safePer).get();
+    } finally {
+      _limit = ownLimit;
+      _offset = ownOffset;
+    }
     return {
       'data': items,
       'total': total,
@@ -355,7 +362,26 @@ class Query {
     return id;
   }
 
+  /// Refuses what an UPDATE or DELETE would leave out of its SQL: it would change every row that the conditions match.
+  void _onlyWheres(String what) {
+    final part = _joins.isNotEmpty
+        ? 'join'
+        : _groups.isNotEmpty
+            ? 'groupBy'
+            : _limit != null
+                ? 'limit'
+                : _offset != null
+                    ? 'offset'
+                    : null;
+    if (part != null) {
+      throw StateError("$what() can't follow $part(), which it would ignore: read the ids of the rows first, then use whereIn('id', ids)");
+    }
+  }
+
+  /// Changes the rows that the conditions match and says how many. After join, groupBy, limit or offset it throws, and so
+  /// do [increment], [decrement] and [delete].
   int update(Map<String, dynamic> data) {
+    _onlyWheres('update');
     if (data.isEmpty) return 0;
     final sets = <String>[];
     final bindings = <dynamic>[];
@@ -373,7 +399,12 @@ class Query {
   }
 
   /// Adds to a number in the database itself, so that two requests at once both count. [also] sets other columns.
-  int increment(String column, [num by = 1, Map<String, dynamic> also = const {}]) {
+  int increment(String column, [num by = 1, Map<String, dynamic> also = const {}]) => _add('increment', column, by, also);
+
+  int decrement(String column, [num by = 1, Map<String, dynamic> also = const {}]) => _add('decrement', column, -by, also);
+
+  int _add(String what, String column, num by, Map<String, dynamic> also) {
+    _onlyWheres(what);
     final col = _conn.quoteIdentifier(column);
     final sets = ['$col = $col + ?', for (final k in also.keys) '${_conn.quoteIdentifier(k)} = ?'];
     final bindings = <dynamic>[by, ...also.values];
@@ -383,8 +414,6 @@ class Query {
     _conn.notifyWrite(tableName, _trackedRowId);
     return affected;
   }
-
-  int decrement(String column, [num by = 1, Map<String, dynamic> also = const {}]) => increment(column, -by, also);
 
   int upsert(
     Map<String, dynamic> data,
@@ -425,6 +454,7 @@ class Query {
   }
 
   int delete() {
+    _onlyWheres('delete');
     final sb = StringBuffer('DELETE FROM ${_conn.quoteIdentifier(tableName)}');
     final bindings = <dynamic>[];
     _appendWhere(sb, bindings);
