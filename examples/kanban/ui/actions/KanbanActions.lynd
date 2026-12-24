@@ -4,20 +4,14 @@ library kanban.ui.actions;
 /// Atomic Drag-and-Drop Reordering, Durable Queue Jobs, Mailer Digest, Cron Schedule, RBAC & RPC Actions.
 import 'dart:convert';
 import 'dart:io';
+import '../../../app/boot.dart';
 
 bool _kanbanBooted = false;
-String _kanbanDataDir = '';
 
-String kanbanDataDir() {
-  if (_kanbanDataDir.isEmpty) {
-    final envDir = Env.get('KANBAN_DATA_DIR')?.trim();
-    _kanbanDataDir = (envDir != null && envDir.isNotEmpty)
-        ? envDir
-        : '${Directory.current.path}/examples/kanban/data';
-    Directory('$_kanbanDataDir/storage').createSync(recursive: true);
-  }
-  return _kanbanDataDir;
-}
+/// KANBAN_DATA_DIR: one folder for all that the app writes, the database too. Empty without it.
+String _kanbanOwnDir() => (Env.get('KANBAN_DATA_DIR') ?? '').trim();
+
+String kanbanDataDir() => _kanbanOwnDir().isEmpty ? storageDir : _kanbanOwnDir();
 
 String _isoDateOffset(int days) {
   final dt = DateTime.now().add(Duration(days: days));
@@ -32,11 +26,10 @@ String _fmtTime(int epochSec) {
 
 void ensureKanbanBoot() {
   if (_kanbanBooted && Db.hasConnection && Schema.hasTable('tasks')) return;
-  final dir = kanbanDataDir();
+  final own = _kanbanOwnDir();
+  Directory(kanbanDataDir()).createSync(recursive: true);
   // The database of lyn.json, or one of its own in KANBAN_DATA_DIR
-  if (!Db.hasConnection || (Env.get('KANBAN_DATA_DIR') ?? '').trim().isNotEmpty) {
-    Db.connect('sqlite:$dir/kanban.sqlite');
-  }
+  if (own.isNotEmpty) Db.connect('sqlite:$own/kanban.sqlite');
   if (!Schema.hasTable('users')) {
     Schema.create('users', (t) {
       t.id();
@@ -128,12 +121,12 @@ void ensureKanbanBoot() {
   Storage.register(
     'local',
     LocalDisk(
-      '$dir/storage',
+      own.isEmpty ? storageDir : '$own/storage',
       baseUrl: '/storage',
       signingSecret: Env.get('APP_KEY') ?? 'sprintflow-dev-signing-key-32bytes!!',
     ),
   );
-  Mailer.use(LogMailTransport('$dir/mail.log'));
+  Mailer.use(LogMailTransport('${kanbanDataDir()}/mail.log'));
 
   Auth.defineGate('manage_board', (u, args) => u is Map && const {'admin', 'lead'}.contains(u['role']));
   Auth.defineGate('admin_workspace', (u, args) => u is Map && u['role'] == 'admin');
