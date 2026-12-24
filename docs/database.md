@@ -95,7 +95,7 @@ print([rows, one, title, total, any]);
 | `count()`, `sum(c)`, `avg(c)`, `min(c)`, `max(c)`, `exists()` | `sum` to `max` return a `double` |
 | `paginate(page: 2, perPage: 15)` | `{data, total, per_page, current_page, last_page}` |
 | `insert(map)`, `insertGetId(map)` | Returns the number of rows, or the new id |
-| `update(map)`, `delete()` | Returns the number of rows. **Without a `where` they change every row** |
+| `update(map)`, `delete()` | Returns the number of rows. **Without a `where` they change every row.** After `limit`, `offset`, `join` or `groupBy` they throw and change nothing: read the ids first, then `whereIn('id', ids)` |
 | `increment(column, 1)`, `decrement(column, 1)` | Count in the database, so two requests at once both count. A map as third argument sets other columns |
 | `upsert(map, ['email'])` | Insert, or update the row with the same `email` |
 
