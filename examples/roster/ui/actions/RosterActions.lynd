@@ -1136,9 +1136,9 @@ Map<String, dynamic> save_shift(
     },
     {
       'department_id': 'required|integer|min:1',
-      'work_date': r'required|regex:/^\d{4}-\d{2}-\d{2}$/',
-      'start_time': r'required|regex:/^\d{2}:\d{2}$/',
-      'end_time': r'required|regex:/^\d{2}:\d{2}$/',
+      'work_date': r'required|regex:^\d{4}-\d{2}-\d{2}$',
+      'start_time': r'required|regex:^\d{2}:\d{2}$',
+      'end_time': r'required|regex:^\d{2}:\d{2}$',
       'break_mins': 'integer|min:0|max:180',
       'shift_type': 'required|in:morning,afternoon,night,on_call',
       'status': 'required|in:draft,published,open,completed',
@@ -1452,8 +1452,8 @@ int create_time_off(String startDate, String endDate, String type, String reason
       'reason': reason.trim(),
     },
     {
-      'start_date': r'required|regex:/^\d{4}-\d{2}-\d{2}$/',
-      'end_date': r'required|regex:/^\d{4}-\d{2}-\d{2}$/',
+      'start_date': r'required|regex:^\d{4}-\d{2}-\d{2}$',
+      'end_date': r'required|regex:^\d{4}-\d{2}-\d{2}$',
       'type': 'required|in:pto,sick,unpaid',
       'reason': 'required|min:3|max:240',
     },
