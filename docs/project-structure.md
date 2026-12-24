@@ -115,14 +115,14 @@ are lowercase (`ui/pages/index.lynd`), component files have their component's na
 
 | Preset | `ui/` | Other |
 | --- | --- | --- |
-| (default) | layout, home, `/login`, `/dashboard`, `<Counter>` | A `users` table with one account, sign-in |
+| (default) | layout, home, `/register`, `/login`, `/dashboard`, `<Counter>` | A `users` table, sign-up and sign-in |
 | `--minimal` | layout, home, `<Counter>` | No database code (`database` still works) |
 | `--api` | `ui/api/health.lynd`, `ui/api/items.lynd` | An `items` table |
-| `--saas` | the default ones, `/projects` | `users` and `projects` tables, `app/models/project.dart` |
+| `--saas` | the default ones, `/projects`, `/settings` | `users` and `projects` tables, `app/models/project.dart` |
 
-The app's name comes from its folder: `lynd new my-shop` names it "My Shop". The folder may exist when it is empty, or has only `.git`,
-`.gitignore`, `README.md` and `LICENSE`; nothing in it is written over. After `lynd migrate` you sign in at `/login` with `admin@example.com` and
-the password `password`. That account is made while developing only.
+The app's name comes from its folder: `lynd new my-shop` names it "My Shop". The folder may exist when it is empty, or has only `.git`.
+After `lynd migrate` people sign up at `/register`. While developing there is an admin in advance, `admin@example.com` with the password `password`; in
+production there is no account until somebody signs up ([The first account](building-and-deploying.md#the-first-account)).
 
 ## Older projects
 

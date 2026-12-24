@@ -41,7 +41,7 @@ PORT=8080            (without it: the "port" of lyn.json)
 ```
 
 The program works in its own folder, wherever it is started, and in production mode unless `APP_ENV` says otherwise. `HOST` is `127.0.0.1` without
-a setting. As a systemd service:
+a setting. Without `APP_KEY` it warns when it starts, since tokens, signed links and OAuth fail then. As a systemd service:
 
 ```ini
 [Service]
@@ -66,12 +66,23 @@ shop.example.com {
 
 `GET /_lyn/health` answers `{"ok":true,"status":"ok"}` for monitoring.
 
+## The first account
+
+No account is made in advance: `admin@example.com` of a new app is there only while developing. Make the tables with `./server migrate`, start the program and sign up at
+`/register`. To make that account an admin, on the server and in the folder of the program (`sudo apt install sqlite3` if the command is missing):
+
+```bash
+sqlite3 database/app.sqlite "UPDATE users SET role = 'admin' WHERE email = 'you@example.com'"
+```
+
+The [admin console](admin.md#signing-in) can also have a password of its own, `LYN_ADMIN_PASSWORD_HASH`, that needs no account.
+
 ## Commands in the binary
 
 The server has no `lynd`. The program runs the [commands that need the app](cli.md) itself:
 
 ```bash
-./server migrate
+./server migrate              # before the first start, and after an update with new migrations
 ./server queue:work --watch
 ./server schedule:work
 ```

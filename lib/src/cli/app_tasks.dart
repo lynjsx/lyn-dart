@@ -60,7 +60,8 @@ Future<int> _run(LynApp app, List<String> args, {required void Function(String l
       case 'queue:status':
         out(pretty.convert(LynQueue.stats()));
       case 'queue:failed':
-        out(pretty.convert(LynQueue.failed()));
+        final failed = LynQueue.failed();
+        out(failed.isEmpty ? 'No failed jobs.' : pretty.convert(failed));
       case 'queue:retry':
         if (rest.isEmpty || rest.first.startsWith('--')) {
           err('Usage: queue:retry <job id>');

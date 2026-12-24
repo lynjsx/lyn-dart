@@ -83,9 +83,9 @@ void registerAppToolsTests() {
     test('make:crud writes a page that keeps its rows, and the table', () async {
       final dir = _app({});
       try {
-        final (made, said) = await _lynd(['make:crud', 'Product', 'title', 'price:float', 'note:text?', 'active:bool', '--dir', dir.path]);
+        final (made, said) = await _lynd(['make:crud', 'Product', 'title', 'price:float', 'note:text?', 'active:bool', '--public', '--dir', dir.path]);
         expect(made, 0, said);
-        expectContains(said, 'With --auth only those who signed in can.');
+        expectContains(said, 'Everyone can open it and change the rows');
         expectContains((await _lynd(['make:crud', 'Product', '--dir', dir.path])).$2, 'exists already');
         expect((await _lynd(['make:crud', 'Order', 'at:date', 'n:int?', '--auth', '--dir', dir.path])).$1, 0);
         for (final bad in [['a b'], ['../x'], ['X', 'id'], ['X', 'a:money'], ['X', 'ok:bool?'], ['X', 'a', 'a:int'], ['X', "a');--"]]) {
@@ -134,7 +134,7 @@ void registerAppToolsTests() {
         db.execute('CREATE TRIGGER ghosts BEFORE INSERT ON "order" WHEN NEW.name = \'ghost\' BEGIN SELECT RAISE(IGNORE); END');
         db.execute('CREATE TRIGGER stays BEFORE UPDATE ON "order" WHEN NEW.name = \'ghost\' BEGIN SELECT RAISE(IGNORE); END');
         db.execute('CREATE TRIGGER kept BEFORE DELETE ON "order" WHEN OLD.name = \'kept\' BEGIN SELECT RAISE(IGNORE); END');
-        Crud.of('order', const []).write(LynConfig.load(dir.path));
+        Crud.of('order', const [], auth: false).write(LynConfig.load(dir.path));
         final project = LynProject(LynConfig.load(dir.path));
         expect(project.compileAll().diagnostics, const []);
         Future<LynResponse> send(String method, String path, [Object? body]) => project.handleInWorker(LynRequest(
@@ -179,7 +179,7 @@ void registerAppToolsTests() {
         expect((await rpc('saveOrder', [0, {...shown, 'note': ''}, true])).$1, 422, 'a column that is never empty');
         expect((await rpc('saveOrder', [0, shown, true])).$2, '${low + 1}', 'the id of a new row');
         // Written again while the app has the page
-        Crud.of('order', const ['name'], virtual: true).write(LynConfig.load(dir.path), overwrite: true);
+        Crud.of('order', const ['name'], auth: false, virtual: true).write(LynConfig.load(dir.path), overwrite: true);
         expect(project.compileAll().diagnostics, const []);
         await project.startWorker();
         expect((await rpc('listOrder', [''])).$2['data'].first, {'id': '$high', 'name': 'high'});

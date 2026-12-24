@@ -459,11 +459,11 @@ void registerEdgeCaseTests() {
     test('make:crud, ui:crud, ui:export and ui:install, and what they refuse', () async {
       await _inFolder({'lyn.json': '{"pages":"ui/screens","components":"ui/parts"}'}, (dir) async {
         final here = ['--dir', dir.path];
-        final (made, out, _) = await _run(['make:crud', 'Tea', 'title', 'price:float', '--virtual', ...here]);
+        final (made, out, _) = await _run(['make:crud', 'Tea', 'title', 'price:float', '--virtual', '--public', ...here]);
         expect(made, 0);
         expectContains(out, '${dir.path}/ui/screens/teas.lynd');
-        expectContains(out, 'open /teas');
-        expectContains(out, 'Everyone who can open the app can change these rows');
+        expectContains(out, 'Then open http://127.0.0.1:8080/teas');
+        expectContains(out, 'Everyone can open it and change the rows');
         expect(Directory('${dir.path}/database/migrations').listSync().length, 1);
         expectContains((await _run(['make:crud', ...here])).$3, 'Usage: lynd make:crud');
         expectContains((await _run(['make:crud', 'Tea', 'id', ...here])).$3, 'come by themselves');

@@ -136,11 +136,11 @@ LynNode Settings() {
 
 | Guard refuses | Server function and endpoint | Page |
 | --- | --- | --- |
-| Nobody is signed in | 401 `Unauthenticated` | 401, the text `Unauthenticated` |
+| Nobody is signed in | 401 `Unauthenticated` | A redirect to `/login`. In an app without that page, or when it is behind a guard itself, 401 and the text `Unauthenticated` |
 | The user may not | 403 `Forbidden`, or `Missing permission "tasks.delete"` | 403, the text `Forbidden`, or the `fallback` of `@Permission` |
 | Too many calls | 429 `Too Many Requests. Retry after 42s.`, with `retryAfter` in the data and a `Retry-After` header | 429, the same text |
 
-To send visitors to a sign-in page instead of a bare 401, redirect in the page as `Account` does.
+To send visitors to another page than `/login`, leave the guard out and redirect in the page as `Account` does.
 
 - Guards check calls from outside. A page that calls `refund(1)` while it renders isn't checked.
 - What stands inside a component that refuses isn't rendered, and nothing of it is in the page: `<Vault><Salaries /></Vault>` is safe.

@@ -607,7 +607,7 @@ void bootstrap(LynApp app) {
         expectContains((await lynd(['migrate:status'])).$2, 'pending');
         final (status, migrated) = await lynd(['migrate']);
         expect(status, 0);
-        expect(RegExp(r'Migrated \d+_(\w+)').allMatches(migrated).map((m) => m.group(1)).toList(), ['notes', 'tags']);
+        expect(RegExp(r'Migrated \d{4}_\d\d_\d\d_\d{6}_(\w+)').allMatches(migrated).map((m) => m.group(1)).toList(), ['notes', 'tags']);
         expect((await lynd(['migrate'])).$2.trim(), 'Nothing to migrate.');
 
         expectContains((await lynd(['queue:work'])).$2, 'Processed 2 job(s).');
@@ -1109,6 +1109,7 @@ void bootstrap(LynApp app) {
   Db.connect('sqlite:\${app.config.root}/s.sqlite');
   Schema.create('users', (t) { t.id(); t.string('name'); t.string('role'); t.string('password_hash'); });
   if (Db.table('users').count() == 0) Db.table('users').insert({'name': 'Ada', 'role': 'boss', 'password_hash': 'hash-of-ada'});
+  Auth.defineGate('admin', (user, args) => user['role'] == 'boss');
   LynQueue.register('bad', (j) => throw StateError('broken'));
   LynQueue.register('good', (j) => {'rows': 3});
   if (LynQueue.stats()['total'] == 0) { LynQueue.dispatch('bad', {}, maxAttempts: 1); LynQueue.dispatch('good', {}); }
@@ -1188,11 +1189,13 @@ final migration = Migration(name: '1_tags', up: () => Schema.create('tags', (t) 
         // The page of a table with secrets: neither what it sends nor what it saves has them, or who may do what
         final source = File('${app.dir.path}/ui/pages/users.lynd').readAsStringSync();
         expectContains(source, '// Left out, but the table wants a value in a new row, so set it in saveUsers(): role, password_hash\n');
-        final made = LynProject(LynConfig.load(app.dir.path)); // (as after a reload)
-        Future<LynResponse> ask(String method, String uri, [Map<String, Object?>? body]) => made.handleInWorker(LynRequest(
-              method: method, rawUri: uri, rawBody: utf8.encode(body == null ? '' : jsonEncode(body)), //
-              headers: const {'host': 'localhost', 'content-type': 'application/json', 'x-lyn-rpc': '1'},
-            ));
+        final made = LynProject(LynConfig.load(app.dir.path, dev: true, studio: true)); // (as after a reload)
+        final reloaded = _App(app.dir, made);
+        Future<LynResponse> ask(String method, String uri, [Map<String, Object?>? body]) =>
+            reloaded.send(method, uri, headers: const {'content-type': 'application/json', 'x-lyn-rpc': '1', 'x-lyn-studio': '1'}, body: body == null ? null : jsonEncode(body));
+        // The page of the accounts is for admins, whatever was ticked
+        expect((await ask('GET', '/users')).status, 401);
+        expect((await ask('POST', '/_lyn/studio/api/impersonation/start', {'id': 1})).status, 200);
         final sent = [(await ask('GET', '/users')).body, (await ask('POST', '/_lyn/rpc', {'fn': 'listUsers', 'args': ['', 1]})).body];
         for (final body in sent) {
           expectContains(body, 'Ada');

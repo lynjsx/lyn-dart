@@ -88,8 +88,8 @@ class LynConfig {
   /// Where `lynd make`, `ui:add` and Studio put components.
   String get componentsDir => _componentsDir ?? '$uiDir${Platform.pathSeparator}components';
 
-  /// The title of a page that sets none.
-  String get title => name ?? 'Lyn Dart App';
+  /// The title of a page that sets none: the app's name in lyn.json, else APP_NAME, else its folder's.
+  String get title => [name, Env.get('APP_NAME'), root.split(RegExp(r'[/\\]')).where((s) => s.isNotEmpty).lastOrNull].nonNulls.map((s) => s.trim()).firstWhere((s) => s.isNotEmpty, orElse: () => 'App');
 
   static LynConfig load(String rootDir, {bool? dev, bool? admin, bool? studio}) {
     final root = _clean(Directory(rootDir).absolute.path);
