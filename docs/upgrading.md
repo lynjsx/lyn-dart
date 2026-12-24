@@ -1,6 +1,6 @@
 # Upgrading
 
-What changes for an existing app in the release after 0.5.1. Older projects keep working; the points below are the ones to look at.
+What changes for an existing app that comes from 0.5 or older to 0.6.0. Older projects keep working; the points below are the ones to look at.
 
 ## The project
 
