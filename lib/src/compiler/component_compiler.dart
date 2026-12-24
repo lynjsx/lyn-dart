@@ -442,10 +442,10 @@ class ComponentCompiler {
         alive(n);
         final slot = _slots++;
         if (reads.markup || reads.events || _isBlock(e, env)) {
-          u.blocks['$slot'] = '(s, p) => (${_js.shown(e, at.copy())})';
+          u.blocks['$slot'] = '(s, p) => (${_js.content(e, at.copy())})';
           _slotOf[n] = ('b', slot);
         } else {
-          u.texts['$slot'] = '(s, p) => (${_js.shown(e, at.copy())})';
+          u.texts['$slot'] = '(s, p) => (${_js.content(e, at.copy())})';
           _slotOf[n] = ('t', slot);
         }
         return;
@@ -680,7 +680,7 @@ class ComponentCompiler {
       final d = _flow.decisionOf(b);
       if (d != null && _flow.valDecisions.containsKey(d)) return '';
       if (d != null && d.used) {
-        final ask = '${d.name} = ${b.text};';
+        final ask = '${b.made == null ? DartEmitter.at(b.line) : ''}${d.name} = ${b.text};';
         // (a part of it can be asked by itself too)
         final parts = _askParts(b, scope, forced);
         if (!forced || _harmless(b)) return '$ask $parts';
@@ -825,19 +825,19 @@ class ComponentCompiler {
     var after = _after[s]?.toString() ?? '';
     final hook = _flow.hookOf(s);
     final replaced = hook != null && _flow.info.containsKey(s)
-        ? before + _hookDart(s, hook) + after
+        ? '$before${DartEmitter.at(s.line)}${_hookDart(s, hook)}$after'
         : s is Return && returns.containsKey(s)
             ? '{ $before${_returnDart(returns[s]!.$1, returns[s]!.$2, registrations[returns[s]!.$2]!())} }'
             : null;
     if (replaced != null) {
-      src.replace(s.start, s.end, DartEmitter.withLines(replaced, '\n' * '\n'.allMatches(s.text).length));
+      src.replace(s.start, s.end, '$replaced${DartEmitter.at(src.lineOf(s.end))}');
       return;
     }
     if (s.braceless && (before.isNotEmpty || after.isNotEmpty)) {
       before = '{ $before';
       after = '$after }';
     }
-    if (before.isNotEmpty) src.insert(s.start, before);
+    if (before.isNotEmpty) src.insert(s.start, '$before${DartEmitter.at(s.line)}');
     for (final k in s.stmts) {
       _edit(k, returns, registrations);
     }
@@ -847,7 +847,7 @@ class ComponentCompiler {
   /// state(), context(), live() and call(), on the server.
   String _hookDart(Stmt s, Call h) {
     final out = StringBuffer();
-    String code(Expr e) => _dart.replaceStaticJsx(e.src.render(e.start, e.end));
+    String code(Expr e) => '${DartEmitter.at(e.line)}${_dart.replaceStaticJsx(e.src.render(e.start, e.end))}';
     void remember(String name) => out.write(' __lynState[${LynJson.quote(name)}] = $name;');
     if (s is RecordDecl) {
       final initial = _options(h)['initial'];
@@ -899,7 +899,7 @@ class ComponentCompiler {
 
   String _returnDart(_Unit u, Returned r, String registration) {
     final value = r.stmt.value;
-    final code = value == null ? 'LynNode.empty' : value.src.render(value.start, value.end);
+    final code = value == null ? 'LynNode.empty' : '${DartEmitter.at(value.line)}${value.src.render(value.start, value.end)}';
     if (!u.alive) return 'return ${value == null ? code : _returned(value)};';
     final String out;
     final e = value == null ? null : Flow.bare(value);
@@ -955,7 +955,7 @@ class ComponentCompiler {
 
   /// What a component returns, where `null` is nothing at all.
   static String _returned(Expr e) {
-    final code = e.src.render(e.start, e.end);
+    final code = '${DartEmitter.at(e.line)}${e.src.render(e.start, e.end)}';
     if (!_mayBeNull(e)) return code;
     return Flow.bare(e) is Lit ? 'LynNode.empty' : 'Html.fragment([$code])';
   }

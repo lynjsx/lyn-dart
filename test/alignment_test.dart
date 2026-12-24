@@ -253,6 +253,12 @@ void registerAlignmentTests() {
         expect(await cache.get('k3'), {'n': 3});
         expect(await cache.has('k3'), true);
         expect(await cache.increment('n', 2), 2);
+        await cache.put('forever', 'größe', ttlSeconds: 0);
+        final listed = await cache.entries(200);
+        expect([for (final e in listed) (e.key)], ['forever', 'k0', 'k1', 'k2', 'k3', 'k4', 'n'], 'not those of others');
+        expect([listed.first.bytes, listed.first.expiresAt], [utf8.encode('"größe"').length, null]);
+        expectTrue(listed[1].expiresAt! > DateTime.now().millisecondsSinceEpoch ~/ 1000, 'the time left, as a time');
+        expect((await cache.entries(2)).length, 2);
         expect(await cache.decrement('n'), 1);
         await cache.forget('k3');
         expect(await cache.get('k3'), null);
@@ -348,6 +354,8 @@ void registerAlignmentTests() {
       final row = Db.select('SELECT * FROM _lyn_sessions ORDER BY expires_at DESC').first;
       final aged = (jsonDecode(row['data'] as String) as Map)..['_lyn_at'] = 1;
       Db.execute('UPDATE _lyn_sessions SET data = ?, expires_at = expires_at - 5000 WHERE id = ?', [jsonEncode(aged), row['id']]);
+      Session.reset(); // (this process remembers when it wrote that time last)
+      Session.useDefault();
       expect(cookieOf(await visit(id, () {}, headers: {'Cache-Control': 'public, max-age=60'})), null, 'not in an answer that visitors share');
       expect(cookieOf(await visit(id, () {})), id);
       expect(Db.select('SELECT expires_at FROM _lyn_sessions WHERE id = ?', [row['id']]).single, {'expires_at': row['expires_at']});
@@ -461,6 +469,66 @@ void registerAlignmentTests() {
         Live.streamLasts = const Duration(seconds: 60);
         Live.reset();
         Session.reset();
+      }
+    });
+
+    // The other tests ask an imitation, which doesn't run Lua. CI has the real one (TEST_REDIS_DSN=redis://127.0.0.1:6379)
+    test('a real Redis: the script gives each event its id, keeps the newest and tells everybody, in one step', () async {
+      final dsn = Platform.environment['TEST_REDIS_DSN'] ?? '';
+      if (dsn.isEmpty) return print('  (without a real Redis: set TEST_REDIS_DSN)');
+      final redis = RedisRespClient.url(dsn);
+      final prefix = 'lyn-test-$pid-${DateTime.now().microsecondsSinceEpoch}:';
+      final heard = <String>[];
+      final listening = Completer<void>();
+      final sub = redis.subscribe('$prefix*', (channel, text) => heard.add('$channel $text'), onReady: () async => listening.complete());
+      try {
+        await listening.future;
+        final (a, b) = (RedisLiveTransport(client: RedisRespClient.url(dsn), prefix: prefix), RedisLiveTransport(client: RedisRespClient.url(dsn), prefix: prefix));
+        Future<void> publish(RedisLiveTransport by, Object? payload) => by.publish(LiveEvent(id: 0, channel: 'n"é', payload: payload, at: DateTime.utc(2026)));
+        final before = DateTime.now().millisecondsSinceEpoch;
+        await Future.wait([for (var i = 0; i < 50; i++) publish(i.isEven ? a : b, {'n': i, 'text': 'é "x" \u{1F600}'})]);
+        final events = await a.recent(3000);
+        expect(events.length, 50);
+        expectTrue(events.first.id >= before, 'at least the time');
+        for (var i = 1; i < events.length; i++) {
+          expect(events[i].id > events[i - 1].id, true, 'rising, in the order they are kept');
+        }
+        expect({for (final e in events) (e.payload as Map)['n']}, {for (var i = 0; i < 50; i++) i});
+        expect([events.first.channel, (events.first.payload as Map)['text']], ['n"é', 'é "x" \u{1F600}']);
+        await until(() => heard.length == 50, 'all messages');
+        expect([for (final h in heard) jsonDecode(h.substring('${prefix}n"é '.length))['id']], [for (final e in events) e.id], 'heard in the same order, with the same ids');
+
+        // The id goes on from the one that is kept, also when that is ahead of this clock, and in whole digits
+        final ahead = DateTime.now().millisecondsSinceEpoch + 100000000;
+        await redis.command(['SET', '{$prefix}id', '$ahead']);
+        await publish(a, null);
+        expect((await b.recent(1)).single.id, ahead + 1);
+        await redis.command(['DEL', '{$prefix}id']); // (it lost its data)
+        await publish(a, null);
+        final after = (await b.recent(1)).single.id;
+        expectTrue(after >= before && after < ahead, '$after');
+        // Only the newest are kept, for a day
+        await redis.command(['EVAL', "for i = 1, 2100 do redis.call('RPUSH', KEYS[1], 'x') end return 1", '1', '{$prefix}events']);
+        await publish(a, 'last');
+        expect(await redis.command(['LLEN', '{$prefix}events']), Live.maxMemoryEvents);
+        final ttl = await redis.command(['TTL', '{$prefix}events']) as int;
+        expectTrue(ttl > 86000 && ttl <= 86400, '$ttl');
+        a.close();
+        b.close();
+
+        // The cache and the sessions there
+        final cache = RedisCacheStore(redis, prefix: '${prefix}c*:');
+        await cache.put('k', {'a': 1}, ttlSeconds: 60);
+        expect(await cache.get('k'), {'a': 1});
+        await redis.command(['SET', '${prefix}cX:other', 'stays']);
+        await cache.flush();
+        expect([await cache.get('k'), await redis.command(['GET', '${prefix}cX:other'])], [null, 'stays'], 'a * in the prefix is only a star');
+      } finally {
+        sub.cancel();
+        for (final key in ['{$prefix}id', '{$prefix}events', '${prefix}cX:other']) {
+          await redis.command(['DEL', key]);
+        }
+        await redis.close();
       }
     });
 

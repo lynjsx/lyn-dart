@@ -85,17 +85,21 @@ return text
     ]);
   }
 
-  void _listen(void Function(LiveEvent event, {required bool old}) onEvent) {
-    LiveEvent read(String text) {
-      final m = jsonDecode(text) as Map<String, dynamic>;
-      return LiveEvent(id: m['id'] as int, channel: m['channel'] as String, payload: m['payload'], at: DateTime.parse(m['at'] as String));
-    }
+  static LiveEvent _read(String text) {
+    final m = jsonDecode(text) as Map<String, dynamic>;
+    return LiveEvent(id: m['id'] as int, channel: m['channel'] as String, payload: m['payload'], at: DateTime.parse(m['at'] as String));
+  }
 
+  /// The newest [limit] events that Redis keeps, of every process, oldest first.
+  Future<List<LiveEvent>> recent(int limit) async =>
+      [for (final text in await client.command(['LRANGE', '{$prefix}events', '-$limit', '-1']) as List) _read('$text')];
+
+  void _listen(void Function(LiveEvent event, {required bool old}) onEvent) {
     var last = 0;
     var first = true;
     void take(String text, {bool old = false}) {
       try {
-        final event = read(text);
+        final event = _read(text);
         if (event.id <= last) return;
         last = event.id;
         onEvent(event, old: old);
@@ -162,6 +166,10 @@ class Live {
   static final List<_ChannelRule> _rules = [];
   static final Set<String> _watchedTables = {};
   static final List<LiveEvent> _events = [];
+
+  /// The newest event of each channel that has none in [_events] any more: a busy channel must not hide that a quiet one changed.
+  static final Map<String, LiveEvent> _older = {};
+
   /// Starts at the time, so it goes on rising over restarts: pages that are open ask for what came after the one they know.
   static int _cursor = DateTime.now().millisecondsSinceEpoch;
   static LiveTransport? _transport;
@@ -256,6 +264,34 @@ class Live {
     _maxStreams = maxConnections;
   }
 
+  /// The names and patterns given to [channel] and [allow], in that order, each once.
+  static List<String> get channels => {for (final r in _rules) r.pattern}.toList();
+
+  /// Whether [name] stands for many channels: it has `*` or `{id}` in it.
+  static bool isPattern(String name) => RegExp(r'\*|\{[^}]*\}').hasMatch(name);
+
+  /// Whether a rule is there for [channelName], whatever it says about a visitor.
+  static bool isRegistered(String channelName) => _rules.any((r) => r.regex.hasMatch(channelName));
+
+  /// Which channels a pattern (or a name) stands for.
+  static bool Function(String channelName) matcher(String pattern) {
+    final rule = _rules.where((r) => r.pattern == pattern).firstOrNull;
+    return rule == null ? (name) => name == pattern : rule.regex.hasMatch;
+  }
+
+  /// How often each channel is followed by a connection of this process that is open.
+  static final Map<String, int> _followed = {};
+  static Map<String, int> get followed => Map.unmodifiable(_followed);
+
+  /// The newest [limit] events that are kept, oldest first: Redis has those of every process, else they are in memory.
+  static Future<List<LiveEvent>> recent(int limit) async {
+    final transport = _transport;
+    if (transport is RedisLiveTransport) return transport.recent(limit);
+    return _events.sublist(max(0, _events.length - limit));
+  }
+
+  static LiveTransport? get transport => _transport;
+
   /// How many pages have a connection open.
   static int get connections => _streams;
 
@@ -317,6 +353,22 @@ class Live {
     return false;
   }
 
+  /// [publish] for who wants to know whether it worked: completes when the event is at the other processes, or fails. A hub
+  /// (Mercure) gets it in the background.
+  static Future<void> publishNow(String channelName, [dynamic payload]) async {
+    final transport = _transport;
+    if (transport == null || transport is MercureLiveTransport) {
+      publish(channelName, payload);
+      return;
+    }
+    final now = DateTime.now();
+    final ev = LiveEvent(id: max(_cursor + 1, now.millisecondsSinceEpoch), channel: channelName, payload: payload, at: now.toUtc());
+    await transport.publish(ev);
+    if (transport is RedisLiveTransport) return;
+    // Others may have come while the hub took this one: a page that has read them asks for what is after them
+    _keep(ev.id > _cursor ? ev : LiveEvent(id: _cursor + 1, channel: ev.channel, payload: ev.payload, at: ev.at));
+  }
+
   static LiveEvent publish(String channelName, [dynamic payload]) {
     final now = DateTime.now();
     final ev = LiveEvent(
@@ -347,16 +399,29 @@ class Live {
     if (ev.id > _cursor) _cursor = ev.id;
     _events.add(ev);
     if (_events.length > maxMemoryEvents) {
-      _events.removeRange(0, _events.length - maxMemoryEvents);
+      final end = _events.length - maxMemoryEvents;
+      for (final e in _events.take(end)) {
+        _older
+          ..remove(e.channel) // (so that the map is in the order of the events)
+          ..[e.channel] = e;
+        if (_older.length > maxMemoryEvents) _older.remove(_older.keys.first);
+      }
+      _events.removeRange(0, end);
     }
     _streamController.add(ev);
   }
 
+  /// What happened on [channels] after [sinceCursor]: of the newest [maxMemoryEvents] events all, before them the last one of a
+  /// channel.
   static List<LiveEvent> since(List<String> channels, int sinceCursor) {
     final wanted = channels.toSet();
-    return _events
-        .where((e) => e.id > sinceCursor && wanted.contains(e.channel))
-        .toList();
+    final kept = _events.where((e) => e.id > sinceCursor && wanted.contains(e.channel)).toList();
+    final heard = {for (final e in kept) e.channel};
+    final older = [
+      for (final channel in wanted)
+        if (_older[channel] case final e? when e.id > sinceCursor && !heard.contains(channel)) e,
+    ]..sort((a, b) => a.id.compareTo(b.id));
+    return [...older, ...kept];
   }
 
   /// Handles `/_lyn/live` HTTP poll (with ETag 304) and SSE stream (`?stream=1`).
@@ -429,6 +494,10 @@ class Live {
       if (!isOpen) return;
       isOpen = false;
       _streams--;
+      for (final c in channels) {
+        final left = (_followed[c] ?? 0) - 1;
+        left > 0 ? _followed[c] = left : _followed.remove(c);
+      }
       events?.cancel();
       end?.cancel();
       look?.cancel();
@@ -461,6 +530,9 @@ class Live {
       if (_streams >= _maxStreams) return unawaited(out.close());
       isOpen = true;
       _streams++;
+      for (final c in channels) {
+        _followed[c] = (_followed[c] ?? 0) + 1;
+      }
       events = _streamController.stream.listen((ev) {
         if (channels.contains(ev.channel)) send();
       });
@@ -479,6 +551,7 @@ class Live {
     final cutoff = DateTime.now().toUtc().subtract(Duration(seconds: olderThanSeconds));
     final before = _events.length;
     _events.removeWhere((e) => e.at.isBefore(cutoff));
+    _older.removeWhere((_, e) => e.at.isBefore(cutoff));
     return before - _events.length;
   }
 
@@ -486,6 +559,7 @@ class Live {
     _rules.clear();
     _watchedTables.clear();
     _events.clear();
+    _older.clear();
     _cursor = DateTime.now().millisecondsSinceEpoch;
     useTransport(null);
     push(maxConnections: 500);

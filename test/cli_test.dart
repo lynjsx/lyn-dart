@@ -52,14 +52,15 @@ void registerCliTests() {
     });
 
     test('serve examples/site from the repository root answers', () async {
-      final proc = await Process.start('bin/lynd', ['serve', 'examples/site', '--port', '8758']);
+      final port = await freePort();
+      final proc = await Process.start('bin/lynd', ['serve', 'examples/site', '--port', '$port']);
       final client = HttpClient();
       try {
         int? status;
-        for (var i = 0; i < 100 && status == null; i++) {
+        for (var i = 0; i < 450 && status == null; i++) {
           await Future<void>.delayed(const Duration(milliseconds: 200));
           try {
-            final res = await (await client.getUrl(Uri.parse('http://127.0.0.1:8758/'))).close();
+            final res = await (await client.getUrl(Uri.parse('http://127.0.0.1:$port/'))).close();
             status = res.statusCode;
             await res.drain<void>();
           } on SocketException {

@@ -302,6 +302,7 @@ class ServiceAuth {
 
 class Mesh {
   static final Map<String, List<String>> _routes = {}; // serviceName -> list of base URLs
+  static Map<String, List<String>> _configured = const {}; // lyn.json's "services"
   static final Map<String, int> _rrCursor = {};
   static String? _selfOverride;
 
@@ -314,14 +315,20 @@ class Mesh {
   static void setSelfName(String? name) => _selfOverride = name;
 
   static void register(String serviceName, List<String> endpoints) {
-    _routes[serviceName] = endpoints
-        .map((e) => e.trim().replaceAll(RegExp(r'/$'), ''))
-        .where((e) => e.isNotEmpty)
-        .toList();
+    _routes[serviceName] = _addresses(endpoints);
   }
 
+  static List<String> _addresses(Iterable<String> given) =>
+      [for (final e in given) e.trim().replaceAll(RegExp(r'/$'), '')].where((e) => e.isNotEmpty).toList();
+
+  /// The addresses in lyn.json, one or more (with commas) for each name.
+  static void configure(Map<String, String> services) {
+    _configured = {for (final e in services.entries) e.key: _addresses(e.value.split(','))};
+  }
+
+  /// Where the services are: [register] counts before `LYN_SPLIT_SERVICES`, and that before lyn.json.
   static Map<String, List<String>> services() {
-    final merged = <String, List<String>>{};
+    final merged = <String, List<String>>{..._configured};
     final raw = Env.get('LYN_SPLIT_SERVICES')?.trim() ?? '';
     if (raw.isNotEmpty) {
       try {
@@ -362,7 +369,7 @@ class Mesh {
   static Future<dynamic> forwardRpc({
     required String targetService,
     required String fnName,
-    required List<dynamic> args,
+    required Object args, // a list, or a map by the parameters' names
     Map<String, dynamic>? user,
     String? clientIp,
   }) async {
@@ -420,6 +427,7 @@ class Mesh {
 
   static void reset() {
     _routes.clear();
+    _configured = const {};
     _rrCursor.clear();
     _selfOverride = null;
     ServiceAuth.resetReplayCache();

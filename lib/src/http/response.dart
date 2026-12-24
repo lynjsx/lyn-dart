@@ -209,14 +209,11 @@ class LynResponse {
     out.headers.removeAll('x-powered-by');
     headers.forEach((k, v) {
       if (k.toLowerCase() != 'x-powered-by') {
-        out.headers.set(k, v);
+        out.headers.set(k, encodedHeader(k, v));
       }
     });
-    for (final raw in _rawSetCookies) {
-      out.headers.add(HttpHeaders.setCookieHeader, raw);
-    }
-    for (final c in cookies) {
-      out.headers.add(HttpHeaders.setCookieHeader, c.toHeaderValue());
+    for (final cookie in setCookies) {
+      out.headers.add(HttpHeaders.setCookieHeader, encodedHeader('set-cookie', cookie));
     }
     if (stream != null) {
       out.bufferOutput = false; // (a buffer would hold events back until 8 KB have gathered)
@@ -258,6 +255,12 @@ class LynResponse {
     );
     return out.stream;
   }
+
+  /// A header's value as it is sent. Dart's server writes ASCII only and refuses anything else, so other characters go out
+  /// percent-encoded in UTF-8: `Location: /%C4%8D` for `/č`, which is how an address is written anyway.
+  static String encodedHeader(String name, String value) => value.replaceAllMapped(
+      name.toLowerCase() == 'location' ? RegExp(r'[^\x21-\x7e]+') : RegExp(r'[^\t\x20-\x7e]+'),
+      (m) => [for (final byte in utf8.encode(m[0]!)) '%${byte.toRadixString(16).toUpperCase().padLeft(2, '0')}'].join());
 
   static void assertCleanHeader(String name, String value) {
     if (name.isEmpty || _hasCtl(name) || name.contains(':') || name.contains(' ')) {

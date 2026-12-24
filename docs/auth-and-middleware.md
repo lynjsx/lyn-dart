@@ -7,11 +7,10 @@ database for what may change meanwhile, such as a role. For passwords,
 tell `Auth` how to find the user, in the bootstrap file:
 
 ```dart
-// bootstrap.dart
+// app/boot.dart
 import 'package:lyn_dart/lyn_dart.dart';
 
 void bootstrap(LynApp app) {
-  Db.connect('sqlite:${app.config.root}/data.sqlite');
   Schema.create('users', (t) {
     t.id();
     t.string('email').unique();
@@ -213,7 +212,8 @@ LynNode Bar() {
 ```
 
 `permission="…"` takes the element or component away, `@Permission` shows `fallback` (HTML) instead, and `isAllowed(key)` answers in
-markup, component bodies and server functions. In the browser it uses the list of the user's permissions that each page carries.
+markup, component bodies and server functions. In the browser it uses the list of the user's permissions, which a page
+carries when its browser code asks for one. Other pages don't look for it in the database.
 
 Keys used in `.lynd` files are known to the app as **Permission Objects**. [The admin console](admin.md#roles-and-permission-objects)
 can list them and give them to roles.
@@ -229,7 +229,8 @@ final notice = Session.getFlash('notice');
 print([filter, notice]);
 ```
 
-A session starts when something is kept in it, or a page is shown. Values must be JSON. Signing in changes the session's id.
+A session starts when something is kept in it, or a page is shown. With sessions in the database, an endpoint or a server function that asks for
+neither the session nor the user doesn't read it. Values must be JSON. Signing in changes the session's id.
 
 Where sessions are kept:
 
@@ -281,7 +282,7 @@ GitHub, Google, Discord and Microsoft are built in: `registerGitHub`, `registerG
 `registerProvider(OAuthProviderConfig(…))` takes any other OpenID Connect provider.
 
 ```dart
-// lib/oauth.dart
+// app/oauth.dart
 import 'package:lyn_dart/lyn_dart.dart';
 
 void setUpOAuth() {
@@ -321,7 +322,7 @@ Middleware sees every request and response except those of Studio and hot reload
 the outermost:
 
 ```dart
-// lib/middleware.dart
+// app/middleware.dart
 import 'package:lyn_dart/lyn_dart.dart';
 
 class RequireSignIn implements LynMiddleware {

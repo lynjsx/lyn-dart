@@ -2,6 +2,7 @@
 /// reactive state, context, live(), call() and RBAC permissions. What depends on state is found out by Flow.
 library;
 
+import 'dart:math' as math;
 import '../core/errors.dart';
 import 'jsx_ast.dart';
 import 'jsx_parser.dart';
@@ -27,6 +28,14 @@ class RateLimitAnn {
 class ServiceAnn {
   final String name;
   const ServiceAnn(this.name);
+}
+
+/// An annotation that isn't one of Lyn's, as it is written: Dart's own, one of the app's, or a name that doesn't exist.
+class OtherAnn {
+  final String name;
+  final String text;
+  final int line;
+  const OtherAnn(this.name, this.text, this.line);
 }
 
 class MiddlewareAnn {
@@ -69,6 +78,9 @@ class AdminAnn {
   final bool exportCsv;
   final String doc;
   final Map<String, Map<String, dynamic>> fields;
+  final bool danger;
+  final bool? autoLoad;
+  final int? groupOrder;
 
   const AdminAnn({
     this.group = 'General',
@@ -87,6 +99,9 @@ class AdminAnn {
     this.exportCsv = true,
     this.doc = '',
     this.fields = const {},
+    this.danger = false,
+    this.autoLoad,
+    this.groupOrder,
   });
 
   Map<String, dynamic> toMap() => {
@@ -106,6 +121,9 @@ class AdminAnn {
         'exportCsv': exportCsv,
         'doc': doc,
         'fields': fields,
+        'danger': danger,
+        'autoLoad': autoLoad,
+        'groupOrder': groupOrder,
       };
 }
 
@@ -179,6 +197,9 @@ class LocalHelperFn {
   const LocalHelperFn(this.name, this.params, this.body, this.line);
 }
 
+/// A use of a permission key, for the admin console's list.
+typedef PermissionUse = ({String key, String kind, String tag, String component, int line});
+
 class CompDef {
   final String name;
   final List<ParamDef> params;
@@ -192,6 +213,7 @@ class CompDef {
   final List<RateLimitAnn> rateLimits;
   final List<PermissionAnn> permissions;
   final List<MiddlewareAnn> middlewares;
+  final List<OtherAnn> annotations;
   final String docSummary;
 
   final List<StateVar> stateVars = [];
@@ -200,6 +222,9 @@ class CompDef {
   final List<CallSpec> callSpecs = [];
   final List<LocalHelperFn> localFns = [];
   final Set<String> discoveredPermissions = {};
+
+  /// Where: see PermissionObjectDef.sources.
+  final List<PermissionUse> permissionUses = [];
 
   /// Whether it has state or handlers, so JavaScript (ComponentCompiler says so in the end).
   bool isInteractive = false;
@@ -221,6 +246,7 @@ class CompDef {
     this.rateLimits = const [],
     this.permissions = const [],
     this.middlewares = const [],
+    this.annotations = const [],
     this.docSummary = '',
   });
 }
@@ -241,6 +267,7 @@ class FnDef {
   final List<PermissionAnn> permissions;
   final List<MiddlewareAnn> middlewares;
   final AdminAnn? admin;
+  final List<OtherAnn> annotations;
   final String docSummary;
   bool calledFromHandlers = false;
 
@@ -260,6 +287,7 @@ class FnDef {
     this.permissions = const [],
     this.middlewares = const [],
     this.admin,
+    this.annotations = const [],
     this.docSummary = '',
   });
 }
@@ -270,10 +298,18 @@ class Analysis {
   final String dartSource;
   final List<JsxNode> jsxNodes;
   final List<String> imports;
+  final List<int> importLines;
   final List<String> topDecls; // top-level classes, fields, typedefs, enums
+
+  /// Of each of [topDecls]: the line it begins at, and the annotations above it, with the lines between.
+  final List<(int, String)> declStarts;
+
+  /// Every annotation in the file that isn't one of Lyn's.
+  final List<OtherAnn> otherAnnotations;
   final List<CompDef> components;
   final List<FnDef> functions;
   final Set<String> discoveredPermissions;
+  final List<PermissionUse> permissionUses;
 
   const Analysis({
     required this.file,
@@ -281,14 +317,42 @@ class Analysis {
     required this.dartSource,
     required this.jsxNodes,
     required this.imports,
+    this.importLines = const [],
     required this.topDecls,
+    this.declStarts = const [],
+    this.otherAnnotations = const [],
     required this.components,
     required this.functions,
     required this.discoveredPermissions,
+    this.permissionUses = const [],
   });
 }
 
 class Analyzer {
+  static const _lynAnnotations = {'Route', 'Auth', 'RateLimit', 'Service', 'Middleware', 'Permission', 'Admin', 'AdminField'};
+
+  /// The one of Lyn's annotations that somebody who wrote [name] may have meant.
+  static String? lynAnnotationLike(String name) {
+    final given = name.toLowerCase();
+    if (const {'get', 'post', 'put', 'patch', 'delete'}.contains(given)) return "Route('/path', methods: ['${given.toUpperCase()}'])";
+    String letters(String s) => (s.toLowerCase().split('')..sort()).join();
+    for (final a in _lynAnnotations) {
+      final known = a.toLowerCase();
+      if (letters(given) == letters(known) || known.length > 3 && given.length > 3 && (given.startsWith(known) || known.startsWith(given))) return a;
+      // One letter more, less or another
+      var start = 0, end = 0;
+      final short = math.min(given.length, known.length);
+      while (start < short && given[start] == known[start]) {
+        start++;
+      }
+      while (end < short - start && given[given.length - 1 - end] == known[known.length - 1 - end]) {
+        end++;
+      }
+      if (math.max(given.length, known.length) - start - end <= 1) return a;
+    }
+    return null;
+  }
+
   final String _raw;
   final String _file;
 
@@ -300,7 +364,10 @@ class Analyzer {
     final jsx = parsed.nodes;
 
     final imports = <String>[];
+    final importLines = <int>[];
     final topDecls = <String>[];
+    final declStarts = <(int, String)>[];
+    final otherAnnotations = <OtherAnn>[];
     final components = <CompDef>[];
     final functions = <FnDef>[];
     final discoveredPerms = <String>{};
@@ -313,9 +380,22 @@ class Analyzer {
     final pendingAdminFields = <String, Map<String, dynamic>>{};
     final pendingPerms = <PermissionAnn>[];
     final pendingMws = <MiddlewareAnn>[];
+    final pendingOther = <OtherAnn>[];
+    final lyns = <String, int>{}; // Lyn's own annotations here, and their lines
+    int? annotatedFrom;
     var pendingDoc = '';
 
+    /// Lyn's annotations are for what a request reaches. Anywhere else one would guard nothing, without a word.
+    void refuseLyns(String what) {
+      for (final MapEntry(key: name, value: line) in lyns.entries) {
+        throw CompileError('@$name is for functions and components. Here it stands above $what, where it does nothing', _file, line, 1);
+      }
+    }
+
     void clearPending() {
+      pendingOther.clear();
+      lyns.clear();
+      annotatedFrom = null;
       pendingRoute = null;
       pendingAuth = null;
       pendingRates.clear();
@@ -325,6 +405,13 @@ class Analyzer {
       pendingPerms.clear();
       pendingMws.clear();
       pendingDoc = '';
+    }
+
+    void addDecl(String what, int start, int end) {
+      refuseLyns(what);
+      final from = annotatedFrom ?? start;
+      topDecls.add(src.substring(start, end).trim());
+      declStarts.add((lineAt(src, from), src.substring(from, start)));
     }
 
     var pos = 0;
@@ -369,7 +456,9 @@ class Analyzer {
       // Directives: import / export / part
       if (RegExp(r'^(import|export|part)\s').hasMatch(rest)) {
         final end = findStatementEnd(src, pos);
+        refuseLyns('an import');
         imports.add(src.substring(pos, end).trim());
+        importLines.add(line);
         clearPending();
         pos = end;
         continue;
@@ -378,11 +467,11 @@ class Analyzer {
       // Dart annotations: @Route(...), @Auth(...), @RateLimit(...), @Permission(...), @Admin(...), @AdminField(...), @Service(...), @Middleware(...)
       if (src[pos] == '@') {
         final annStart = pos + 1;
-        var p = annStart;
-        while (p < len && _isIdentChar(src.codeUnitAt(p))) {
-          p++;
-        }
+        // (meta.immutable, and Json.key() of a class)
+        var p = annStart + (RegExp(r'[\w$]+(?:\s*\.\s*[\w$]+)*').matchAsPrefix(src.substring(annStart, math.min(len, annStart + 400)))?.end ?? 0);
         final aName = src.substring(annStart, p);
+        annotatedFrom ??= pos;
+        if (_lynAnnotations.contains(aName)) lyns.putIfAbsent(aName, () => line);
         var argsInner = '';
         if (p < len && src[p] == '(') {
           final pair = readParens(src, p);
@@ -426,7 +515,9 @@ class Analyzer {
             pos = p;
             continue;
           default:
-            // Preserve unknown Dart annotations as part of next decl
+            final other = OtherAnn(aName, src.substring(pos, p), line);
+            pendingOther.add(other);
+            otherAnnotations.add(other);
             pos = p;
             continue;
         }
@@ -437,7 +528,7 @@ class Analyzer {
         final braceIdx = findNextTopChar(src, pos, '{');
         if (braceIdx >= 0) {
           final closeIdx = findMatchingBrace(src, braceIdx);
-          topDecls.add(src.substring(pos, closeIdx + 1).trim());
+          addDecl(rest.split(RegExp(r'\s*\{')).first.trim(), pos, closeIdx + 1);
           clearPending();
           pos = closeIdx + 1;
           continue;
@@ -445,7 +536,7 @@ class Analyzer {
       }
       if (rest.startsWith('typedef ')) {
         final end = findStatementEnd(src, pos);
-        topDecls.add(src.substring(pos, end).trim());
+        addDecl('a typedef', pos, end);
         clearPending();
         pos = end;
         continue;
@@ -481,7 +572,14 @@ class Analyzer {
             exportCsv: effectiveAdmin.exportCsv,
             doc: effectiveAdmin.doc,
             fields: Map<String, Map<String, dynamic>>.from(pendingAdminFields),
+            danger: effectiveAdmin.danger,
+            autoLoad: effectiveAdmin.autoLoad,
+            groupOrder: effectiveAdmin.groupOrder,
           );
+        }
+
+        if (!isComponent && effectiveAdmin == null && lyns.containsKey('AdminField')) {
+          throw CompileError('@AdminField describes a parameter of a function with @Admin, which $name() doesn\'t have', _file, lyns['AdminField']!, 1);
         }
 
         if (isComponent) {
@@ -499,8 +597,12 @@ class Analyzer {
             rateLimits: List.of(pendingRates),
             permissions: List.of(pendingPerms),
             middlewares: List.of(pendingMws),
+            annotations: List.of(pendingOther),
             docSummary: pendingDoc,
           );
+          for (final name in const ['Service', 'Admin', 'AdminField']) {
+            if (lyns[name] case final line?) throw CompileError('@$name is for functions. <${comp.name} /> is a component, where it does nothing', _file, line, 1);
+          }
           _analyzeComponent(comp, jsx, discoveredPerms);
           components.add(comp);
         } else {
@@ -520,10 +622,11 @@ class Analyzer {
             permissions: List.of(pendingPerms),
             middlewares: List.of(pendingMws),
             admin: effectiveAdmin,
+            annotations: List.of(pendingOther),
             docSummary: pendingDoc,
           );
           // Discover isAllowed('...') calls inside functions too
-          _collectIsAllowedCalls(body, discoveredPerms);
+          discoveredPerms.addAll(_allowedKeys(body));
           functions.add(fn);
         }
 
@@ -535,10 +638,13 @@ class Analyzer {
       // Top-level field / variable statement
       final end = findStatementEnd(src, pos);
       final stmt = src.substring(pos, end).trim();
-      if (stmt.isNotEmpty) topDecls.add(stmt);
+      if (stmt.isNotEmpty) addDecl('a variable', pos, end);
       clearPending();
       pos = end;
     }
+
+    refuseLyns('the end of the file');
+    if (pendingOther.isNotEmpty) throw CompileError('${pendingOther.first.text} stands above the end of the file, and belongs to nothing', _file, pendingOther.first.line, 1);
 
     // Cross-link functions called from component handlers, live(), or call()
     final fnByName = {for (final f in functions) f.name: f};
@@ -552,10 +658,23 @@ class Analyzer {
       dartSource: src,
       jsxNodes: jsx,
       imports: imports,
+      importLines: importLines,
       topDecls: topDecls,
+      declStarts: declStarts,
+      otherAnnotations: otherAnnotations,
       components: components,
       functions: functions,
       discoveredPermissions: discoveredPerms,
+      permissionUses: [
+        for (final c in components) ...[
+          for (final p in c.permissions) (key: p.key, kind: 'component_attr', tag: '@Permission', component: c.name, line: c.line),
+          ...c.permissionUses,
+        ],
+        for (final f in functions) ...[
+          for (final p in f.permissions) (key: p.key, kind: 'component_attr', tag: '@Permission', component: f.name, line: f.line),
+          for (final key in _allowedKeys(f.body)) (key: key, kind: 'component_body', tag: 'isAllowed()', component: f.name, line: f.line),
+        ],
+      ],
     );
   }
 
@@ -654,7 +773,10 @@ class Analyzer {
       }
     }
 
-    _collectIsAllowedCalls(comp.body, comp.discoveredPermissions);
+    for (final key in _allowedKeys(comp.body)) {
+      comp.discoveredPermissions.add(key);
+      comp.permissionUses.add((key: key, kind: 'component_body', tag: 'isAllowed()', component: comp.name, line: comp.line));
+    }
     for (final m in RegExp(r'__lyn_jsx__\((\d+)\)').allMatches(comp.body)) {
       _scanJsxNode(comp, jsx[int.parse(m.group(1)!)], jsx);
     }
@@ -665,7 +787,10 @@ class Analyzer {
   /// The permissions markup asks for, and whether it has handlers.
   void _scanJsxNode(CompDef comp, JsxNode node, List<JsxNode> allJsx) {
     void code(String text) {
-      _collectIsAllowedCalls(text, comp.discoveredPermissions);
+      for (final key in _allowedKeys(text)) {
+        comp.discoveredPermissions.add(key);
+        comp.permissionUses.add((key: key, kind: 'jsx_flow', tag: 'isAllowed()', component: comp.name, line: node.line));
+      }
       for (final m in RegExp(r'__lyn_jsx__\((\d+)\)').allMatches(text)) {
         _scanJsxNode(comp, allJsx[int.parse(m.group(1)!)], allJsx);
       }
@@ -676,7 +801,11 @@ class Analyzer {
     for (final attr in node.attrs) {
       final value = attr.value;
       if (attr.name == 'permission' && !attr.isExpr && value != null) {
-        comp.discoveredPermissions.addAll(value.split(RegExp(r'[|,]+')).map((k) => k.trim()).where((k) => k.isNotEmpty));
+        for (final key in _keys(value)) {
+          comp.discoveredPermissions.add(key);
+          comp.permissionUses
+              .add((key: key, kind: node.isComponent ? 'jsx_component' : 'jsx_tag', tag: '<${node.tag} permission>', component: comp.name, line: node.line));
+        }
       }
       if (!attr.isExpr || value == null) continue;
       if (attr.isEvent) comp.isInteractive = true;
@@ -907,6 +1036,9 @@ class Analyzer {
     var submitLabel = 'Run';
     var exportCsv = true;
     var doc = '';
+    var danger = false;
+    bool? autoLoad;
+    int? groupOrder;
 
     for (final raw in splitArgs(argsInner)) {
       final a = raw.trim();
@@ -948,6 +1080,12 @@ class Analyzer {
           exportCsv = v != 'false';
         case 'doc':
           doc = unquote(v);
+        case 'danger':
+          danger = v == 'true';
+        case 'autoLoad':
+          autoLoad = const {'true': true, 'false': false}[v];
+        case 'groupOrder':
+          groupOrder = int.tryParse(v);
       }
     }
 
@@ -968,6 +1106,9 @@ class Analyzer {
       exportCsv: exportCsv,
       doc: doc,
       fields: Map<String, Map<String, dynamic>>.from(fields),
+      danger: danger,
+      autoLoad: autoLoad,
+      groupOrder: groupOrder,
     );
   }
 
@@ -986,6 +1127,8 @@ class Analyzer {
         meta[k] = _parseStringList(v);
       } else if (k == 'required') {
         meta[k] = v == 'true';
+      } else if (k == 'defaultValue') {
+        meta['default'] = v == 'true' ? true : v == 'false' ? false : num.tryParse(v) ?? (v == 'null' ? null : unquote(v));
       } else {
         meta[k] = unquote(v);
       }
@@ -1022,6 +1165,9 @@ class Analyzer {
     final name = m.group(2)!;
     final parenStart = pos + m.end - 1;
     final (paramsRaw, afterParen) = readParens(src, parenStart);
+    if (afterParen == src.length && src[afterParen - 1] != ')') {
+      throw CompileError('The ( after $name is never closed', _file, lineAt(src, parenStart), 1);
+    }
     var p = skipWsAndComments(src, afterParen);
     var isAsync = false;
     if (src.startsWith('async', p) &&
@@ -1125,15 +1271,10 @@ class Analyzer {
     return inner;
   }
 
-  static void _collectIsAllowedCalls(String code, Set<String> out) {
-    final re = RegExp(r'''\b(?:isAllowed|is_allowed)\s*\(\s*['"]([^'"]+)['"]\s*\)''');
-    for (final m in re.allMatches(code)) {
-      for (final part in m.group(1)!.split(RegExp(r'[|,]+'))) {
-        final clean = part.trim();
-        if (clean.isNotEmpty) out.add(clean);
-      }
-    }
-  }
+  static Iterable<String> _keys(String keys) => keys.split(RegExp(r'[|,]+')).map((k) => k.trim()).where((k) => k.isNotEmpty);
+
+  static Iterable<String> _allowedKeys(String code) =>
+      RegExp(r'''\b(?:isAllowed|is_allowed)\s*\(\s*['"]([^'"]+)['"]\s*\)''').allMatches(code).expand((m) => _keys(m[1]!));
 
   static String _extractDocSummary(String src, int from, int to) {
     if (to <= from) return '';

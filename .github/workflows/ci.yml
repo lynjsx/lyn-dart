@@ -5,8 +5,8 @@ on:
     branches: [main]
   pull_request:
 
-# What can't run here: a real browser (the tests run the JavaScript in Node.js, with an imitation of the document), macOS and
-# Windows, and the HTTP services behind mail, S3 and OAuth (tested against fakes).
+# What can't run here: a real browser (the tests run the JavaScript in Node.js, with an imitation of the document and with
+# jsdom), Windows, and the HTTP services behind mail, S3 and OAuth (tested against fakes). Redis is a real one.
 permissions:
   contents: read
 
@@ -20,6 +20,13 @@ jobs:
       matrix:
         # The oldest that pubspec.yaml allows, and the newest
         sdk: ['3.5.0', stable]
+    services:
+      redis:
+        image: redis:7.4-alpine
+        ports: ['6379:6379']
+        options: --health-cmd "redis-cli ping" --health-interval 2s --health-timeout 3s --health-retries 15
+    env:
+      TEST_REDIS_DSN: redis://127.0.0.1:6379
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dart-lang/setup-dart@cee4e449d4fea02e63936d7de06aebedcd436e91 # v1.9.0
@@ -29,10 +36,15 @@ jobs:
         with:
           node-version: '24'
       - name: SQLite
-        run: sudo apt-get update && sudo apt-get install -y libsqlite3-0
+        run: sudo apt-get update && sudo apt-get install -y libsqlite3-0 bubblewrap
+      # Demos of online components run in it only. Ubuntu keeps programs of ordinary users from making the namespaces it needs
+      - name: bubblewrap works
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          bwrap --unshare-all --ro-bind / / true
       - name: The browser runtime in runtime/dist is built from its sources
         run: |
-          npm ci
+          npm ci --ignore-scripts
           npm run build
           git diff --exit-code runtime/dist
       - run: dart pub get
@@ -41,14 +53,33 @@ jobs:
         if: matrix.sdk != 'stable'
         run: dart run test/run_all.dart
       # The same tests, with the line coverage of lib/ (tool/coverage.sh): under the floor, the job fails
-      - name: All tests, with the line coverage of lib/ (at least 80%)
+      - name: All tests, with the line coverage of lib/ (at least 93%)
         if: matrix.sdk == 'stable'
         run: |
           dart pub global activate coverage 1.16.2
-          tool/coverage.sh 80
+          tool/coverage.sh 93
       - name: The example apps compile, and their code has no warnings
         run: |
           for ex in site kanban coop roster; do
             ./bin/lynd check "examples/$ex"
             dart analyze "examples/$ex/.lyn-cache/gen"
           done
+
+  # macOS's own sandbox, which demos of online components run in there, and the tasks and files of Studio
+  macos:
+    name: macOS, Studio
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dart-lang/setup-dart@cee4e449d4fea02e63936d7de06aebedcd436e91 # v1.9.0
+        with:
+          sdk: stable
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+      - run: npm ci --ignore-scripts
+      - run: dart pub get
+      - run: dart run test/run_all.dart
+        env:
+          TEST_NAME: Studio|own folder is found

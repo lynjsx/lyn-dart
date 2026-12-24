@@ -100,6 +100,11 @@ typedef _ColBytesC = Int32 Function(Pointer<Void> stmt, Int32 col);
 typedef _ColBytesDart = int Function(Pointer<Void> stmt, int col);
 typedef _ChangesC = Int32 Function(Pointer<Void> db);
 typedef _ChangesDart = int Function(Pointer<Void> db);
+typedef _Tick = NativeFunction<Int32 Function(Pointer<Void>)>;
+typedef _FileControlC = Int32 Function(Pointer<Void> db, Pointer<Uint8> name, Int32 op, Pointer<Void> arg);
+typedef _FileControlDart = int Function(Pointer<Void> db, Pointer<Uint8> name, int op, Pointer<Void> arg);
+typedef _ProgressC = Void Function(Pointer<Void> db, Int32 steps, Pointer<_Tick> tick, Pointer<Void> data);
+typedef _ProgressDart = void Function(Pointer<Void> db, int steps, Pointer<_Tick> tick, Pointer<Void> data);
 typedef _LastInsertRowidC = Int64 Function(Pointer<Void> db);
 typedef _LastInsertRowidDart = int Function(Pointer<Void> db);
 typedef _ErrmsgC = Pointer<Uint8> Function(Pointer<Void> db);
@@ -130,6 +135,10 @@ class _SqliteBindings {
   final _ColBlobDart colBlob;
   final _ColBytesDart colBytes;
   final _ChangesDart changes;
+  final _ChangesDart totalChanges;
+  final _ChangesDart autocommit;
+  final _FileControlDart fileControl;
+  final _ProgressDart progressHandler;
   final _LastInsertRowidDart lastInsertRowid;
   final _ErrmsgDart errmsg;
 
@@ -156,6 +165,10 @@ class _SqliteBindings {
         colBlob = lib.lookupFunction<_ColBlobC, _ColBlobDart>('sqlite3_column_blob'),
         colBytes = lib.lookupFunction<_ColBytesC, _ColBytesDart>('sqlite3_column_bytes'),
         changes = lib.lookupFunction<_ChangesC, _ChangesDart>('sqlite3_changes'),
+        totalChanges = lib.lookupFunction<_ChangesC, _ChangesDart>('sqlite3_total_changes'),
+        autocommit = lib.lookupFunction<_ChangesC, _ChangesDart>('sqlite3_get_autocommit'),
+        fileControl = lib.lookupFunction<_FileControlC, _FileControlDart>('sqlite3_file_control'),
+        progressHandler = lib.lookupFunction<_ProgressC, _ProgressDart>('sqlite3_progress_handler'),
         lastInsertRowid = lib.lookupFunction<_LastInsertRowidC, _LastInsertRowidDart>('sqlite3_last_insert_rowid'),
         errmsg = lib.lookupFunction<_ErrmsgC, _ErrmsgDart>('sqlite3_errmsg');
 
@@ -218,6 +231,7 @@ class SqliteFfiDatabase {
   static const int _sqliteOpenCreate = 0x00000004;
   static const int _sqliteOpenFullMutex = 0x00010000;
   static const int _sqliteTransient = -1;
+  static const int _fileHasMoved = 20; // SQLITE_FCNTL_HAS_MOVED
 
   static const int _typeInteger = 1;
   static const int _typeFloat = 2;
@@ -265,9 +279,83 @@ class SqliteFfiDatabase {
 
   bool get isClosed => _closed;
 
-  List<Map<String, dynamic>> select(String sql, [List<dynamic> params = const []]) {
+  /// Whether a transaction is open.
+  bool get isInTransaction => _b.autocommit(_db) == 0;
+
+  /// Whether a statement failed because the file couldn't be read or isn't a database. The connection may stay so when the
+  /// file is right again.
+  bool isBroken = false;
+
+  /// Whether the file of this connection was deleted, or another one is in its place. What is written still goes to the old
+  /// one, which nobody can open any more, and SQLite may not say so.
+  bool get isMoved {
+    final arg = _b.malloc(sizeOf<Int32>()).cast<Int32>()..value = 0;
+    try {
+      final rc = _b.fileControl(_db, nullptr, _fileHasMoved, arg.cast());
+      return rc == _sqliteOk ? arg.value != 0 : rc & 0xff == 10; // (macOS's own SQLite answers with SQLITE_IOERR_VNODE)
+    } finally {
+      _b.free(arg.cast());
+    }
+  }
+
+  StateError _failed(String what, int code, String sql) {
+    if (const {10, 11, 26}.contains(code & 0xff)) isBroken = true; // (SQLITE_IOERR, _CORRUPT, _NOTADB)
+    return StateError('SQLite $what error ($code): ${_b.readCString(_b.errmsg(_db))} [SQL: $sql]');
+  }
+
+  List<Map<String, dynamic>> select(String sql, [List<dynamic> params = const []]) => _rows(sql, params, null).rows;
+
+  /// The first [keep] rows and how many there are, while nothing can be written. Stopped when it takes longer than [limit].
+  ({List<Map<String, dynamic>> rows, int count}) readOnly(String sql, {required int keep, required Duration limit}) {
+    // Back to what it was afterwards: the connection is the app's, and would refuse every write from then on
+    final before = select('PRAGMA query_only').first.values.first;
+    execute('PRAGMA query_only = ON');
+    try {
+      return _within(limit, () => _rows(sql, const [], keep));
+    } finally {
+      execute('PRAGMA query_only = $before');
+    }
+  }
+
+  /// [execute] for a statement that somebody typed: stopped when it takes longer than [limit]. True beside it when it left a
+  /// transaction open, which is rolled back: what the app writes next must not be part of it.
+  (int affected, bool leftOpen) executeTyped(String sql, {required Duration limit}) {
+    if (isInTransaction) return (_within(limit, () => execute(sql)), false); // (somebody else's, who ends it)
+    var leftOpen = false;
+    int affected;
+    try {
+      affected = _within(limit, () => execute(sql));
+    } finally {
+      leftOpen = isInTransaction;
+      if (leftOpen) execute('ROLLBACK');
+    }
+    return (affected, leftOpen);
+  }
+
+  /// Stops what [run] asks when it takes longer than [limit].
+  T _within<T>(Duration limit, T Function() run) {
+    final watch = Stopwatch()..start();
+    var stopped = false;
+    final tick = NativeCallable<Int32 Function(Pointer<Void>)>.isolateLocal((Pointer<Void> _) {
+      if (watch.elapsed > limit) stopped = true;
+      return stopped ? 1 : 0;
+    }, exceptionalReturn: 1);
+    _b.progressHandler(_db, 10000, tick.nativeFunction, nullptr);
+    try {
+      return run();
+    } on StateError {
+      if (stopped) throw StateError('The query was stopped: it took longer than ${limit.inSeconds} seconds');
+      rethrow;
+    } finally {
+      _b.progressHandler(_db, 0, nullptr, nullptr);
+      tick.close();
+    }
+  }
+
+  ({List<Map<String, dynamic>> rows, int count}) _rows(String sql, List<dynamic> params, int? keep) {
     _ensureOpen();
     final rows = <Map<String, dynamic>>[];
+    var found = 0;
     _runStatement(sql, params, (stmt) {
       final count = _b.colCount(stmt);
       final colNames = [
@@ -276,6 +364,8 @@ class SqliteFfiDatabase {
       while (true) {
         final rc = _b.step(stmt);
         if (rc == _sqliteRow) {
+          found++;
+          if (keep != null && found > keep) continue;
           final row = <String, dynamic>{};
           for (var i = 0; i < count; i++) {
             final t = _b.colType(stmt, i);
@@ -305,24 +395,26 @@ class SqliteFfiDatabase {
         } else if (rc == _sqliteDone) {
           break;
         } else {
-          throw StateError('SQLite step error ($rc): ${_b.readCString(_b.errmsg(_db))} [SQL: $sql]');
+          throw _failed('step', rc, sql);
         }
       }
     });
-    return rows;
+    return (rows: rows, count: found);
   }
 
   int execute(String sql, [List<dynamic> params = const []]) {
     _ensureOpen();
+    final before = _b.totalChanges(_db);
     _runStatement(sql, params, (stmt) {
       while (true) {
         final rc = _b.step(stmt);
         if (rc == _sqliteDone) break;
         if (rc == _sqliteRow) continue;
-        throw StateError('SQLite execute error ($rc): ${_b.readCString(_b.errmsg(_db))} [SQL: $sql]');
+        throw _failed('execute', rc, sql);
       }
     });
-    return _b.changes(_db);
+    // (CREATE TABLE and the like leave the count of the statement before)
+    return _b.totalChanges(_db) == before ? 0 : _b.changes(_db);
   }
 
   int get lastInsertRowId {
@@ -359,7 +451,7 @@ class SqliteFfiDatabase {
       final rc = _b.prepareV2(_db, sqlPtr, sqlBytes.length, ppStmt, nullptr);
       stmt = ppStmt.value;
       if (rc != _sqliteOk) {
-        throw StateError('SQLite prepare error ($rc): ${_b.readCString(_b.errmsg(_db))} [SQL: $sql]');
+        throw _failed('prepare', rc, sql);
       }
       for (var i = 0; i < params.length; i++) {
         final idx = i + 1;

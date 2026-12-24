@@ -12,6 +12,11 @@ const flowCases = <String, String>{
   'Nested': "var label = 'a'; if (m) { if (n > 0) { label = 'b'; } else { label += '!'; } label = label + '?'; } $_end",
   'Steps': "var label = '<'; if (n > 0) label += other; if (m) { label += 'm'; } label = '\$label>'; $_end",
   'Counted': "var k = 0; if (n > 0) k++; if (m) { k += 10; } k--; final label = k * 2; $_end",
+  // A map between tags is its text, in the browser too: it showed the values only
+  'MapText': "final d = {'n': n, 'b': m, 'who': other, 'none': null, 'in': {'k': n, 'l': [n, 'x']}}; return VIEW<{d}|{[d, n]}|{d['in']}|{m ? d : 'no'}>VIEW;",
+  'MapState': "Map<String, dynamic> d = state({'z': 0, '10': 2, '2': {'b': 3}, 'a': 1}); return <section><button id=\"inc\" onClick={() { n = (n + 1) % 3; }}>inc</button>"
+      "<button id=\"tog\" onClick={() { m = !m; }}>tog</button><p>{d}</p><b>{n > 0 ? d : null}</b><i>{[d, <u>{n}</u>]}</i></section>;",
+  'MapRows': "return VIEW<{people.map((p) => {'name': p['name'], 'n': n})}|{people.map((p) => <i>{{'id': p['id'], 'n': n}}</i>)}|{n > 0 ? {'k': n} : m ? rows : null}>VIEW;",
   'Markup': "var label = <b>none</b>; if (n > 0) { label = <i>{n} of {rows.length}</i>; } $_end",
   'StaticMarkup': "final button = <button id=\"x\" onClick={() { n = 2; }}>set</button>; final label = <b>{other}{button}</b>; $_end",
   'Ternaries': "final label = m ? (n > 0 ? 'x\$n' : other) : n == 0 ? null : 'z'; $_end",

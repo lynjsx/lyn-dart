@@ -16,7 +16,7 @@ class Html {
 
   static const Set<String> urlAttrs = {
     'href', 'xlink:href', 'src', 'action', 'formaction',
-    'poster', 'cite', 'srcset',
+    'poster', 'cite', 'srcset', 'data',
   };
 
   static const Set<String> imageAttrs = {'src', 'poster', 'srcset'};
@@ -99,7 +99,10 @@ class Html {
     // value={...} on <textarea>
     if (lowerTag == 'textarea' && effectiveAttrs.containsKey('value')) {
       final v = effectiveAttrs.remove('value');
-      effectiveChildren = [v == null || v == false ? '' : v];
+      // (true as the browser writes it)
+      final shown = renderChildren([v == true ? '1' : v]);
+      // Browsers leave out the first line break after <textarea>
+      effectiveChildren = [LynNode(shown.startsWith('\n') || shown.startsWith('\r') ? '\n$shown' : shown)];
     }
 
     // value={...} on <select>

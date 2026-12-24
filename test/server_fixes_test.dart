@@ -7,6 +7,7 @@ import 'dart:io';
 import 'dart:typed_data';
 import 'package:lyn_dart/lyn_dart.dart';
 import 'harness.dart';
+import 'served.dart';
 
 const _json = {'content-type': 'application/json'};
 const _admin = {'x-lyn-admin': '1', 'content-type': 'application/json', 'host': 'localhost:8080'};
@@ -24,6 +25,7 @@ class _App {
       rawUri: uri,
       headers: {'host': 'localhost:8080', if (cookie != null) 'cookie': cookie!, ...headers},
       rawBody: Uint8List.fromList(utf8.encode(body ?? '')),
+      remoteAddr: '127.0.0.1',
     ));
     for (final c in res.setCookies) {
       if (c.startsWith('lyn_session=')) cookie = c.split(';').first;
@@ -136,12 +138,12 @@ void registerServerFixesTests() {
       Env.reset();
       final app = LynApp()
         ..hot()
-        ..studio()
+        ..studio(impersonationUsersProvider: () => [{'id': 1, 'name': 'Ada', 'role': 'admin'}])
         ..admin(allowLoopbackDev: true);
       Future<int> get(String path, Map<String, String> headers, {String from = '127.0.0.1'}) async =>
           (await app.handle(LynRequest(method: 'GET', rawUri: path, headers: headers, remoteAddr: from))).status;
       Future<int> devLogin(Map<String, String> headers) async => (await app.handle(LynRequest(
-            method: 'POST', rawUri: '/_lyn/admin/api/dev-login', headers: {..._admin, ...headers}, body: '{}'))).status;
+            method: 'POST', rawUri: '/_lyn/admin/api/dev-login', headers: {..._admin, ...headers}, body: '{"id":1}', remoteAddr: '127.0.0.1'))).status;
 
       const paths = ['/_lyn/admin/api/schema', '/_lyn/studio/api/overview', '/_lyn/hmr'];
       for (final path in paths) {
@@ -149,10 +151,12 @@ void registerServerFixesTests() {
         expect(await get(path, {..._admin, 'host': '[::1]:8080'}, from: '::1'), 200, path);
         for (final proxied in [
           {'x-forwarded-for': '203.0.113.9'}, {'forwarded': 'for=203.0.113.9'}, {'x-real-ip': '203.0.113.9'},
-          {'via': '1.1 caddy'}, {'host': 'shop.example.com'}, {'host': '192.168.1.20:8080'},
+          {'x-cluster-client-ip': '203.0.113.9'}, {'host': 'shop.example.com'},
         ]) {
           expect(await get(path, {..._admin, ...proxied}), 403, '$path $proxied');
         }
+        // (a page can't point the name of an IP address elsewhere)
+        expect(await get(path, {..._admin, 'host': '192.168.1.20:8080'}), 200, path);
         expect(await get(path, _admin, from: '203.0.113.9'), 403, path);
       }
       expect(await devLogin({}), 200);
@@ -286,10 +290,10 @@ void registerServerFixesTests() {
     List<dynamic> rows() => [for (final r in Db.table('t').orderBy('id').get()) r['who']];
     Future<void> pause([int ms = 30]) => Future.delayed(Duration(milliseconds: ms));
 
-    final file = '${Directory.systemTemp.path}/lyn_tx_$pid.sqlite';
-    for (final dsn in [file, ':memory:']) {
-      test('an asynchronous callback is one transaction, on ${dsn == file ? 'a file' : 'a database in memory'}', () async {
-        await withDb(dsn, () async {
+    String file() => '${Directory.systemTemp.path}/lyn_tx_$pid.sqlite'; // (known when a test runs, see runRegisteredTests)
+    for (final onFile in [true, false]) {
+      test('an asynchronous callback is one transaction, on ${onFile ? 'a file' : 'a database in memory'}', () async {
+        await withDb(onFile ? file() : ':memory:', () async {
           // Committed as a whole, and its value comes back with its type
           final sum = Db.transactionAsync(() async {
             Db.table('t').insert({'who': 'a'});
@@ -343,8 +347,8 @@ void registerServerFixesTests() {
         });
       });
 
-      test('what other requests do meanwhile is not part of it, on ${dsn == file ? 'a file' : 'a database in memory'}', () async {
-        await withDb(dsn, () async {
+      test('what other requests do meanwhile is not part of it, on ${onFile ? 'a file' : 'a database in memory'}', () async {
+        await withDb(onFile ? file() : ':memory:', () async {
           final app = LynApp();
           app.rpc.registerFn('add', (a, n, r) => Db.table('t').insert({'who': 'other'}));
           app.registerEndpoint('/list', 'list', (r) => rows());
@@ -390,13 +394,13 @@ void registerServerFixesTests() {
   });
 
   group('Jobs and schedules', () {
-    final file = '${Directory.systemTemp.path}/lyn_jobs_$pid.sqlite';
+    String file() => '${Directory.systemTemp.path}/lyn_jobs_$pid.sqlite';
     // As another process: nothing in memory, the same database
     void restart(void Function() handlers) {
       Db.disconnectAll();
       LynQueue.reset();
       Live.reset();
-      Db.connect(file);
+      Db.connect(file());
       handlers();
     }
 
@@ -633,8 +637,9 @@ void bootstrap(LynApp app) => app.admin(title: 'Back office', allowLoopbackDev: 
 """,
         'ui/api/a.lynd': """
 @AdminField('item', label: 'Item name', placeholder: 'It\\'s tea', options: ['a', 'b'], required: true)
+@AdminField('total', type: 'number', min: 1, max: 9, step: 2, rows: 4, defaultValue: 3, help: 'How many')
 @Admin(group: 'Shop', label: 'Add', view: 'form', icon: 'plus', columns: ['id', 'item'], sampleHeaders: ['item'], exportCsv: false,
-  confirm: true, confirmMessage: 'Sure?', doc: 'Adds one.')
+  confirm: true, confirmMessage: 'Sure?', doc: 'Adds one.', danger: true, autoLoad: false, groupOrder: 7)
 @Permission('orders.add', label: 'Add orders', group: 'Shop', description: 'New ones', enforce: false)
 Dict add(String item, [int total = 1]) => {};
 @Admin(hidden: true) Dict secret() => {};
@@ -644,18 +649,21 @@ Dict add(String item, [int total = 1]) => {};
       await _withApp(files, (app) async {
         final schema = jsonDecode((await app.get('/_lyn/admin/api/schema', _admin)).body) as Map<String, dynamic>;
         expect(schema['title'], 'Back office');
-        final items = {for (final i in schema['items'] as List) (i as Map)['name']: i};
+        final items = {for (final i in schema['items'] as List) (i as Map)['fn']: i};
         expect(items.keys.toList()..sort(), ['add', 'list'], 'without the hidden one');
         final add = items['add'] as Map;
         for (final MapEntry(:key, :value) in {
-          'icon': 'plus', 'columns': ['id', 'item'], 'sampleHeaders': ['item'], 'exportCsv': false, 'confirmMessage': 'Sure?', 'doc': 'Adds one.',
+          'icon': 'plus', 'columns': ['id', 'item'], 'confirm': 'Sure?', 'description': 'Adds one.', 'attributes': ['@Admin()'],
+          'danger': true, 'autoLoad': false, 'groupOrder': 7, 'submitLabel': 'Submit',
         }.entries) {
           expect(add[key], value, key);
         }
         final item = (add['params'] as List).first as Map;
-        expect([item['label'], item['placeholder'], item['options'], item['required']], ['Item name', "It's tea", ['a', 'b'], true]);
-        final listed = await app.send('POST', '/_lyn/admin/api/invoke', headers: _admin, body: '{"id":"ep:list","args":{"shop":"x"}}');
-        expect(jsonDecode(listed.body)['data'], [{'shop': 'x'}]);
+        expect([item['label'], item['placeholder'], item['options'], item['required']], ['Item name', "It's tea", [{'value': 'a', 'label': 'a'}, {'value': 'b', 'label': 'b'}], true]);
+        final total = (add['params'] as List).last as Map;
+        expect([for (final k in ['input', 'min', 'max', 'step', 'rows', 'default', 'help']) total[k]], ['number', '1', '9', '2', 4, 3, 'How many']);
+        final listed = await app.send('POST', '/_lyn/admin/api/invoke', headers: _admin, body: '{"id":"endpoint:GET:/api/list/{shop}","args":{"shop":"x"}}');
+        expect(jsonDecode(listed.body)['result'], [{'shop': 'x'}]);
         final rbac = jsonDecode((await app.get('/_lyn/admin/api/rbac', _admin)).body) as Map;
         final key = (rbac['permissions'] as List).single as Map;
         expect([key['label'], key['category'], key['description']], ['Add orders', 'Shop', 'New ones']);
@@ -691,24 +699,26 @@ void bootstrap(LynApp app) {
 @Admin(view: 'form') @RateLimit(max: 1, perSeconds: 60) Dict once(String item) => validate({'item': item}, {'item': 'min:3'});
 @Admin(view: 'import') Dict bring(List<dynamic> rows) => {'rows': rows};
 @Admin(view: 'detail') @Route('/api/one/{id}') Dict one(int id, {int more = 2}) => {'id': id, 'more': more};
+@Route('/api/in-as-eve') Dict inAsEve() { Auth.login(Db.table('users').where('name', 'eve').first()); return {}; }
 @Admin(view: 'custom') @Route('/api/plain') LynResponse plain() => LynResponse.text('just text');
 ''',
     };
 
     test('its pages are filled in, and the sign-in page takes the accounts of the app', () async {
       await _withApp(files, (app) async {
-        expect((await app.get('/_lyn/admin')).status, 302);
+        expectContains((await app.get('/_lyn/admin')).body, 'const LOGIN = ');
         final login = (await app.get('/_lyn/admin/login')).body;
         expect(RegExp('__[A-Z_]+__').hasMatch(login), false);
-        expectContains(login, 'Sign in to Shop &lt;b&gt;');
+        expectContains(login, 'Shop &lt;b&gt;');
         Future<int> signIn(String name, [String password = 'pw']) async => (await app.send('POST', '/_lyn/admin/api/login',
             headers: _admin, body: jsonEncode({'email': '$name@x.yz', 'password': password}))).status;
         expect([await signIn('ada', 'no'), await signIn('nobody')], [401, 401]);
 
-        expect(await signIn('eve'), 200);
+        expect(await signIn('eve'), 403, 'an account without the ability');
+        expect((await app.get('/api/in-as-eve')).status, 200);
         final refused = await app.get('/_lyn/admin');
         expect(refused.status, 403);
-        expectContains(refused.body, 'This account may not use the console');
+        expectContains(refused.body, 'lacks the required &#39;admin.access&#39; permission');
 
         expect(await signIn('ada'), 200);
         final page = await app.get('/_lyn/admin');
@@ -730,28 +740,28 @@ void bootstrap(LynApp app) {
         Future<Map<String, dynamic>> items(String name) async {
           await app.send('POST', '/_lyn/admin/api/login', headers: _admin, body: jsonEncode({'email': '$name@x.yz', 'password': 'pw'}));
           final schema = jsonDecode((await app.get('/_lyn/admin/api/schema', _admin)).body);
-          return {for (final i in schema['items']) i['name'] as String: i};
+          return {for (final i in schema['items']) i['fn'] as String: i};
         }
 
         final bob = await items('bob');
         expect(bob.containsKey('profit') || bob.containsKey('add'), false, 'what Bob may not use');
-        expect((await call('rpc:profit', {})).$1, 403);
-        expect((await call('rpc:add', {'item': 'x'})).$1, 403);
+        expect((await call('admin_rpc:profit', {})).$1, 403);
+        expect((await call('admin_rpc:add', {'item': 'x'})).$1, 403);
 
         final ada = await items('ada');
-        expect([ada['allOrders']['label'], ada['allOrders']['groupSlug'], ada['allOrders']['autoLoad']], ['All Orders', 'shop-floor', true]);
+        expect([ada['allOrders']['title'], ada['allOrders']['groupSlug'], ada['allOrders']['autoLoad']], ['All Orders', 'shop-floor', true]);
         expect([ada['one']['autoLoad'], ada['one']['placeholders'], ada['one']['method']], [false, ['id'], 'GET']);
         expect([for (final p in ada['once']['params']) [p['input'], p['required']]], [['text', true]]);
-        expect((await call('rpc:profit', {})).$2['data'], {'sum': 9});
-        expect((await call('ep:one', {'id': '7'})).$2['data'], {'id': 7, 'more': 2});
-        expect((await call('ep:plain', {})).$2['data'], 'just text');
-        final (status, answer) = await call('rpc:once', {'item': 'x'});
+        expect((await call('admin_rpc:profit', {})).$2['result'], {'sum': 9});
+        expect((await call('endpoint:GET:/api/one/{id}', {'id': '7'})).$2['result'], {'id': 7, 'more': 2});
+        expect((await call('endpoint:GET:/api/plain', {})).$2['result'], 'just text');
+        final (status, answer) = await call('admin_rpc:once', {'item': 'x'});
         expect([status, (answer['errors'] as Map).keys.toList()], [422, ['item']]);
-        expect((await call('rpc:once', {'item': 'x'})).$1, 429);
-        expect((await call('rpc:bring', {}, 'item,note\r\n"Mug, big","two\nlines"\n')).$2['data'], {
+        expect((await call('admin_rpc:once', {'item': 'x'})).$1, 429);
+        expect((await call('admin_rpc:bring', {}, 'item,note\r\n"Mug, big","two\nlines"\n')).$2['result'], {
           'rows': [{'item': 'Mug, big', 'note': 'two\nlines'}],
         });
-        expectContains((await app.send('POST', '/_lyn/admin/api/export', headers: _admin, body: '{"id":"rpc:allOrders"}')).body, '"Tea, green",3');
+        expectContains((await app.send('POST', '/_lyn/admin/api/export', headers: _admin, body: '{"id":"admin_rpc:allOrders"}')).body, '"Tea, green",3');
       });
     });
 
@@ -767,11 +777,11 @@ void bootstrap(LynApp app) {
         expect((await rbac('/roles', {'id': role['id'], 'name': 'Desk', 'permissions': ['orders.*']}))['role']['permissions'], ['orders.*']);
 
         final group = (await rbac('/groups', {'name': 'Sales', 'roleIds': [role['id']], 'memberIds': []}))['group'];
-        final saved = (await rbac('/groups', {'id': group['id'], 'roleIds': [role['id']], 'memberIds': ['2']}))['group'];
-        expect([saved['name'], saved['role_ids'], saved['members']], ['Sales', [role['id']], ['2']]);
+        final saved = (await rbac('/groups', {'id': group['id'], 'name': 'Sales', 'roleIds': [role['id']], 'memberIds': ['2']}))['group'];
+        expect([saved['name'], saved['roleIds'], saved['memberIds']], ['Sales', [role['id']], ['2']]);
 
         final seen = jsonDecode((await app.get('/_lyn/admin/api/rbac/inspect?userId=2&check=orders.delete', _admin)).body);
-        expect([seen['check']['allowed'], seen['roles'].single['via'], seen['groups'].single['name']], [true, ['group Sales'], 'Sales']);
+        expect([seen['check']['allowed'], seen['roles'].single['sources'], seen['groups'].single['name']], [true, ['group: Sales'], 'Sales']);
 
         expect((await rbac('/permissions', {'key': 'orders.delete'}))['ok'], false, 'the code has this one');
         await rbac('/permissions', {'key': 'billing.pay', 'label': 'Pay'});
@@ -782,7 +792,8 @@ void bootstrap(LynApp app) {
         expect([for (final u in state['users']) (u as Map).containsKey('password_hash')], [false, false, false]);
         await rbac('/permissions', {'key': 'billing.pay'}, 'DELETE');
         await rbac('/groups', {'id': group['id']}, 'DELETE');
-        expect((await rbac('/roles', {'id': role['id']}, 'DELETE'))['roles'], const []);
+        expect((await rbac('/roles', {'id': role['id']}, 'DELETE'))['deleted'], true);
+        expect(jsonDecode((await app.get('/_lyn/admin/api/rbac', _admin)).body)['roles'], const []);
       });
     });
 
@@ -851,7 +862,7 @@ void bootstrap(LynApp app) {
       ]) {
         final dir = Directory.systemTemp.createTempSync('lyn_fixes_');
         _write(dir, files);
-        final served = await _Served.start(dir, 8776);
+        final served = await Served.start(dir, await freePort());
         try {
           expect(await served.process.exitCode.timeout(const Duration(seconds: 30)), 1);
           await served.until(line, seconds: 1);
@@ -865,11 +876,11 @@ void bootstrap(LynApp app) {
     test('a port in use ends the command', () async {
       final dir = Directory.systemTemp.createTempSync('lyn_fixes_');
       _write(dir, {'ui/pages/index.lynd': 'LynNode Index() { return (<p>x</p>); }'});
-      final other = await ServerSocket.bind('127.0.0.1', 8776);
-      final served = await _Served.start(dir, 8776);
+      final other = await ServerSocket.bind('127.0.0.1', 0);
+      final served = await Served.start(dir, other.port);
       try {
         expect(await served.process.exitCode.timeout(const Duration(seconds: 30)), 1);
-        await served.until("Can't listen on 127.0.0.1:8776", seconds: 1);
+        await served.until("Can't listen on 127.0.0.1:${other.port}", seconds: 1);
       } finally {
         await served.stop();
         await other.close();
@@ -894,7 +905,7 @@ void bootstrap(LynApp app) {
 @Route('/api/say') Dict say() { Live.publish('news', {'n': 1}); return {}; }
 """,
       });
-      final served = await _Served.start(dir, 8776);
+      final served = await Served.start(dir, await freePort());
       try {
         await served.until('running at');
         await served.until('in a timer');
@@ -930,7 +941,7 @@ void bootstrap(LynApp app) {
         'ui/pages/index.lynd': page('first'),
       });
       void edit(String path, String code) => File('${dir.path}/$path').writeAsStringSync(code);
-      final served = await _Served.start(dir, 8776);
+      final served = await Served.start(dir, await freePort());
       const html = {'accept': 'text/html'};
       try {
         await served.until('running at');
@@ -1001,7 +1012,7 @@ void bootstrap(LynApp app) {
     test('a server that listens by itself streams too', () async {
       final events = StreamController<String>();
       final app = LynApp()..registerEndpoint('/events', 'events', (r) => LynResponse.sse(events.stream));
-      final server = await app.listen(port: 8777);
+      final server = await app.listen(port: 0);
       final client = HttpClient();
       try {
         final res = await (await client.getUrl(Uri.parse('http://127.0.0.1:${server.port}/events'))).close();
@@ -1049,11 +1060,12 @@ LynNode Index() { var r = state(null); return (<button onClick={() { r = charge(
     test('lynd serve --service starts a node that answers signed calls only, and counts their visitors', () async {
       final dir = Directory.systemTemp.createTempSync('lyn_fixes_');
       _write(dir, app);
-      final proc = await Process.start('bin/lynd', ['serve', '--dir', dir.path, '--port', '8776', '--service', 'billing'],
+      final port = await freePort();
+      final proc = await Process.start('bin/lynd', ['serve', '--dir', dir.path, '--port', '$port', '--service', 'billing'],
           environment: {'INTERNAL_SERVICE_KEY': 'k' * 40});
       final client = HttpClient();
       Future<(int, String)> call(Map<String, String> headers, [String fn = 'charge']) async {
-        final req = await client.postUrl(Uri.parse('http://127.0.0.1:8776/_lyn/rpc'));
+        final req = await client.postUrl(Uri.parse('http://127.0.0.1:$port/_lyn/rpc'));
         final all = {..._json, 'x-lyn-rpc': '1', ...headers};
         all.forEach(req.headers.set);
         req.write('{"fn":"$fn","args":[1]}');
@@ -1095,8 +1107,8 @@ LynNode Index() { var r = state(null); return (<button onClick={() { r = charge(
 import 'package:lyn_dart/lyn_dart.dart';
 void bootstrap(LynApp app) {
   Db.connect('sqlite:\${app.config.root}/s.sqlite');
-  Schema.create('users', (t) { t.id(); t.string('name'); t.string('role'); });
-  if (Db.table('users').count() == 0) Db.table('users').insert({'name': 'Ada', 'role': 'boss'});
+  Schema.create('users', (t) { t.id(); t.string('name'); t.string('role'); t.string('password_hash'); });
+  if (Db.table('users').count() == 0) Db.table('users').insert({'name': 'Ada', 'role': 'boss', 'password_hash': 'hash-of-ada'});
   LynQueue.register('bad', (j) => throw StateError('broken'));
   LynQueue.register('good', (j) => {'rows': 3});
   if (LynQueue.stats()['total'] == 0) { LynQueue.dispatch('bad', {}, maxAttempts: 1); LynQueue.dispatch('good', {}); }
@@ -1142,13 +1154,12 @@ final migration = Migration(name: '1_tags', up: () => Schema.create('tags', (t) 
         expect([overview['componentsCount'], overview['interactiveComponentsCount'], overview['dbDriver']], [2, 1, 'sqlite']);
 
         final routes = await api('routes');
-        expect(routes['pages'].firstWhere((p) => p['component'] == 'Team'),
-            {'path': '/team/[id]', 'component': 'Team', 'attributes': ["@Auth('boss')"]});
-        expect(routes['serverFunctions'].single['attributes'], ['@RateLimit(5 in 60s)']);
+        expect(routes['pages'].firstWhere((p) => p['component'] == 'Team')['attributes'], ["@Auth('boss')"]);
+        expect(routes['serverFunctions'].single['attributes'], ['@RateLimit(max: 5, perSeconds: 60)']);
         expect(routes['serverFunctions'].single['params'].first['name'], 'a');
 
         final users = (await api('db/tables'))['tables'].firstWhere((t) => t['name'] == 'users');
-        expect([users['rows'], for (final c in users['columns']) c['name']], [1, 'id', 'name', 'role']);
+        expect([users['rows'], for (final c in users['columns']) c['name']], [1, 'id', 'name', 'role', 'password_hash']);
         expect((await api('db/rows?table=users'))['items'].single['name'], 'Ada');
 
         expect((await api('migrations'))['migrations'].single['status'], 'pending');
@@ -1165,13 +1176,37 @@ final migration = Migration(name: '1_tags', up: () => Schema.create('tags', (t) 
         await api('impersonation/stop', {});
         expect(jsonDecode((await app.get('/api/me')).body), {'name': null});
 
-        expect((await api('diagnostics'))['ok'], true);
+        expect((await api('diagnostics'))['problems'], const []);
         File('${app.dir.path}/ui/bad.lynd').writeAsStringSync('LynNode Bad() => (<p>');
         final problems = (await api('diagnostics'))['problems'];
         expect(problems.first['file'], 'ui/bad.lynd');
 
+        File('${app.dir.path}/ui/bad.lynd').deleteSync();
         expect((await api('ui/crud', {'model': 'users'}))['path'], 'ui/pages/users.lynd');
-        expect((await api('ui/crud', {'model': 'users'}))['ok'], false, 'an existing file is kept');
+        expectContains((await api('ui/crud', {'model': 'users'}))['error'], 'exists already', 'an existing file is kept');
+
+        // The page of a table with secrets: neither what it sends nor what it saves has them, or who may do what
+        final source = File('${app.dir.path}/ui/pages/users.lynd').readAsStringSync();
+        expectContains(source, '// Left out, but the table wants a value in a new row, so set it in saveUsers(): role, password_hash\n');
+        final made = LynProject(LynConfig.load(app.dir.path)); // (as after a reload)
+        Future<LynResponse> ask(String method, String uri, [Map<String, Object?>? body]) => made.handleInWorker(LynRequest(
+              method: method, rawUri: uri, rawBody: utf8.encode(body == null ? '' : jsonEncode(body)), //
+              headers: const {'host': 'localhost', 'content-type': 'application/json', 'x-lyn-rpc': '1'},
+            ));
+        final sent = [(await ask('GET', '/users')).body, (await ask('POST', '/_lyn/rpc', {'fn': 'listUsers', 'args': ['', 1]})).body];
+        for (final body in sent) {
+          expectContains(body, 'Ada');
+          for (final kept in ['hash-of-ada', 'boss']) {
+            expect(body.contains(kept), false, '$kept in $body');
+          }
+        }
+        final saved = await ask('POST', '/_lyn/rpc', {'fn': 'saveUsers', 'args': [1, {'name': 'Ada L.', 'role': 'member', 'password_hash': 'x'}, false]});
+        expect(jsonDecode(saved.body)['result'], 1);
+        final file = Db.connect('sqlite:${app.dir.path}/s.sqlite', name: 'the-file', isDefault: false);
+        final ada = Db.table('users', 'the-file').where('id', 1).first()!;
+        file.close();
+        expect([ada['name'], ada['role'], ada['password_hash']], ['Ada L.', 'boss', 'hash-of-ada']);
+        made.dispose();
       });
     });
 
@@ -1297,23 +1332,21 @@ void bootstrap(LynApp app) {
         const support = 1, manager = 2, boss = 3, bosses = 1;
 
         await app.get('/api/in?id=sam');
-        expect((await schema())['canManageRbac'], false);
+        expect((await schema())['rbacSummary'], {'permissions': 0, 'roles': 0, 'groups': 0});
         for (final (path, body) in <(String, Map<String, dynamic>?)>[
           ('', null),
           ('/inspect?userId=root', null),
           ('/roles', {'name': 'Mine', 'permissions': ['*']}),
-          ('/roles', {'id': support, 'permissions': ['*']}),
-          ('/roles', {'op': 'permissions', 'id': support, 'permissions': ['*']}),
-          ('/roles', {'op': 'delete', 'id': manager}),
-          ('/groups', {'op': 'add_member', 'groupId': bosses, 'userId': 'sam'}),
-          ('/groups', {'op': 'assign_user_role', 'userId': 'sam', 'roleId': boss}),
+          ('/roles', {'id': support, 'name': 'Support', 'permissions': ['*']}),
+          ('/groups', {'id': bosses, 'name': 'Bosses', 'memberIds': ['sam']}),
           ('/permissions', {'key': 'admin.rbac'}),
         ]) {
           expect((await rbac(path, body)).$1, 403, '$path $body');
         }
+        expect((await rbac('/roles', {'id': manager}, 'DELETE')).$1, 403);
 
         await app.get('/api/in?id=rita');
-        expect((await schema())['canManageRbac'], true);
+        expect((await schema())['rbacSummary']['roles'], 3);
         expect((await rbac('')).$1, 200);
         final (made, answer) = await rbac('/roles', {'name': 'Reader', 'permissions': ['tickets.read']});
         expect(made, 200);
@@ -1321,27 +1354,26 @@ void bootstrap(LynApp app) {
         for (final (path, body) in <(String, Map<String, dynamic>)>[
           ('/roles', {'name': 'Up', 'permissions': ['tickets.*']}),
           ('/roles', {'name': 'Up', 'permissions': ['tickets.read|*']}),
-          ('/roles', {'id': reader, 'permissions': ['tickets.read', 'orders.view']}),
-          ('/roles', {'op': 'permissions', 'id': reader, 'permissions': ['*']}),
+          ('/roles', {'id': reader, 'name': 'Reader', 'permissions': ['tickets.read', 'orders.view']}),
           ('/roles', {'id': support, 'name': 'Renamed'}),
-          ('/roles', {'id': boss, 'permissions': <String>[]}),
-          ('/roles', {'op': 'delete', 'id': boss}),
+          ('/roles', {'id': boss, 'name': 'Boss', 'permissions': <String>[]}),
           ('/groups', {'name': 'Up', 'roleIds': [boss], 'memberIds': ['rita']}),
-          ('/groups', {'id': bosses, 'roleIds': <int>[], 'memberIds': ['rita']}),
-          ('/groups', {'op': 'add_member', 'groupId': bosses, 'userId': 'rita'}),
-          ('/groups', {'op': 'remove_member', 'groupId': bosses, 'userId': 'root'}),
-          ('/groups', {'op': 'assign_user_role', 'userId': 'rita', 'roleId': boss}),
-          ('/groups', {'op': 'delete', 'id': bosses}),
+          ('/groups', {'id': bosses, 'name': 'Bosses', 'roleIds': <int>[], 'memberIds': ['rita']}),
+          ('/groups', {'id': bosses, 'name': 'Bosses', 'memberIds': ['root', 'rita']}),
         ]) {
           expect((await rbac(path, body)).$1, 403, '$path $body');
         }
+        expectContains((await rbac('/roles', {'name': 'Up', 'permissions': ['orders.view']})).$2['error'] as String, 'orders.view');
+        for (final path in ['/roles', '/groups']) {
+          expect((await rbac(path, {'id': path == '/roles' ? boss : bosses}, 'DELETE')).$1, 403, path);
+        }
         final group = (await rbac('/groups', {'name': 'Readers', 'roleIds': [reader], 'memberIds': ['tom']})).$2['group'];
-        expect((await rbac('/groups', {'op': 'assign_role', 'groupId': group['id'], 'roleId': boss})).$1, 403);
+        expect((await rbac('/groups', {'id': group['id'], 'name': 'Readers', 'roleIds': [reader, boss]})).$1, 403);
         expect((await app.get('/api/may?key=orders.view')).body, 'false');
 
         await app.get('/api/in?id=root');
         expect((await rbac('/roles', {'name': 'Up', 'permissions': ['tickets.*']})).$1, 200);
-        expect((await rbac('/roles', {'op': 'delete', 'id': support})).$1, 200);
+        expect((await rbac('/roles', {'id': support}, 'DELETE')).$2['deleted'], true);
       });
     });
   });
@@ -1414,7 +1446,8 @@ void bootstrap(LynApp app) {
       'ui/pages/index.lynd': "LynNode Index() { var n = state(0); return (<main><button onClick={() { n++; }}>{n}</button>{Db.table('notes').first()!['body']}</main>); }",
       'ui/api/a.lynd': "@Route('/api/crash') Dict crash() =>\n  throw StateError('kaput');",
     });
-    final env = {'PATH': '$root/bin:${Platform.environment['PATH']}', 'APP_ENV': 'production', 'PORT': '8777',
+    final port = await freePort();
+    final env = {'PATH': '$root/bin:${Platform.environment['PATH']}', 'APP_ENV': 'production', 'PORT': '$port',
       'APP_KEY': 'k' * 40, 'LYN_ADMIN_PASSWORD': 'secret'};
     Process? server;
     final client = HttpClient();
@@ -1433,7 +1466,7 @@ void bootstrap(LynApp app) {
         await Future<void>.delayed(const Duration(milliseconds: 100));
       }
       Future<(int, String)> get(String path) async {
-        final res = await (await client.getUrl(Uri.parse('http://127.0.0.1:8777$path'))).close();
+        final res = await (await client.getUrl(Uri.parse('http://127.0.0.1:$port$path'))).close();
         return (res.statusCode, await utf8.decodeStream(res));
       }
 
@@ -1531,8 +1564,8 @@ void bootstrap(LynApp app) {
     test('exported cells are text to a spreadsheet, never formulas', () {
       expect(AdminPanel.toCsv([{'=h': '=HYPERLINK("http://x")', 'b': '+1-2', 'c': '@x', 'd': -5, 'e': '-5', 'f': 'ok'}]).trim().split('\n'),
           ["'=h,b,c,d,e,f", "\"'=HYPERLINK(\"\"http://x\"\")\",'+1-2,'@x,-5,-5,ok"]);
-      final page = File('lib/src/admin/resources/admin.html').readAsStringSync();
-      final fn = RegExp(r'^  const escCsv = .*;$', multiLine: true).firstMatch(page)![0]!;
+      final page = File('lib/src/dev/ui/admin.html').readAsStringSync();
+      final fn = RegExp(r'^  const csvText = .*;\n  const escCsv = .*;$', multiLine: true).firstMatch(page)![0]!;
       final ran = Process.runSync('node', ['-e', '$fn console.log([escCsv("=1"), escCsv("-5"), escCsv(-5), escCsv("\\t=1"), escCsv("a")].join("|"))']);
       expect('${ran.stdout}'.trim(), '"\'=1"|"-5"|"-5"|"\'\t=1"|"a"');
     });
@@ -1610,7 +1643,7 @@ Dict reset(String token) =>
 LynNode Button() { var r = state(''); return (<button onClick={() { r = str(call('x')); }}>go</button>); }
 """,
       });
-      final served = await _Served.start(dir, 8776);
+      final served = await Served.start(dir, await freePort());
       try {
         await served.until('running at');
         final (status, page) = await served.get('/order/7?token=QUERYTOKEN');
@@ -1621,7 +1654,7 @@ LynNode Button() { var r = state(''); return (<button onClick={() { r = str(call
         expect((await served.get('/api/reset/PATHTOKEN', {'cookie': 'lyn_session=COOKIESECRET'})).$1, 500);
         await served.until('GET /api/reset/{token}: ');
         await served.until('ui/api/a.lynd:2');
-        final rpc = await served.client.postUrl(Uri.parse('http://127.0.0.1:8776/_lyn/rpc'));
+        final rpc = await served.client.postUrl(Uri.parse('http://127.0.0.1:${served.port}/_lyn/rpc'));
         rpc.headers
           ..set('content-type', 'application/json')
           ..set('x-lyn-rpc', '1');
@@ -1665,50 +1698,6 @@ LynNode Button() { var r = state(''); return (<button onClick={() { r = str(call
 }
 
 Future<int> _lynd(List<String> args) async => (await Process.run('bin/lynd', args)).exitCode;
-
-/// `lynd serve` in a process of its own.
-class _Served {
-  final Process process;
-  final int port;
-  final StringBuffer output = StringBuffer();
-  final HttpClient client = HttpClient();
-  _Served._(this.process, this.port);
-
-  static Future<_Served> start(Directory dir, int port, {List<String> args = const [], Map<String, String> env = const {}}) async {
-    final served = _Served._(
-      await Process.start('bin/lynd', ['serve', '--dir', dir.path, '--port', '$port', ...args], environment: env),
-      port,
-    );
-    served.process.stdout.transform(utf8.decoder).listen(served.output.write);
-    served.process.stderr.transform(utf8.decoder).listen(served.output.write);
-    return served;
-  }
-
-  Future<void> until(String text, {int seconds = 20}) async {
-    for (var i = 0; i < seconds * 20; i++) {
-      if ('$output'.contains(text)) return;
-      await Future<void>.delayed(const Duration(milliseconds: 50));
-    }
-    throw TestFailure('never saw "$text" in:\n$output');
-  }
-
-  Future<HttpClientResponse> open(String path, [Map<String, String> headers = const {}]) async {
-    final req = await client.getUrl(Uri.parse('http://127.0.0.1:$port$path'));
-    headers.forEach(req.headers.set);
-    return req.close();
-  }
-
-  Future<(int, String)> get(String path, [Map<String, String> headers = const {}]) async {
-    final res = await open(path, headers);
-    return (res.statusCode, await utf8.decodeStream(res));
-  }
-
-  Future<void> stop() async {
-    client.close(force: true);
-    process.kill();
-    await process.exitCode;
-  }
-}
 
 class _User extends Model {
   @override

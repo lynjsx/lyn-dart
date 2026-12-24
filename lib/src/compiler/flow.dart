@@ -310,9 +310,9 @@ class Flow {
 
   /// The code of a `{...}`: a JsxExpr, or a JsxAttr with an expression.
   Expr code(Object owner) => _codes[owner] ??= owner is JsxExpr
-      ? _parse(owner.code, owner.line)
+      ? _parse(owner.code, owner.codeLine)
       : owner is JsxAttr
-          ? _parse(owner.value ?? 'null', owner.line)
+          ? _parse(owner.value ?? 'null', owner.codeLine)
           : throw ArgumentError.value(owner);
 
   Expr _parse(String text, int line) => _parsed(line, () {

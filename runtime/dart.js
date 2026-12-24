@@ -341,9 +341,15 @@
       if (v === null || v === undefined) return 'null';
       if (Array.isArray(v)) return '[' + v.map(dart.x_text).join(', ') + ']';
       if (isMap(v) && Object.getPrototypeOf(v) === Object.prototype) {
-        return '{' + Object.keys(v).map((k) => k + ': ' + dart.x_text(v[k])).join(', ') + '}';
+        return '{' + php.ownKeys(v).map((k) => k + ': ' + dart.x_text(v[k])).join(', ') + '}';
       }
       return String(v);
+    },
+    // A value between tags: a map is its text, as on the server, alone and in a list. (lyn.js would show its values)
+    x_shown(v) {
+      if (v === null || typeof v !== 'object') return v;
+      if (Array.isArray(v)) return v.some((x) => x !== null && typeof x === 'object') ? v.map(dart.x_shown) : v;
+      return Object.getPrototypeOf(v) === Object.prototype ? dart.x_text(v) : v;
     },
     x_double(v) {
       return typeof v === 'number' && Number.isInteger(v) && Math.abs(v) < 1e21 ? v.toFixed(1) : v;

@@ -6,12 +6,25 @@
 library;
 
 import 'dart:async';
+import 'dart:io' show File;
 import '../core/error_log.dart';
 import '../core/errors.dart';
 import 'query.dart';
 import 'sqlite_ffi.dart';
 
 typedef QueryLogHook = void Function(String sql, List<dynamic> bindings, double durationMs);
+
+/// A statement that ran: on which connection, when (Unix seconds), for how long, and how many rows it gave or changed.
+class QueryEvent {
+  final String connection;
+  final String sql;
+  final List<dynamic> bindings;
+  final double durationMs;
+  final int rows;
+  final double time;
+  const QueryEvent(this.connection, this.sql, this.bindings, this.durationMs, this.rows, this.time);
+}
+
 typedef TableReadHook = void Function(String table, [dynamic rowId]);
 typedef TableWriteHook = void Function(String table, [dynamic rowId]);
 
@@ -24,7 +37,7 @@ abstract class DbDriver {
 }
 
 class SqliteDbDriver implements ForkableDbDriver {
-  final SqliteFfiDatabase _db;
+  SqliteFfiDatabase _db;
   final String path;
 
   SqliteDbDriver(this.path) : _db = SqliteFfiDatabase.open(path);
@@ -32,13 +45,40 @@ class SqliteDbDriver implements ForkableDbDriver {
   @override
   String get dialect => 'sqlite';
 
-  @override
-  List<Map<String, dynamic>> select(String sql, [List<dynamic> params = const []]) =>
-      _db.select(sql, params);
+  /// The connection, for a statement that begins: a new one when the file was replaced, or couldn't be read before. A file
+  /// that was deleted isn't made again, for an empty database in its place would look like an app without accounts.
+  SqliteFfiDatabase get _current {
+    if (path == ':memory:' || _db.isClosed || _db.isInTransaction || !_db.isBroken && !_db.isMoved) return _db;
+    if (!File(path).existsSync()) throw StateError('The database file $path is gone. Put it back, or make a new one with `lynd migrate`');
+    final next = SqliteFfiDatabase.open(path);
+    _db.close();
+    return _db = next;
+  }
+
+  /// Another one after each time that the file was opened again.
+  Object get opening => _current;
+
+  static final _commit = RegExp(r'^\s*(?:COMMIT|END)\b', caseSensitive: false);
 
   @override
-  int execute(String sql, [List<dynamic> params = const []]) =>
-      _db.execute(sql, params);
+  List<Map<String, dynamic>> select(String sql, [List<dynamic> params = const []]) =>
+      _current.select(sql, params);
+
+  /// See [DbConnection.readOnly].
+  ({List<Map<String, dynamic>> rows, int count}) readOnly(String sql, {required int keep, required Duration limit}) =>
+      _current.readOnly(sql, keep: keep, limit: limit);
+
+  /// See [DbConnection.executeTyped].
+  (int affected, bool leftOpen) executeTyped(String sql, {required Duration limit}) => _current.executeTyped(sql, limit: limit);
+
+  @override
+  int execute(String sql, [List<dynamic> params = const []]) {
+    final db = _current;
+    if (_commit.hasMatch(sql) && db.isInTransaction && db.isMoved) {
+      throw StateError('The database file $path was replaced or deleted during a transaction. Nothing of the transaction is stored');
+    }
+    return db.execute(sql, params);
+  }
 
   @override
   int get lastInsertId => _db.lastInsertRowId;
@@ -86,6 +126,15 @@ class DbConnection {
 
   String get dialect => driver.dialect;
 
+  /// What code found out about the tables, or made, holds while this is the same object: not when the database file was replaced.
+  Object get opening => switch (driver) { final SqliteDbDriver d => d.opening, _ => driver };
+
+  /// Whether this code is in a transaction, whose end may take back what it made.
+  bool get isInTransaction => _scope != null;
+
+  /// (BEGIN alone starts a block of statements in SQL Server.)
+  String get _begin => dialect == 'sqlsrv' ? 'BEGIN TRANSACTION' : 'BEGIN';
+
   /// Strict SQL identifier validation & per-dialect quoting (H-22).
   String quoteIdentifier(String raw) {
     final trimmed = raw.trim();
@@ -131,20 +180,64 @@ class DbConnection {
     final sw = Stopwatch()..start();
     final rows = target.driver.select(sql, params);
     sw.stop();
-    Db._notifyQuery(sql, params, sw.elapsedMicroseconds / 1000.0);
+    Db._notifyQuery(name, sql, params, sw.elapsedMicroseconds / 1000.0, rows.length);
     return rows;
   }
+
+  /// The first [keep] rows of a statement and how many it gave, on a connection that is read-only meanwhile and as it was
+  /// afterwards, also when the statement fails. SQLite stops it after [limit].
+  ({List<Map<String, dynamic>> rows, int count}) readOnly(String sql, {int keep = 200, Duration limit = const Duration(seconds: 10)}) {
+    final target = _target(reads: false);
+    final d = target.driver;
+    if (d is SqliteDbDriver) return d.readOnly(sql, keep: keep, limit: limit);
+    if (target._txDepth > 0) return _first(d.select(sql), keep);
+    // (SQL Server has no read-only transaction: what the statement did is undone)
+    if (dialect == 'mysql') d.execute('SET TRANSACTION READ ONLY'); // the next one
+    d.execute(_begin);
+    try {
+      if (dialect == 'pgsql') d.execute('SET TRANSACTION READ ONLY');
+      return _first(d.select(sql), keep);
+    } finally {
+      d.execute('ROLLBACK');
+    }
+  }
+
+  static ({List<Map<String, dynamic>> rows, int count}) _first(List<Map<String, dynamic>> rows, int keep) =>
+      (rows: rows.take(keep).toList(), count: rows.length);
 
   int execute(String sql, [List<dynamic> params = const []]) {
     _validateParams(params);
     return _target(reads: false)._run(sql, params);
   }
 
+  /// Runs a statement that somebody typed, and says how many rows it changed. A transaction that it leaves open is rolled
+  /// back, for the app's next writes would be part of it and lost; true says so (SQLite only). SQLite stops it after [limit].
+  (int affected, bool leftOpen) executeTyped(String sql, {Duration limit = const Duration(seconds: 30)}) {
+    final target = _target(reads: false);
+    final d = target.driver;
+    if (d is SqliteDbDriver) {
+      final sw = Stopwatch()..start();
+      final done = d.executeTyped(sql, limit: limit);
+      Db._notifyQuery(name, sql, const [], sw.elapsedMicroseconds / 1000.0, done.$1);
+      return done;
+    }
+    if (target._txDepth > 0) return (target._run(sql), false);
+    try {
+      return (target._run(sql), false);
+    } finally {
+      try {
+        d.execute(dialect == 'sqlsrv' ? 'IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION' : 'ROLLBACK');
+      } catch (_) {
+        // none was open
+      }
+    }
+  }
+
   int _run(String sql, [List<dynamic> params = const []]) {
     final sw = Stopwatch()..start();
     final affected = driver.execute(sql, params);
     sw.stop();
-    Db._notifyQuery(sql, params, sw.elapsedMicroseconds / 1000.0);
+    Db._notifyQuery(name, sql, params, sw.elapsedMicroseconds / 1000.0, affected);
     return affected;
   }
 
@@ -182,7 +275,7 @@ class DbConnection {
     if (scope != null) return scope.target._nested(fn, scope);
     final target = _target(reads: false);
     final own = _TransactionScope(target);
-    target._run(immediate && dialect == 'sqlite' ? 'BEGIN IMMEDIATE' : 'BEGIN');
+    target._run(immediate && dialect == 'sqlite' ? 'BEGIN IMMEDIATE' : _begin);
     _txDepth++;
     final T result;
     try {
@@ -219,18 +312,25 @@ class DbConnection {
     } catch (_) {}
   }
 
+  // Transactions inside a transaction. SQL Server has other words, and nothing to say when one of them went well
+  void _save(int level) => _run(dialect == 'sqlsrv' ? 'SAVE TRANSACTION lyn_sp_$level' : 'SAVEPOINT lyn_sp_$level');
+  void _undo(int level) => _quietly(dialect == 'sqlsrv' ? 'ROLLBACK TRANSACTION lyn_sp_$level' : 'ROLLBACK TO SAVEPOINT lyn_sp_$level');
+  void _keep(int level) {
+    if (dialect != 'sqlsrv') _run('RELEASE SAVEPOINT lyn_sp_$level');
+  }
+
   T _nested<T>(T Function() fn, _TransactionScope scope) {
     final level = _txDepth;
     final announced = scope.after.length;
-    _run('SAVEPOINT lyn_sp_$level');
+    _save(level);
     _txDepth++;
     try {
       final result = fn();
       _refuseFuture(result);
-      _run('RELEASE SAVEPOINT lyn_sp_$level');
+      _keep(level);
       return result;
     } catch (_) {
-      _quietly('ROLLBACK TO SAVEPOINT lyn_sp_$level');
+      _undo(level);
       scope.after.removeRange(announced, scope.after.length);
       rethrow;
     } finally {
@@ -241,15 +341,15 @@ class DbConnection {
   Future<T> _nestedAwaited<T>(Future<T> Function() fn, _TransactionScope scope) async {
     final level = _txDepth;
     final announced = scope.after.length;
-    _run('SAVEPOINT lyn_sp_$level');
+    _save(level);
     _txDepth++;
     try {
       final result = await fn();
       if (_txDepth != level + 1) throw StateError('Transactions inside one another overlap. Await one before starting the next.');
-      _run('RELEASE SAVEPOINT lyn_sp_$level');
+      _keep(level);
       return result;
     } catch (_) {
-      _quietly('ROLLBACK TO SAVEPOINT lyn_sp_$level');
+      _undo(level);
       scope.after.removeRange(announced, scope.after.length);
       rethrow;
     } finally {
@@ -279,7 +379,7 @@ class DbConnection {
       }
       final target = _fork ?? this;
       final scope = _TransactionScope(target);
-      target._run(dialect == 'sqlite' ? 'BEGIN IMMEDIATE' : 'BEGIN');
+      target._run(dialect == 'sqlite' ? 'BEGIN IMMEDIATE' : _begin);
       target._txDepth++;
       _awaiting = scope;
       final T result;
@@ -329,20 +429,29 @@ class Db {
   static final RegExp _identRe = RegExp(r'^[A-Za-z_][A-Za-z0-9_]*$');
   static final Map<String, DbConnection> _connections = {};
   static final Map<String, DbConnection Function()> _factories = {};
+  static final Map<String, String> _dialects = {};
   static String _defaultName = 'default';
 
+  /// The file of [useDefault], until a connection by that name is made.
+  static String? _defaultFile;
+
   static final List<QueryLogHook> _queryHooks = [];
+  static final List<void Function(QueryEvent)> _eventHooks = [];
   static final List<TableReadHook> _readHooks = [];
   static final List<TableWriteHook> _writeHooks = [];
 
   static bool validIdentifier(String s) => _identRe.hasMatch(s);
 
+  /// A connection that [factory] opens when something uses it first. [dialect] (`sqlite`, `mysql`, `pgsql`, `sqlsrv`) is for
+  /// Lyn Studio, which names it without opening the connection.
   static void register(
     String name,
     DbConnection Function() factory, {
     bool isDefault = false,
+    String? dialect,
   }) {
     _factories[name] = factory;
+    dialect == null ? _dialects.remove(name) : _dialects[name] = dialect;
     if (isDefault || _connections.isEmpty && _factories.length == 1) {
       _defaultName = name;
     }
@@ -380,8 +489,22 @@ class Db {
     return conn;
   }
 
+  /// The SQLite database for code that connects none (`database` in lyn.json; null: none). Its file, and the folder it is
+  /// in, are made when something uses it first.
+  static void useDefault(String? file) => _defaultFile = file;
+
   static bool get hasConnection =>
-      _connections.containsKey(_defaultName) || _factories.containsKey(_defaultName);
+      _connections.containsKey(_defaultName) || _factories.containsKey(_defaultName) || (_defaultFile != null && _defaultName == 'default');
+
+  /// The name of the connection that code uses which names none.
+  static String get defaultName => _defaultName;
+
+  /// The names of all connections, the default one first and then as they were registered, each with its dialect. None is
+  /// opened for that: the dialect is null where the app didn't tell it.
+  static Map<String, String?> get connections => {
+        for (final name in {if (hasConnection) _defaultName, ..._factories.keys, ..._connections.keys, if (_defaultFile != null) 'default'})
+          name: _connections[name]?.dialect ?? (_factories.containsKey(name) ? _dialects[name] : 'sqlite'),
+      };
 
   static DbConnection connection([String? name]) {
     final key = name ?? _defaultName;
@@ -392,6 +515,11 @@ class Db {
       final created = factory();
       _connections[key] = created;
       return created;
+    }
+    final file = _defaultFile;
+    if (file != null && key == 'default') {
+      if (file != ':memory:') File(file).parent.createSync(recursive: true);
+      return _connections[key] = DbConnection(SqliteDbDriver(file), name: key);
     }
     throw StateError('No database connection "$key" configured. Call Db.connect(...) first.');
   }
@@ -438,12 +566,24 @@ class Db {
 
   static void onQuery(QueryLogHook hook) => _queryHooks.add(hook);
   static void offQuery(QueryLogHook hook) => _queryHooks.remove(hook);
+
+  /// [onQuery] with everything there is to know about each statement.
+  static void onQueryEvent(void Function(QueryEvent) hook) => _eventHooks.add(hook);
+  static void offQueryEvent(void Function(QueryEvent) hook) => _eventHooks.remove(hook);
   static void onTableRead(TableReadHook hook) => _readHooks.add(hook);
   static void offTableRead(TableReadHook hook) => _readHooks.remove(hook);
   static void onTableWrite(TableWriteHook hook) => _writeHooks.add(hook);
   static void offTableWrite(TableWriteHook hook) => _writeHooks.remove(hook);
 
-  static void _notifyQuery(String sql, List<dynamic> bindings, double ms) {
+  static void _notifyQuery(String connection, String sql, List<dynamic> bindings, double ms, int rows) {
+    if (_eventHooks.isNotEmpty) {
+      final event = QueryEvent(connection, sql, List.of(bindings), ms, rows, DateTime.now().millisecondsSinceEpoch / 1000);
+      for (final h in List.of(_eventHooks)) {
+        try {
+          h(event);
+        } catch (_) {}
+      }
+    }
     for (final h in List<QueryLogHook>.of(_queryHooks)) {
       try {
         h(sql, bindings, ms);
@@ -476,6 +616,8 @@ class Db {
     }
     _connections.clear();
     _factories.clear();
+    _dialects.clear();
+    _defaultFile = null;
     _defaultName = 'default';
   }
 }

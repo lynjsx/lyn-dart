@@ -4,7 +4,10 @@ library;
 
 import 'dart:async';
 import 'dart:convert';
+import '../core/error_log.dart';
 import '../db/schema.dart';
+import '../dev/mask.dart';
+import '../dev/task_runs.dart';
 import '../http/app.dart';
 import '../live/live.dart';
 import '../queue/queue.dart';
@@ -42,8 +45,15 @@ Future<int> _run(LynApp app, List<String> args, {required void Function(String l
           return 0;
         }
         out('Working on the queue. Stop with Ctrl+C.');
-        while (true) {
-          final n = await LynQueue.work(queue: queue);
+        for (var isFirst = true;; isFirst = false) {
+          var n = 0;
+          try {
+            n = await LynQueue.work(queue: queue);
+          } catch (e, st) {
+            // A database that is away for a moment doesn't end the worker; one that was never there does
+            if (isFirst) rethrow;
+            ErrorLog.report('The queue', e, st);
+          }
           if (n > 0) out('Processed $n job(s).');
           if (n == 0) await Future<void>.delayed(const Duration(seconds: 1));
         }
@@ -61,10 +71,13 @@ Future<int> _run(LynApp app, List<String> args, {required void Function(String l
         return found ? 0 : 1;
       case 'schedule:list':
         for (final t in LynSchedule.list()) {
-          out('${t.cron.expression.padRight(16)} ${t.name}');
+          out('${t.expression.padRight(16)} ${t.name}${t.problem == null ? '' : '  (never: ${t.problem})'}');
         }
         if (LynSchedule.list().isEmpty) out('No scheduled tasks.');
       case 'schedule:run':
+        LynSchedule.stop(); // (the bootstrap file may have started it)
+        final one = await TaskRuns.child(args);
+        if (one != null) return one ? 0 : 1;
         final ran = await LynSchedule.runDue();
         out('Ran ${ran.length} task(s)${ran.isEmpty ? '' : ': ${ran.join(', ')}'}');
         return LynSchedule.lastErrors.isEmpty ? 0 : 1;
@@ -96,7 +109,7 @@ Future<int> _run(LynApp app, List<String> args, {required void Function(String l
     }
     return 0;
   } catch (e) {
-    err('${args.first} failed: $e');
+    err(Mask.secrets('${args.first} failed: $e'));
     return 1;
   }
 }

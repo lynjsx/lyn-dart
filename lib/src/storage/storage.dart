@@ -195,8 +195,17 @@ class S3Disk implements StorageDisk {
     this.pathStyle = true,
   });
 
-  String _encodeKey(String key) =>
-      key.split('/').where((s) => s.isNotEmpty).map(Uri.encodeComponent).join('/');
+  /// Percent-encoded as signatures want it: also `!*'()`, which [Uri.encodeComponent] leaves, and a space as `%20`.
+  static String _encode(String text) => Uri.encodeComponent(text)
+      .replaceAllMapped(RegExp(r"[!*'()]"), (m) => '%${m[0]!.codeUnitAt(0).toRadixString(16).toUpperCase()}');
+
+  static String _query(Map<String, String> params) =>
+      ([for (final e in params.entries) '${_encode(e.key)}=${_encode(e.value)}']..sort()).join('&');
+
+  /// The host as the client sends it, with a port that isn't the usual one (MinIO's 9000).
+  static String _hostHeader(Uri uri) => uri.hasPort ? '${uri.host}:${uri.port}' : uri.host;
+
+  String _encodeKey(String key) => key.split('/').where((s) => s.isNotEmpty).map(_encode).join('/');
 
   Uri _objectUri(String key) {
     final cleanEnd = endpoint.replaceAll(RegExp(r'/$'), '');
@@ -221,11 +230,7 @@ class S3Disk implements StorageDisk {
     final amzDate =
         '${dateStamp}T${dt.hour.toString().padLeft(2, '0')}${dt.minute.toString().padLeft(2, '0')}${dt.second.toString().padLeft(2, '0')}Z';
     final payloadHash = bytesToHex(sha256Bytes(payload));
-    final hostHeader = uri.hasPort &&
-            !((uri.scheme == 'https' && uri.port == 443) ||
-                (uri.scheme == 'http' && uri.port == 80))
-        ? '${uri.host}:${uri.port}'
-        : uri.host;
+    final hostHeader = _hostHeader(uri);
 
     final hdrs = <String, String>{
       'host': hostHeader,
@@ -238,12 +243,7 @@ class S3Disk implements StorageDisk {
     final signedHeaders = sortedKeys.join(';');
 
     final canonicalUri = uri.path.isEmpty ? '/' : uri.path;
-    final canonicalQuery = uri.queryParameters.isEmpty
-        ? ''
-        : (uri.queryParameters.entries.toList()
-              ..sort((a, b) => a.key.compareTo(b.key)))
-            .map((e) => '${Uri.encodeQueryComponent(e.key)}=${Uri.encodeQueryComponent(e.value)}')
-            .join('&');
+    final canonicalQuery = _query(uri.queryParameters);
 
     final canonicalRequest = [
       method.toUpperCase(),
@@ -342,11 +342,18 @@ class S3Disk implements StorageDisk {
     return res.isOk || res.status == 204;
   }
 
+  static String _xmlText(String text) => text.replaceAllMapped(RegExp(r'&(?:#(\d+)|#x([0-9a-fA-F]+)|(amp|lt|gt|quot|apos));'), (m) {
+        final code = m[1] != null ? int.tryParse(m[1]!) : int.tryParse(m[2] ?? '', radix: 16);
+        return code != null && code <= 0x10FFFF
+            ? String.fromCharCode(code)
+            : const {'amp': '&', 'lt': '<', 'gt': '>', 'quot': '"', 'apos': "'"}[m[3]] ?? m[0]!;
+      });
+
   @override
   Future<List<String>> list([String prefix = '']) async {
     final cleanEnd = endpoint.replaceAll(RegExp(r'/$'), '');
     final uri = Uri.parse(
-      '$cleanEnd/${Uri.encodeComponent(bucket)}?list-type=2${prefix.isNotEmpty ? '&prefix=${Uri.encodeQueryComponent(prefix)}' : ''}',
+      '$cleanEnd/${Uri.encodeComponent(bucket)}?list-type=2${prefix.isNotEmpty ? '&prefix=${_encode(prefix)}' : ''}',
     );
     final headers = signHeaders(method: 'GET', uri: uri, payload: const []);
     final res = await OutboundHttp.send(
@@ -357,7 +364,7 @@ class S3Disk implements StorageDisk {
     if (!res.isOk) return const [];
     return RegExp(r'<Key>([^<]+)</Key>')
         .allMatches(res.body)
-        .map((m) => m.group(1)!)
+        .map((m) => _xmlText(m.group(1)!))
         .toList();
   }
 
@@ -366,9 +373,10 @@ class S3Disk implements StorageDisk {
     String path, {
     int expiresInSeconds = 300,
     String method = 'GET',
+    DateTime? nowUtc,
   }) {
     final uri = _objectUri(path);
-    final dt = DateTime.now().toUtc();
+    final dt = (nowUtc ?? DateTime.now()).toUtc();
     final dateStamp =
         '${dt.year.toString().padLeft(4, '0')}${dt.month.toString().padLeft(2, '0')}${dt.day.toString().padLeft(2, '0')}';
     final amzDate =
@@ -381,15 +389,12 @@ class S3Disk implements StorageDisk {
       'X-Amz-Expires': expiresInSeconds.toString(),
       'X-Amz-SignedHeaders': 'host',
     };
-    final sorted = params.entries.toList()..sort((a, b) => a.key.compareTo(b.key));
-    final canonicalQuery = sorted
-        .map((e) => '${Uri.encodeQueryComponent(e.key)}=${Uri.encodeQueryComponent(e.value)}')
-        .join('&');
+    final canonicalQuery = _query(params);
     final canonicalReq = [
       method.toUpperCase(),
       uri.path,
       canonicalQuery,
-      'host:${uri.host}\n',
+      'host:${_hostHeader(uri)}\n',
       'host',
       'UNSIGNED-PAYLOAD',
     ].join('\n');

@@ -12,7 +12,7 @@ lynd build --exe
 | `server` | The program, with your code in it |
 | `lyn.json`, `public/` | The configuration and static files |
 | `runtime/dist/` | The browser scripts |
-| `lib/src/admin/resources/` | The pages of the [admin console](admin.md) |
+| `lib/src/dev/ui/`, `lib/src/admin/admin-docs.json` | The pages of the [admin console](admin.md) |
 
 | Option | |
 | --- | --- |
@@ -32,7 +32,7 @@ scp -r dist server:/srv/shop
 ```text
 # /srv/shop/.env, readable by the app's user only
 APP_KEY=…            (from openssl rand -hex 32)
-PORT=8080
+PORT=8080            (without it: the "port" of lyn.json)
 ```
 
 ```bash
@@ -107,10 +107,10 @@ It looks for `lyn.json`, `public/` and `runtime/dist/` in the folder it is start
 | | Development | Production |
 | --- | --- | --- |
 | Studio, `/_lyn/hmr` | on, for this computer | don't exist |
-| Errors | Message and stack trace | `500 Internal Server Error` |
+| Errors | Message and stack trace, for a browser on your own computer | `500 Internal Server Error` |
 | Session cookie | `Secure` over HTTPS only | always `Secure`, so signing in over plain HTTP doesn't work. `SESSION_SECURE_COOKIE=false` turns that off |
 | `APP_KEY` | any length | at least 32 bytes |
-| Admin console | open on this computer | needs a password or rule, or the app doesn't start: `Admin Console cannot be enabled in production without guard, ability, authenticate, or LYN_ADMIN_PASSWORD*` |
+| Admin console | open on this computer, or to an administrator of the `users` table | needs a password or rule, or the app doesn't start: `Admin Console cannot be enabled in production without guard, ability, authenticate, or LYN_ADMIN_PASSWORD*` |
 | Static files | `Cache-Control: no-cache` | cached for an hour |
 
 A changed stylesheet is thus seen after an hour at most, unless its URL changes too (`/app.css?v=2`).
@@ -123,7 +123,7 @@ functions, jobs, scheduled tasks and timers:
 ```text
 [lyn] 2026-12-18T09:30:05Z GET /orders/{id}: Bad state: No element
     at ui/pages/orders.lynd:8
-    at /srv/shop/lib/orders.dart:21
+    at /srv/shop/app/orders.dart:21
 ```
 
 The line names the route and not the URL. Queries, bodies, cookies, arguments and the payload of a job are left out. In the message, the

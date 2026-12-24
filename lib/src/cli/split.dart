@@ -4,6 +4,7 @@ library;
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'program.dart';
 
 class SplitServices {
   final Map<String, List<String>> addresses;
@@ -32,12 +33,13 @@ class SplitServices {
       addresses.putIfAbsent(service, () => []).add('http://127.0.0.1:${ports[i]}');
     }
     final processes = <Process>[];
+    final program = thisProgram;
     final split = SplitServices._(addresses, processes);
     final ready = <Future<void>>[];
     try {
       for (final (i, (service, label)) in nodes.indexed) {
-        final p = await Process.start(_program.first, [
-          ..._program.skip(1),
+        final p = await Process.start(program.first, [
+          ...program.skip(1),
           'serve', '--dir', dir, '--port', '${ports[i]}', '--service', service, '--node', '$i', //
         ], environment: {
           'INTERNAL_SERVICE_KEY': key,
@@ -82,13 +84,5 @@ class SplitServices {
   /// In a node: ends the process when the web app is gone, however that ended. Its end of this pipe closes then.
   static void endWithParent() {
     stdin.listen((_) {}, onDone: () => exit(0), onError: (_) => exit(0));
-  }
-
-  /// This command again: the Dart VM with the script, or the compiled program.
-  static List<String> get _program {
-    final script = Platform.script.toFilePath();
-    return RegExp(r'\.(dart|snapshot|dill|jit)$').hasMatch(script)
-        ? [Platform.resolvedExecutable, ...Platform.executableArguments, script]
-        : [Platform.resolvedExecutable];
   }
 }

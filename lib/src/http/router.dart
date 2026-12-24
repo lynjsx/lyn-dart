@@ -140,15 +140,11 @@ class LynRouter {
   /// Canonical open-redirect-safe path normalization (findings #4 & #18):
   /// Returns null if [rawPath] is already canonical; otherwise returns a guaranteed
   /// single-leading-slash same-site canonical path (collapses `//`, strips trailing `/`,
-  /// encodes `\` as `%5C`).
+  /// encodes `\` as `%5C`, and what a browser would drop from the address, such as the tab in `/<tab>/evil.example`).
   static String? canonicalRedirectPath(String rawPath) {
     if (rawPath == '/') return null;
-    final hasBackslash = rawPath.contains('\\');
-    final hasDoubleSlash = rawPath.contains('//');
-    final hasTrailingSlash = rawPath.length > 1 && rawPath.endsWith('/');
-    if (!hasBackslash && !hasDoubleSlash && !hasTrailingSlash) return null;
-
-    final escaped = rawPath.replaceAll('\\', '%5C');
+    final escaped = rawPath.replaceAllMapped(
+        RegExp(r'[\x00-\x20\x7f\\]'), (m) => '%${m[0]!.codeUnitAt(0).toRadixString(16).toUpperCase().padLeft(2, '0')}');
     final parts = escaped.split('/').where((s) => s.isNotEmpty).toList();
     final canonical = parts.isEmpty ? '/' : '/${parts.join('/')}';
     return canonical == rawPath ? null : canonical;
@@ -235,6 +231,21 @@ class LynRouter {
     return null;
   }
 
+  /// What a path has where the route it belongs to has a name, whatever the method. Null when no route has this path.
+  Map<String, String>? paramsOf(String path) {
+    try {
+      final page = matchPage(path);
+      if (page != null) return page.params;
+      for (final r in endpoints) {
+        final match = matchEndpoint(path, r.methods.first).$1;
+        if (match != null) return match.params;
+      }
+    } on ArgumentError {
+      // (not a URL: `%zz`)
+    }
+    return null;
+  }
+
   (RouteMatch<EndpointRoute>?, List<String>) matchEndpoint(String path, String method) {
     final allowed = <String>{};
     final upper = method.toUpperCase();
@@ -274,19 +285,18 @@ class LynRouter {
 
     try {
       return await MiddlewarePipeline(ep.middlewares).run(req, (r) async {
-        if (ep.admin != null && console == null) {
-          AdminAccess.check(adminAccess, r, ep.admin!, auth: ep.auth, permissions: ep.permissions);
-        }
+        final user = console ??
+            (ep.admin == null ? null : AdminAccess.check(adminAccess, r, ep.admin!, auth: ep.auth, permissions: ep.permissions));
         if (ep.auth != null) {
-          if (!(console?.call(null) ?? Auth.check())) throw const RpcError('Unauthenticated', 401);
+          if (!(user?.call(null) ?? Auth.check())) throw const RpcError('Unauthenticated', 401);
           if (ep.auth!.ability != null &&
               ep.auth!.ability!.isNotEmpty &&
-              !(console ?? Auth.can)(ep.auth!.ability!)) {
+              !(user ?? Auth.can)(ep.auth!.ability!)) {
             throw const RpcError('Forbidden', 403);
           }
         }
         for (final perm in ep.permissions) {
-          if (perm.enforce && !(console ?? Permissions.allowed)(perm.key)) {
+          if (perm.enforce && !(user ?? Permissions.allowed)(perm.key)) {
             throw RpcError('Missing permission "${perm.key}"', 403);
           }
         }

@@ -73,6 +73,9 @@ class Context {
     }
   }
 
+  /// Every value of the current request, for the profiler.
+  static Map<String, dynamic> snapshot() => {...?_requestStore};
+
   static dynamic get(String key, [dynamic defaultValue]) {
     final store = _requestStore;
     if (store != null && store.containsKey(key)) return store[key];

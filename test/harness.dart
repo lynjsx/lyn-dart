@@ -97,6 +97,7 @@ bool _deepEquals(dynamic a, dynamic b) {
     }
     return true;
   }
+  if (a is Set && b is Set) return a.length == b.length && a.containsAll(b);
   if (a is Map && b is Map) {
     if (a.length != b.length) return false;
     for (final k in a.keys) {
@@ -114,24 +115,44 @@ class TestFailure implements Exception {
   String toString() => message;
 }
 
+/// A port that nothing listens on now. (Other test suites on the same computer may take any fixed one.)
+Future<int> freePort() async {
+  final socket = await ServerSocket.bind('127.0.0.1', 0);
+  final port = socket.port;
+  await socket.close();
+  return port;
+}
+
 Future<(int passed, int failed)> runRegisteredTests() async {
   var passed = 0;
   var failed = 0;
   // TEST_NAME='Admin' dart run test/run_all.dart runs those with this in their name
   final only = Platform.environment['TEST_NAME'] ?? '';
-  final entries = _queue.where((t) => t.name.contains(only)).toList();
+  final entries = _queue.where((t) => only.split('|').any(t.name.contains)).toList();
   _queue.clear();
 
-  for (final t in entries) {
+  // The tests' temporary folder: what one leaves in it, because it failed in the middle, goes when all have run
+  final temp = Directory.systemTemp.createTempSync('lyn_tests_');
+  try {
+    await IOOverrides.runZoned(() async {
+      for (final t in entries) {
+        try {
+          await t.body();
+          passed++;
+        } catch (e, st) {
+          failed++;
+          print('  ✗ FAIL: ${t.name}');
+          print('    $e');
+          final frames = st.toString().split('\n').take(4).join('\n    ');
+          print('    $frames');
+        }
+      }
+    }, getSystemTempDirectory: () => temp);
+  } finally {
     try {
-      await t.body();
-      passed++;
-    } catch (e, st) {
-      failed++;
-      print('  ✗ FAIL: ${t.name}');
-      print('    $e');
-      final frames = st.toString().split('\n').take(4).join('\n    ');
-      print('    $frames');
+      temp.deleteSync(recursive: true);
+    } on FileSystemException catch (e) {
+      print('The temporary folder of the tests is still there: $e'); // (a program that is just ending writes to it)
     }
   }
   return (passed, failed);

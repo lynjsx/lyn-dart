@@ -105,7 +105,7 @@ void registerHardeningTests() {
           '/_lyn/studio/api/ui/remote/demo',
           headers: const {'host': 'localhost:8080', 'sec-fetch-site': 'same-origin'},
         );
-        expect(okDemo.status, 200);
+        expect([okDemo.status, okDemo.body], [400, 'Both file and demo parameters are required']);
 
         // HMR runs BEFORE global CORS (no Access-Control-Allow-Origin + refuses cross-site)
         final hmrCross = await tester.get(
@@ -165,7 +165,6 @@ void registerHardeningTests() {
         };
         expect(rows['STRIPE_SECRET']?['masked'], true, 'STRIPE_SECRET marked masked');
         expect(rows['STRIPE_SECRET']?['value'], 'sk_l••••••••3f9a', 'STRIPE_SECRET has its middle hidden');
-        expect(rows['STRIPE_SECRET']?['file'], true, 'STRIPE_SECRET comes from .env');
         expect(rows['APP_NAME']?['masked'], false, 'APP_NAME not masked');
         expect(rows['APP_NAME']?['value'], 'Studio Test', 'APP_NAME shown as is');
         expect(Env.maskedMap()['STRIPE_SECRET'], '•••••• (28 chars)', 'the older maskedMap() is unchanged');

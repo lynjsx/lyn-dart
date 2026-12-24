@@ -5,6 +5,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:lyn_dart/lyn_dart.dart';
+import 'package:lyn_dart/src/cli/crud.dart';
 import 'fake_servers.dart';
 import 'harness.dart';
 
@@ -87,7 +88,7 @@ void registerAppToolsTests() {
         expectContains(said, 'With --auth only those who signed in can.');
         expectContains((await _lynd(['make:crud', 'Product', '--dir', dir.path])).$2, 'exists already');
         expect((await _lynd(['make:crud', 'Order', 'at:date', 'n:int?', '--auth', '--dir', dir.path])).$1, 0);
-        for (final bad in [['a b'], ['../x'], ['X', 'class'], ['X', 'a:money'], ['X', 'ok:bool?'], ['X', 'a', 'a:int'], ['X', "a');--"]]) {
+        for (final bad in [['a b'], ['../x'], ['X', 'id'], ['X', 'a:money'], ['X', 'ok:bool?'], ['X', 'a', 'a:int'], ['X', "a');--"]]) {
           expect((await _lynd(['make:crud', ...bad, '--dir', dir.path])).$1, 1, '$bad');
         }
         expectContains((await _lynd(['migrate', '--dir', dir.path])).$2, '_create_products');
@@ -101,10 +102,10 @@ void registerAppToolsTests() {
           return (res.status, jsonDecode(res.body));
         }
 
-        expect((await rpc('saveProduct', [0, {'title': 'Tea', 'price': '2.5', 'note': '', 'active': true, 'id': 9, 'created_at': 'x'}])).$2['result'], 1);
-        expect((await rpc('saveProduct', [1, {'title': 'Coffee', 'price': 3, 'active': false}])).$1, 200);
-        expect((await rpc('saveProduct', [5, {'title': 'Gone', 'price': 3, 'active': false}])).$1, 404);
-        final (refused, why) = await rpc('saveProduct', [0, {'title': '', 'price': 'much', 'active': true}]);
+        expect((await rpc('saveProduct', [0, {'title': 'Tea', 'price': '2.5', 'note': '', 'active': true, 'id': 9, 'created_at': 'x'}, true])).$2['result'], 1);
+        expect((await rpc('saveProduct', [1, {'title': 'Coffee', 'price': 3, 'active': false}, false])).$1, 200);
+        expect((await rpc('saveProduct', [5, {'title': 'Gone', 'price': 3, 'active': false}, false])).$1, 404);
+        final (refused, why) = await rpc('saveProduct', [0, {'title': '', 'price': 'much', 'active': true}, true]);
         expect(refused, 422);
         expect((why['data']['errors'] as Map).keys.toList(), ['title', 'price']);
         final list = (await rpc('listProduct', ['off', 1])).$2['result'] as Map;
@@ -116,6 +117,75 @@ void registerAppToolsTests() {
         expect((await rpc('deleteOrder', [1])).$1, 401);
         project.dispose();
       } finally {
+        Permissions.reset();
+        dir.deleteSync(recursive: true);
+      }
+    });
+
+    test('a page for a table keeps every whole number, and says only what the database did', () async {
+      const low = 9007199254740992, high = low + 1; // (a browser takes both for the first)
+      final dir = _app({});
+      try {
+        final db = Db.connect('sqlite:${dir.path}/data.sqlite');
+        db.execute('CREATE TABLE "order" (id INTEGER PRIMARY KEY, name TEXT NOT NULL, stamp BIGINT, n INTEGER, sum NUMERIC, note TEXT NOT NULL DEFAULT \'x\')');
+        for (final (id, name) in [(low, 'low'), (high, 'high'), (3, 'small')]) {
+          db.execute('INSERT INTO "order" VALUES (?, ?, ?, 7, ?, \'a\')', [id, name, id == 3 ? -9223372036854775807 - 1 : high, high]);
+        }
+        db.execute('CREATE TRIGGER ghosts BEFORE INSERT ON "order" WHEN NEW.name = \'ghost\' BEGIN SELECT RAISE(IGNORE); END');
+        db.execute('CREATE TRIGGER stays BEFORE UPDATE ON "order" WHEN NEW.name = \'ghost\' BEGIN SELECT RAISE(IGNORE); END');
+        db.execute('CREATE TRIGGER kept BEFORE DELETE ON "order" WHEN OLD.name = \'kept\' BEGIN SELECT RAISE(IGNORE); END');
+        Crud.of('order', const []).write(LynConfig.load(dir.path));
+        final project = LynProject(LynConfig.load(dir.path));
+        expect(project.compileAll().diagnostics, const []);
+        Future<LynResponse> send(String method, String path, [Object? body]) => project.handleInWorker(LynRequest(
+              method: method, rawUri: path, rawBody: body == null ? null : utf8.encode(jsonEncode(body)), //
+              headers: const {'host': 'localhost', 'content-type': 'application/json', 'x-lyn-rpc': '1'},
+            ));
+        Future<(int, dynamic)> rpc(String fn, List<Object?> args) async {
+          final res = await send('POST', '/_lyn/rpc', {'fn': fn, 'args': args});
+          final body = jsonDecode(res.body);
+          return (res.status, body['ok'] == true ? body['result'] : body['error']);
+        }
+
+        Future<List> rows() async => (await rpc('listOrder', ['', 1])).$2['data'];
+        final shown = {'id': '$high', 'name': 'high', 'stamp': '$high', 'n': 7, 'sum': '$high', 'note': 'a'};
+        expect((await rows()).first, shown);
+        expect([for (final r in await rows()) r['id']], ['$high', '$low', 3], 'a small id stays a number');
+        expect((await rows()).last['stamp'], '-9223372036854775808');
+        final page = await send('GET', '/order');
+        expect(page.status, 200);
+        expectContains(page.body, '"id":"$high"');
+        expectNotContains(page.body, RegExp('[:\\[]$high\\b').stringMatch(page.body) ?? 'a number that a browser rounds');
+
+        // Saved as it was shown, it is as it was; and it is that row
+        expect(await rpc('saveOrder', ['$high', shown, false]), (200, '$high'));
+        expect((await rows()).first, shown);
+        expect(await rpc('saveOrder', ['$high', {...shown, 'name': 'changed'}, false]), (200, '$high'));
+        expect([for (final r in await rows()) r['name']], ['changed', 'low', 'small']);
+        expect((await rpc('saveOrder', ['$high', {...shown, 'stamp': '9223372036854775808'}, false])).$1, 422, 'more than the database can hold');
+        // By number or by text, it is the same row
+        expect((await rpc('saveOrder', ['3', {...shown, 'name': 'three'}, false])).$1, 200);
+        expect((await rpc('saveOrder', [3, {...shown, 'name': 'small'}, false])).$1, 200);
+        expect(await rpc('deleteOrder', ['$high']), (200, null));
+        expect([for (final r in await rows()) r['id']], ['$low', 3], 'the row next to it stays');
+
+        // Said only when it happened
+        expect(await rpc('deleteOrder', ['$high']), (404, 'This row is gone, or the database keeps it'));
+        expect(await rpc('saveOrder', [0, {...shown, 'name': 'ghost'}, true]), (422, "The database didn't take this row"));
+        expect(await rpc('saveOrder', [3, {...shown, 'name': 'ghost'}, false]), (422, "The database didn't take this change"));
+        expect((await rpc('saveOrder', [3, {...shown, 'name': 'kept'}, false])).$1, 200);
+        expect((await rpc('deleteOrder', [3])).$1, 404);
+        expect([for (final r in await rows()) r['name']], ['low', 'kept']);
+        expect((await rpc('saveOrder', [0, {...shown, 'note': ''}, true])).$1, 422, 'a column that is never empty');
+        expect((await rpc('saveOrder', [0, shown, true])).$2, '${low + 1}', 'the id of a new row');
+        // Written again while the app has the page
+        Crud.of('order', const ['name'], virtual: true).write(LynConfig.load(dir.path), overwrite: true);
+        expect(project.compileAll().diagnostics, const []);
+        await project.startWorker();
+        expect((await rpc('listOrder', [''])).$2['data'].first, {'id': '$high', 'name': 'high'});
+        project.dispose();
+      } finally {
+        Db.disconnectAll();
         Permissions.reset();
         dir.deleteSync(recursive: true);
       }

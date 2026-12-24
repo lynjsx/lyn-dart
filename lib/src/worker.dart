@@ -10,10 +10,14 @@ import 'auth/session.dart';
 import 'cli/app_tasks.dart';
 import 'config/env.dart';
 import 'core/error_log.dart';
+import 'dev/activity_store.dart';
+import 'dev/error_page.dart';
+import 'dev/task_runs.dart';
 import 'http/app.dart';
 import 'http/request.dart';
 import 'http/response.dart';
 import 'runtime/browser_runtime.dart';
+import 'schedule/schedule.dart';
 import 'service/mesh.dart';
 
 Future<void> runLynWorker(List<String> args, SendPort replyTo, LynApp Function(LynConfig) build) async {
@@ -32,6 +36,19 @@ Future<void> runLynWorker(List<String> args, SendPort replyTo, LynApp Function(L
   if (options['replayDir'] is String) ServiceAuth.preventReplay(FileReplayStore(options['replayDir'] as String));
   // Signed in people stay so when the app is compiled again
   if (config.dev) Session.useDirectory('${config.cacheDir}/sessions');
+  final activity = options['activityDir'] as String? ?? config.cacheDir;
+  ActivityStore.keepIn(activity);
+  LynSchedule.defaultLockDirectory = '$activity/schedule';
+  final program = options['program'] as List?;
+  if (program != null) {
+    // This is the dev server
+    TaskRuns.program = program.cast<String>();
+    TaskRuns.environment = {for (final MapEntry(:key, :value) in (options['env'] as Map<String, dynamic>? ?? const {}).entries) key: '$value'};
+    if (config.studio) {
+      ActivityStore(activity)..renew()..pruneMails();
+      TaskRuns.tidy(activity);
+    }
+  }
   final app = build(config);
   final inbox = ReceivePort();
   replyTo.send(inbox.sendPort);
@@ -84,6 +101,7 @@ Future<void> _answer(LynApp app, Map<dynamic, dynamic> msg) async {
       stop.close();
     });
   } catch (e, st) {
+    ErrorLog.report('${msg['method']} ${ErrorLog.clean(Uri.tryParse('${msg['rawUri']}')?.path ?? '')}', e, st);
     reply.send({'error': '$e', 'stack': '$st'});
   }
 }
@@ -95,9 +113,10 @@ class WorkerHost {
   final ReceivePort _exit;
   final Set<StreamController<List<int>>> _streams = {};
   final Set<ReceivePort> _waiting = {};
+  final bool _dev;
   bool _gone = false;
 
-  WorkerHost._(this._isolate, this._port, this._errors, this._exit);
+  WorkerHost._(this._isolate, this._port, this._errors, this._exit, this._dev);
 
   /// Starts [entry]. Fails when it doesn't compile, and when the app's bootstrap throws.
   static Future<WorkerHost> start(Uri entry, {required Uri packageConfig, required Map<String, dynamic> options}) async {
@@ -129,7 +148,7 @@ class WorkerHost {
       });
       final value = await first.future;
       ready.close();
-      if (value is SendPort) return host = WorkerHost._(isolate, value, errors, exit);
+      if (value is SendPort) return host = WorkerHost._(isolate, value, errors, exit, options['dev'] == true);
       isolate.kill(priority: Isolate.immediate);
       throw WorkerStartException('${(value as List)[0]}', StackTrace.fromString('${value[1]}'));
     } catch (_) {
@@ -159,7 +178,7 @@ class WorkerHost {
     final res = await messages.moveNext() ? messages.current as Map : const {'error': 'The app was stopped'};
     if (res['error'] != null) {
       _close(reply);
-      return LynResponse.text('Worker error: ${res['error']}', status: 500);
+      return DevErrorPage.render(StateError('${res['error']}'), StackTrace.fromString('${res['stack'] ?? ''}'), dev: _dev, request: req);
     }
     final stop = res['stop'] as SendPort?;
     if (stop == null) _close(reply);

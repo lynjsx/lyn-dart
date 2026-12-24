@@ -41,7 +41,7 @@ class HmrManager {
     if (Env.isProduction()) {
       throw StateError('HMR cannot be enabled in production (H-02)');
     }
-    _last = HmrFingerprint(codeVersion ?? _hash(uiDir, const ['.lynd', '.dart']), _cssHash());
+    _last = HmrFingerprint(codeVersion ?? _hash(uiDir, const ['.lynd', '.ldart', '.dart']), _cssHash());
     _events
       ..onListen = (() => _watch = Timer.periodic(const Duration(milliseconds: 300), (_) => refresh()))
       ..onCancel = () => _watch?.cancel();

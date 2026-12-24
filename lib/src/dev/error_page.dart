@@ -1,22 +1,36 @@
-/// Dev Error Page mapped back to exact `.lynd` source lines (off in production — H-02).
+/// The page of an error in development, with the lines of the `.lynd` file. Only a visitor at this computer sees it
+/// ([LocalVisitor]): `lynd serve --host 0.0.0.0` and tunnels let others in too. They get a plain page, as in production
+/// (H-02); the details are in the terminal. Passwords in messages and code are hidden from everybody.
 library;
 
+import 'dart:convert';
 import 'dart:io';
 import '../config/env.dart';
 import '../core/errors.dart';
+import '../http/local_visitor.dart';
+import '../http/request.dart';
 import '../http/response.dart';
 import '../runtime/html.dart';
 import '../runtime/source_map.dart';
+import 'mask.dart';
 
 class DevErrorPage {
-  static LynResponse render(Object error, StackTrace stack, {bool dev = false}) {
-    // H-02: Never render stack traces or source code in production!
+  /// The answer to [request] for an error that the app didn't answer. Without a request it is the plain one: who asks isn't
+  /// known.
+  static LynResponse render(Object error, StackTrace stack, {bool dev = false, LynRequest? request}) {
+    final json = _asksForJson(request);
     if (!dev || Env.isProduction()) {
-      return LynResponse.html(
-        '<!doctype html><html><head><title>Internal Server Error</title></head>'
-        '<body><h1>500 Internal Server Error</h1><p>Something went wrong.</p></body></html>',
-        status: 500,
-      );
+      return json
+          ? _json({'ok': false, 'error': 'Internal Server Error'})
+          : _page('<!doctype html><html><head><title>Internal Server Error</title></head>'
+              '<body><h1>500 Internal Server Error</h1><p>Something went wrong.</p></body></html>');
+    }
+    if (request == null || !LocalVisitor.isLocal(request.remoteAddress, request.headers)) {
+      if (json) return _json({'ok': false, 'error': 'Internal Server Error'});
+      // (the title and the line breaks: a page that is open shows this text over itself, see errorText() in hmr.js)
+      return _page('<!doctype html>\n<html lang="en">\n<head><meta charset="utf-8"><title>Lyn error</title></head>\n'
+          '<body>\n<h1>Something went wrong</h1>\n<p>The details are in the terminal of the development server, and in a browser'
+          " on the developer's own computer.</p>\n</body>\n</html>\n");
     }
 
     String file = '';
@@ -45,6 +59,9 @@ class DevErrorPage {
       }
     }
 
+    msg = Mask.secrets(msg);
+    if (json) return _json({'ok': false, 'error': msg, 'exception': title, if (file.isNotEmpty) 'file': file, if (line > 0) 'line': line});
+
     final excerpt = _readExcerpt(file, line);
     final html = '''<!doctype html>
 <html lang="en">
@@ -67,27 +84,37 @@ class DevErrorPage {
     ${file.isNotEmpty ? '<div class="loc">${Html.escape(file)}${line > 0 ? ':$line${col > 0 ? ':$col' : ''}' : ''}</div>' : ''}
   </header>
   <main>
-    <pre>${Html.escape(error is CompileError || error is DartErrors ? error.toString() : '$title: $msg')}</pre>
-    ${excerpt.isNotEmpty ? '<h3>Source (.lynd)</h3><pre>$excerpt</pre>' : ''}
-    ${'$stack'.isEmpty ? '' : '<h3>Stack Trace</h3><pre>${Html.escape(stack.toString())}</pre>'}
+    <pre>${Html.escape(error is CompileError || error is DartErrors ? Mask.secrets('$error') : '$title: $msg')}</pre>
+    ${excerpt.isNotEmpty ? '<h3>Source</h3><pre>$excerpt</pre>' : ''}
+    ${'$stack'.isEmpty ? '' : '<h3>Stack Trace</h3><pre>${Html.escape(Mask.secrets('$stack'))}</pre>'}
   </main>
 </body>
 </html>''';
 
-    return LynResponse.html(html, status: 500);
+    return _page(html);
+  }
+
+  static LynResponse _page(String html) => LynResponse.html(html, status: 500, headers: const {'Cache-Control': 'no-store'});
+  static LynResponse _json(Map<String, Object> answer) => LynResponse.json(answer, status: 500, headers: const {'Cache-Control': 'no-store'});
+
+  /// A program that asks for JSON, and for no page.
+  static bool _asksForJson(LynRequest? request) {
+    final accept = (request?.header('accept') ?? '').toLowerCase();
+    return accept.contains('json') && !accept.contains('text/html');
   }
 
   static String _readExcerpt(String file, int focusLine) {
     if (file.isEmpty || focusLine <= 0) return '';
     final f = File(file);
     if (!f.existsSync()) return '';
-    final lines = f.readAsLinesSync();
+    final lines = const LineSplitter().convert(utf8.decode(f.readAsBytesSync(), allowMalformed: true));
+    if (lines.isEmpty) return '';
     final start = (focusLine - 5).clamp(1, lines.length);
     final end = (focusLine + 5).clamp(1, lines.length);
     final sb = StringBuffer();
     for (var l = start; l <= end; l++) {
       final numStr = l.toString().padLeft(4);
-      final row = '$numStr | ${Html.escape(lines[l - 1])}';
+      final row = '$numStr | ${Html.escape(Mask.secrets(lines[l - 1]))}';
       if (l == focusLine) {
         sb.write('<span class="hl">&gt;$row</span>');
       } else {

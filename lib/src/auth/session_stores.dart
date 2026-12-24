@@ -4,6 +4,7 @@ library;
 import 'dart:async';
 import 'dart:convert';
 import '../cache/redis.dart';
+import '../core/error_log.dart';
 import '../db/db.dart';
 import '../db/schema.dart';
 
@@ -24,19 +25,36 @@ class DatabaseSessions implements SessionStore {
   final String? connName;
   static int _writes = 0;
 
+  /// The [DbConnection.opening] that has the table.
+  Object? _ready;
+
   DatabaseSessions({this.connName}) {
+    try {
+      _db;
+    } catch (e, st) {
+      ErrorLog.report('The table of the sessions (it is made once the database answers)', e, st);
+    }
+  }
+
+  DbConnection get _db {
+    final db = Db.connection(connName);
+    if (identical(_ready, db.opening)) return db;
     Schema.create('_lyn_sessions', (t) {
       t.string('id', 64).unique();
       t.text('data');
       t.bigInteger('expires_at').index();
     }, connName: connName);
+    if (!db.isInTransaction) _ready = db.opening;
+    return db;
   }
 
-  DbConnection get _db => Db.connection(connName);
   static int get _now => DateTime.now().millisecondsSinceEpoch ~/ 1000;
 
   @override
-  Future<Map<String, dynamic>?> load(String key) async {
+  Future<Map<String, dynamic>?> load(String key) async => loadNow(key);
+
+  /// [load] without waiting: a request reads its session when something asks for it.
+  Map<String, dynamic>? loadNow(String key) {
     final rows = _db.select('SELECT data FROM _lyn_sessions WHERE id = ? AND expires_at > ?', [key, _now]);
     return rows.isEmpty ? null : jsonDecode(rows.first['data'] as String) as Map<String, dynamic>;
   }

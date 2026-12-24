@@ -197,7 +197,7 @@ them by field if you want to replace them.
 - JSON requests from another site need your permission first, as browsers ask for it (CORS). Give it in the bootstrap file:
 
 ```dart
-// bootstrap.dart
+// app/boot.dart
 import 'package:lyn_dart/lyn_dart.dart';
 
 void bootstrap(LynApp app) {

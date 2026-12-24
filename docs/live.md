@@ -3,11 +3,10 @@
 `live()` is state that follows the server: when something changes there, every page that shows it is brought up to date.
 
 ```dart
-// bootstrap.dart
+// app/boot.dart
 import 'package:lyn_dart/lyn_dart.dart';
 
 void bootstrap(LynApp app) {
-  Db.connect('sqlite:${app.config.root}/data.sqlite');
   Schema.create('messages', (t) { t.id(); t.string('body'); });
   Live.allow('table:messages');
   Live.allow('chat');
@@ -141,6 +140,11 @@ While Redis can't be reached, pages hear of changes in their own process. A scri
 first: `await Live.flush()`.
 
 `Live.useMercure(hubUrl: …, publisherJwt: …)` sends each event to a Mercure hub, for programs of your own. Pages don't listen to it.
+
+## Seeing events
+
+[Studio](studio.md#live-events) lists the channels and the last events while you develop, and sends one for a test. A transport of your own is listed when it has
+`Future<List<LiveEvent>> recent(int limit)`.
 
 ## For other programs
 

@@ -86,13 +86,16 @@ class AdminRegistry {
     String doc = '',
     List<ParamDef> params = const [],
     Map<String, Map<String, dynamic>> fields = const {},
+    bool danger = false,
+    bool? autoLoad,
+    int? groupOrder,
   }) {
     _items[id] = RegisteredAdminItem(
       id: id,
       name: id,
       meta: AdminAnn(
         group: group,
-        label: label ?? id,
+        label: label ?? '',
         view: view,
         description: description,
         ability: ability,
@@ -106,6 +109,9 @@ class AdminRegistry {
         exportCsv: exportCsv,
         doc: doc,
         fields: fields,
+        danger: danger,
+        autoLoad: autoLoad,
+        groupOrder: groupOrder,
       ),
       handler: handler,
       params: params,

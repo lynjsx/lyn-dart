@@ -1,9 +1,16 @@
 {
-  "title": "SprintFlow — Zero-JS Lyn Kanban & Project Management",
-  "pages": "ui/Pages",
+  "name": "SprintFlow",
+  "sources": [
+    "ui"
+  ],
+  "pages": "ui/pages",
+  "components": "ui/components",
   "public": "public",
   "cache": ".lyn-cache",
   "navigation": "spa",
+  "database": "database/app.sqlite",
+  "migrations": "database/migrations",
+  "port": 8080,
   "dev": true,
   "studio": true,
   "admin": true

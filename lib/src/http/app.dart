@@ -17,6 +17,8 @@ import '../core/errors.dart';
 import '../core/page.dart';
 import '../db/db.dart';
 import '../db/schema.dart';
+import '../dev/activity_store.dart';
+import '../dev/task_runs.dart';
 import '../dev/error_page.dart';
 import '../dev/hmr.dart';
 import '../dev/profiler.dart';
@@ -30,6 +32,7 @@ import '../runtime/component_context.dart';
 import '../runtime/lyn_node.dart';
 import '../runtime/server_registry.dart';
 import '../runtime/zindex.dart';
+import '../service/mesh.dart';
 import 'middleware.dart';
 import 'request.dart';
 import 'response.dart';
@@ -45,7 +48,7 @@ class LynApp {
   final Profiler profiler = Profiler();
   final List<LynMiddleware> _middlewares = [];
 
-  /// What `lynd migrate` applies, in this order: the files of `migrations/`, and those the bootstrap file adds.
+  /// What `lynd migrate` applies, in this order: those of the migrations folder, and those the bootstrap file adds.
   final List<Migration> migrations = [];
   final Map<String, PageHandler> _components = {};
   final Map<String, LayoutRenderer> _layouts = {};
@@ -67,8 +70,11 @@ class LynApp {
               cacheDir: '${Directory.current.path}/.lyn-cache',
               publicDir: '${Directory.current.path}/public',
               storageDir: '${Directory.current.path}/storage',
-              migrationsDir: '${Directory.current.path}/migrations',
+              migrationsDir: '${Directory.current.path}/database/migrations',
             ) {
+    // For code that connects no database itself: the one lyn.json names
+    if (this.config.databaseFile != null) Db.useDefault(this.config.databaseFile);
+    Mesh.configure(this.config.services);
     Permissions.wireHooks();
     Live.wireHooks();
     LynQueue.wireHooks();
@@ -101,18 +107,23 @@ class LynApp {
     DiagnosticsProvider? diagnosticsProvider,
     List<Map<String, dynamic>> Function()? impersonationUsersProvider,
   }) {
+    profiler
+      ..parameterNames = ((name) => rpc.all[name]?.params.map((p) => p.name).toList())
+      ..routeParams = router.paramsOf;
     _studio = LynStudio(
       config: config,
       router: router,
       rpcRegistry: rpc,
       profiler: profiler,
-      migrator: migrations.isEmpty ? null : Migrator(migrations),
+      migrator: Migrator(migrations), // (the bootstrap file may add some later)
       guard: guard,
       allowedHosts: allowedHosts,
-      globalMiddlewareNames: () => _middlewares.map((m) => m.runtimeType.toString()).toList(),
+      globalMiddlewareNames: () => [
+        if (_securityHeadersEnabled && !_hasCustomSecurityHeaders) 'SecurityHeaders',
+        ..._middlewares.map((m) => '${m.runtimeType}'),
+      ],
       diagnosticsProvider: diagnosticsProvider,
       impersonationUsersProvider: impersonationUsersProvider,
-      componentCounts: () => (_components.length, _componentJs.length),
     );
     return this;
   }
@@ -120,11 +131,14 @@ class LynApp {
   /// Enables Application Admin Console (`/_lyn/admin`). Fail-closed in production (H-02).
   LynApp admin({
     String prefix = AdminPanel.defaultPrefix,
-    String title = 'Lyn Admin',
+    String? title,
     AdminGuard? guard,
     String? ability,
     AdminAuthenticator? authenticate,
     bool builtInLogin = true,
+    bool? requireLogin,
+    bool autoDiscover = true,
+    bool includeAll = false,
     bool allowLoopbackDev = false,
     List<String> allowedHosts = const [],
   }) {
@@ -132,14 +146,19 @@ class LynApp {
       router: router,
       rpcRegistry: rpc,
       prefix: prefix,
-      title: title,
+      title: title ?? '${config.name ?? 'Lyn'} Admin',
       guard: guard,
       ability: ability,
       authenticate: authenticate,
       builtInLogin: builtInLogin,
+      requireLogin: requireLogin,
+      autoDiscover: autoDiscover,
+      includeAll: includeAll,
       allowLoopbackDev: allowLoopbackDev,
       allowedHosts: allowedHosts,
-      studioUrl: _studio != null ? LynStudio.prefix : null,
+      studioUrl: () => _studio != null ? LynStudio.prefix : null,
+      isDevelopment: () => config.dev || _hmr != null,
+      devAccounts: () => _studio?.impersonationUsersProvider?.call(),
     );
     rpc.adminAccess = router.adminAccess = _admin!.access;
     return this;
@@ -224,6 +243,8 @@ class LynApp {
     List<LynMiddleware> middlewares = const [],
     AdminAnn? admin,
     String docSummary = '',
+    String file = '<dart>',
+    int line = 1,
   }) {
     router.addEndpoint(
       pattern,
@@ -237,6 +258,8 @@ class LynApp {
       middlewares: middlewares,
       admin: admin,
       docSummary: docSummary,
+      file: file,
+      line: line,
     );
   }
 
@@ -299,7 +322,7 @@ class LynApp {
     } catch (e, st) {
       Profiler.noteError(e);
       ErrorLog.report(_routeOf(request), e, st);
-      return DevErrorPage.render(e, st, dev: config.dev);
+      return DevErrorPage.render(e, st, dev: config.dev, request: request);
     }
   }
 
@@ -310,8 +333,17 @@ class LynApp {
   }
 
   Future<LynResponse> _dispatchCore(LynRequest request) async {
+    if (_studio == null) return _answer(request);
+    Profiler.noteUser(Auth.user(), impersonating: Auth.isImpersonating);
+    try {
+      return await _answer(request);
+    } finally {
+      Profiler.noteContext(Context.snapshot);
+    }
+  }
+
+  Future<LynResponse> _answer(LynRequest request) async {
     final path = request.path;
-    if (_studio != null) Profiler.noteUser(Auth.user(), impersonating: Auth.isImpersonating);
 
     // 0. Versionless health endpoint (H-04: never exposes Dart runtime version)
     if (path == '/_lyn/health') {
@@ -411,6 +443,23 @@ class LynApp {
   static bool _authorized(AuthAnn auth) =>
       Auth.check() && (auth.ability == null || auth.ability!.isEmpty || Auth.can(auth.ability!));
 
+  static DateTime? _warned;
+
+  /// What the page's scripts are told that the visitor may do. The page itself may need no database, so one that can't be
+  /// reached is no reason not to show it: then it is nothing, with a warning a minute. ([Permissions.allowed] throws.)
+  static List<String>? _permissionsForPage() {
+    try {
+      return Permissions.isActive ? Permissions.effectivePermissions() : null;
+    } catch (e, st) {
+      final now = DateTime.now();
+      if (_warned == null || now.difference(_warned!) >= const Duration(minutes: 1)) {
+        _warned = now;
+        ErrorLog.report('Permissions for a page (it is shown without any)', e, st);
+      }
+      return const [];
+    }
+  }
+
   Future<LynResponse> _renderPageRoute(
     PageRoute route,
     Map<String, String> params,
@@ -484,7 +533,7 @@ class LynApp {
               navigation: config.navigation,
               layouts: route.layouts,
               csrfToken: Session.csrfToken(),
-              permissions: Permissions.isActive ? Permissions.effectivePermissions() : null,
+              permissions: ctx.asksForPermissions(bodyNode.html) ? _permissionsForPage() : null,
               dev: _hmr != null && !Env.isProduction(),
             );
 
@@ -522,8 +571,6 @@ class LynApp {
   /// - Blocks any dotfile path segment EXCEPT `.well-known`
   /// - Verifies resolved canonical path stays inside `public/` (no traversal or escaping symlink)
   LynResponse? _tryServeStatic(String rawPath, bool headOnly) {
-    final pubDir = Directory(config.publicDir);
-    if (!pubDir.existsSync()) return null;
     if (rawPath == '/' || rawPath.contains('\u0000') || rawPath.contains('\\')) return null;
 
     final segments = rawPath.split('/').where((s) => s.isNotEmpty).toList();
@@ -534,9 +581,11 @@ class LynApp {
       if (seg.startsWith('.') && seg != '.well-known') return null;
     }
 
-    final realPub = pubDir.resolveSymbolicLinksSync();
-    final candidate = File('$realPub${Platform.pathSeparator}${segments.join(Platform.pathSeparator)}');
-    if (!candidate.existsSync()) return null;
+    // The one look at the disk that every page and endpoint costs: a file in public/ goes before them, also a new one
+    final path = '${config.publicDir}${Platform.pathSeparator}${segments.join(Platform.pathSeparator)}';
+    if (FileSystemEntity.typeSync(path) != FileSystemEntityType.file) return null;
+    final candidate = File(path);
+    final realPub = Directory(config.publicDir).resolveSymbolicLinksSync();
     final resolved = candidate.resolveSymbolicLinksSync();
     if (!resolved.startsWith('$realPub${Platform.pathSeparator}')) return null;
 
@@ -571,16 +620,26 @@ class LynApp {
   Future<HttpServer> listen({String host = '127.0.0.1', int port = 8080}) async {
     final server = await HttpServer.bind(host, port);
     _server = server;
+    if (_studio != null && ActivityStore.chosen == null) {
+      // An app that starts itself, without `lynd serve`
+      ActivityStore.keepIn(config.cacheDir);
+      _studio!.activity.store
+        ..renew()
+        ..pruneMails();
+      TaskRuns.tidy(config.cacheDir);
+    }
     server.listen((httpReq) async {
+      LynRequest? lynReq;
       try {
-        final lynReq = await LynRequest.fromHttpRequest(httpReq);
+        lynReq = await LynRequest.fromHttpRequest(httpReq);
         final lynRes = await handle(lynReq);
         await lynRes.writeTo(httpReq.response);
       } on HttpException catch (e) {
         final res = LynResponse.json({'ok': false, 'error': e.message}, status: e.status);
         await res.writeTo(httpReq.response);
       } catch (e, st) {
-        final res = DevErrorPage.render(e, st, dev: config.dev);
+        ErrorLog.report('${httpReq.method} ${ErrorLog.clean(httpReq.uri.path)}', e, st);
+        final res = DevErrorPage.render(e, st, dev: config.dev, request: lynReq);
         await res.writeTo(httpReq.response);
       }
     });

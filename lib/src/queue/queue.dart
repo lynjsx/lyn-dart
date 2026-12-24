@@ -6,7 +6,6 @@ library;
 
 import 'dart:async';
 import 'dart:convert';
-import '../config/env.dart';
 import '../core/crypto.dart';
 import '../core/error_log.dart';
 import '../core/errors.dart';
@@ -58,6 +57,11 @@ class _Job {
   String message;
   dynamic result;
   String? error;
+  int createdAt;
+  int updatedAt;
+
+  /// The payload as the table has it, when it isn't one that Lyn wrote. The job fails then, and those behind it run.
+  final String? unreadable;
 
   _Job({
     required this.id,
@@ -76,32 +80,51 @@ class _Job {
     this.message = 'Queued',
     this.result,
     this.error,
+    required this.createdAt,
+    required this.updatedAt,
+    this.unreadable,
   });
 
-  factory _Job.fromRow(Map<String, dynamic> r) => _Job(
-        id: r['job_id'] as String,
-        name: r['name'] as String,
-        queue: r['queue'] as String,
-        payload: Map<String, dynamic>.from(jsonDecode(r['payload'] as String) as Map),
-        priority: (r['priority'] as num).toInt(),
-        uniqueKey: r['unique_key'] as String?,
-        ownerId: r['owner_id'] as String?,
-        attempts: (r['attempts'] as num).toInt(),
-        maxAttempts: (r['max_attempts'] as num).toInt(),
-        status: r['status'] as String,
-        availableAt: (r['available_at'] as num).toInt(),
-        claimedAt: (r['claimed_at'] as num?)?.toInt() ?? 0,
-        progress: (r['progress'] as num).toInt(),
-        message: r['message'] as String? ?? '',
-        result: r['result'] == null ? null : jsonDecode(r['result'] as String),
-        error: r['error'] as String?,
-      );
+  static Object? _decoded(Object? text) {
+    try {
+      return jsonDecode('$text');
+    } on FormatException {
+      return null;
+    }
+  }
+
+  factory _Job.fromRow(Map<String, dynamic> r) {
+    final payload = _decoded(r['payload']);
+    return _Job(
+      id: r['job_id'] as String,
+      name: r['name'] as String,
+      queue: r['queue'] as String,
+      payload: payload is Map<String, dynamic> ? payload : {},
+      unreadable: payload is Map<String, dynamic> ? null : '${r['payload'] ?? ''}',
+      priority: (r['priority'] as num).toInt(),
+      uniqueKey: r['unique_key'] as String?,
+      ownerId: r['owner_id'] as String?,
+      attempts: (r['attempts'] as num).toInt(),
+      maxAttempts: (r['max_attempts'] as num).toInt(),
+      status: r['status'] as String,
+      availableAt: (r['available_at'] as num).toInt(),
+      claimedAt: (r['claimed_at'] as num?)?.toInt() ?? 0,
+      progress: (r['progress'] as num).toInt(),
+      message: r['message'] as String? ?? '',
+      result: r['result'] == null ? null : _decoded(r['result']),
+      error: r['error'] as String?,
+      createdAt: (r['created_at'] as num?)?.toInt() ?? 0,
+      updatedAt: (r['updated_at'] as num?)?.toInt() ?? 0,
+    );
+  }
+
+  String get payloadText => unreadable ?? jsonEncode(payload);
 
   Map<String, dynamic> toRow() => {
         'job_id': id,
         'queue': queue,
         'name': name,
-        'payload': jsonEncode(payload),
+        'payload': payloadText,
         'priority': priority,
         'unique_key': uniqueKey,
         'owner_id': ownerId,
@@ -114,6 +137,8 @@ class _Job {
         'message': message,
         'result': result == null ? null : jsonEncode(result),
         'error': error,
+        'created_at': createdAt,
+        'updated_at': updatedAt,
       };
 
   bool get isActive => status == 'pending' || status == 'running';
@@ -134,10 +159,13 @@ class _Job {
         'result': result,
         'error': error,
         'availableAt': availableAt,
+        'claimedAt': status == 'running' ? claimedAt : null,
+        'createdAt': createdAt,
+        'updatedAt': updatedAt,
       };
 
-  /// What pages may know. The text of an error can hold a path, SQL or a password: production keeps it, unless it was meant
-  /// for the visitor (an [RpcError]).
+  /// What pages may know. The text of an error can hold a path, SQL or a password, so it stays in the log and in Studio, unless it was
+  /// meant for the visitor (an [RpcError]).
   Map<String, dynamic> toProgress() => {
         'id': id,
         'jobId': id,
@@ -161,7 +189,13 @@ abstract class _JobStore {
   void save(_Job job);
   void remove(String id);
   List<_Job> list({String? status, int limit = 200});
+
+  /// Those that failed, the last ones first.
+  List<_Job> failed(int limit);
   Map<String, int> counts();
+
+  /// How many pending and running jobs each queue has: (queue, status, whether they wait for their time, how many)
+  List<(String, String, bool, int)> active(int now);
 }
 
 class _MemoryJobs implements _JobStore {
@@ -174,7 +208,7 @@ class _MemoryJobs implements _JobStore {
   @override
   _Job? findActive(String key) => jobs.values.where((j) => j.uniqueKey == key && j.isActive).firstOrNull;
   @override
-  void save(_Job job) {}
+  void save(_Job job) => job.updatedAt = LynQueue._now;
   @override
   void remove(String id) => jobs.remove(id);
 
@@ -185,12 +219,18 @@ class _MemoryJobs implements _JobStore {
     if (due.isEmpty) return null;
     return due.reduce((a, b) => b.priority > a.priority ? b : a)
       ..status = 'running'
-      ..attempts += 1;
+      ..attempts += 1
+      ..claimedAt = now
+      ..updatedAt = now;
   }
 
   @override
   List<_Job> list({String? status, int limit = 200}) =>
       jobs.values.toList().reversed.where((j) => status == null || j.status == status).take(limit).toList();
+
+  @override
+  List<_Job> failed(int limit) =>
+      (jobs.values.where((j) => j.status == 'failed').toList()..sort((a, b) => b.updatedAt.compareTo(a.updatedAt))).take(limit).toList();
 
   @override
   Map<String, int> counts() {
@@ -200,6 +240,10 @@ class _MemoryJobs implements _JobStore {
     }
     return out;
   }
+
+  @override
+  List<(String, String, bool, int)> active(int now) =>
+      [for (final j in jobs.values) if (j.isActive) (j.queue, j.status, j.status == 'pending' && j.availableAt > now, 1)];
 }
 
 class _DatabaseJobs implements _JobStore {
@@ -214,7 +258,10 @@ class _DatabaseJobs implements _JobStore {
   @override
   _Job? findActive(String key) => _one(_table.where('unique_key', '=', key).whereIn('status', ['pending', 'running']));
   @override
-  void save(_Job job) => _table.where('job_id', '=', job.id).update(job.toRow()..remove('job_id'));
+  void save(_Job job) {
+    job.updatedAt = LynQueue._now;
+    _table.where('job_id', '=', job.id).update(job.toRow()..remove('job_id'));
+  }
 
   @override
   void remove(String id) {
@@ -242,16 +289,26 @@ class _DatabaseJobs implements _JobStore {
         job.status = job.attempts < job.maxAttempts ? 'pending' : 'failed';
         job.error = 'The process stopped while the job ran.';
         if (job.status == 'failed') job.message = 'The job failed';
-        save(job);
+        _saveIf(job, (q) => q.where('status', '=', 'running').where('claimed_at', '=', job.claimedAt));
       }
-      final job = _one(due().where('status', '=', 'pending').where('available_at', '<=', now).orderBy('priority', 'DESC').orderBy('id'));
-      if (job == null) return null;
-      save(job
-        ..status = 'running'
-        ..attempts += 1
-        ..claimedAt = now);
-      return job;
+      for (var tries = 0; tries < 100; tries++) {
+        final job = _one(due().where('status', '=', 'pending').where('available_at', '<=', now).orderBy('priority', 'DESC').orderBy('id'));
+        if (job == null) return null;
+        job
+          ..status = 'running'
+          ..attempts += 1
+          ..claimedAt = now;
+        if (_saveIf(job, (q) => q.where('status', '=', 'pending').where('available_at', '<=', now))) return job;
+      }
+      return null;
     }, immediate: true);
+  }
+
+  /// [save], only while the row is still as [still] says: another worker may have taken the job since it was read. False
+  /// when it has.
+  bool _saveIf(_Job job, Query Function(Query) still) {
+    job.updatedAt = LynQueue._now;
+    return still(_table.where('job_id', '=', job.id)).update(job.toRow()..remove('job_id')) == 1;
   }
 
   @override
@@ -261,9 +318,25 @@ class _DatabaseJobs implements _JobStore {
   }
 
   @override
+  List<_Job> failed(int limit) {
+    final failed = _table.where('status', '=', 'failed').limit(limit);
+    // (a table of an earlier version doesn't say when)
+    final timed = Schema.describe(LynQueue.jobsTable).any((c) => c.name == 'updated_at');
+    return (timed ? failed.orderBy('updated_at', 'DESC') : failed).orderBy('id', 'DESC').get().map(_Job.fromRow).toList();
+  }
+
+  @override
   Map<String, int> counts() => {
         for (final r in Db.select('SELECT status, COUNT(*) AS n FROM ${LynQueue.jobsTable} GROUP BY status')) r['status'] as String: r['n'] as int,
       };
+
+  @override
+  List<(String, String, bool, int)> active(int now) => [
+        for (final later in const [false, true])
+          for (final r in Db.select(
+              'SELECT queue, status, COUNT(*) AS n FROM ${LynQueue.jobsTable} WHERE ${later ? "status = 'pending' AND available_at > ?" : "(status = 'running' OR (status = 'pending' AND available_at <= ?))"} GROUP BY queue, status', [now]))
+            (r['queue'] as String, r['status'] as String, later, (r['n'] as num).toInt()),
+      ];
 }
 
 class LynQueue {
@@ -275,15 +348,28 @@ class LynQueue {
 
   static final Map<String, JobHandler> _handlers = {};
   static _MemoryJobs _memory = _MemoryJobs();
-  static DbConnection? _ready; // the connection whose tables are there
+  static Object? _ready; // the DbConnection.opening whose tables are there
 
   /// What this process has told live pages about a job last, to notice what another process did to it.
   static final Map<String, String> _told = {};
 
+  static bool _looks = false;
+
   static _JobStore get _store {
     if (!Db.hasConnection) return _memory;
-    ensureTables();
+    if (!_looks) ensureTables();
     return const _DatabaseJobs();
+  }
+
+  /// What [read] finds, without making or changing the tables: they are there, if maybe of an earlier version.
+  static T looking<T>(T Function() read) {
+    final before = _looks;
+    _looks = true;
+    try {
+      return read();
+    } finally {
+      _looks = before;
+    }
   }
 
   static void wireHooks() {
@@ -320,7 +406,7 @@ class LynQueue {
   }
 
   static void ensureTables() {
-    if (!Db.hasConnection || identical(_ready, Db.connection())) return;
+    if (!Db.hasConnection || identical(_ready, Db.connection().opening)) return;
     Schema.create(jobsTable, (t) {
       t.id();
       t.string('job_id', 64).unique();
@@ -339,10 +425,16 @@ class LynQueue {
       t.text('message').defaultValue('');
       t.text('result').nullable();
       t.text('error').nullable();
+      t.bigInteger('created_at').defaultValue(0);
+      t.bigInteger('updated_at').defaultValue(0);
     });
-    // (tables made before 0.9 have no claimed_at)
-    if (!Schema.columns(jobsTable).any((c) => c['name'] == 'claimed_at')) {
-      Db.execute('ALTER TABLE $jobsTable ADD COLUMN claimed_at BIGINT NOT NULL DEFAULT 0');
+    void add(String table, String column, String type) {
+      if (!Schema.columns(table).any((c) => c['name'] == column)) Db.execute('ALTER TABLE $table ADD COLUMN $column $type');
+    }
+
+    // (tables made by an earlier version)
+    for (final column in const ['claimed_at', 'created_at', 'updated_at']) {
+      add(jobsTable, column, 'BIGINT NOT NULL DEFAULT 0');
     }
     Schema.create(failedTable, (t) {
       t.id();
@@ -351,9 +443,13 @@ class LynQueue {
       t.string('name', 128);
       t.text('payload');
       t.text('error');
+      t.string('exception_class', 190).defaultValue('');
+      t.text('trace').nullable();
       t.timestamp('failed_at');
     });
-    _ready = Db.connection();
+    add(failedTable, 'exception_class', "VARCHAR(190) NOT NULL DEFAULT ''");
+    add(failedTable, 'trace', 'TEXT');
+    if (!Db.connection().isInTransaction) _ready = Db.connection().opening;
   }
 
   static String dispatch(
@@ -383,6 +479,8 @@ class LynQueue {
         ownerId: ownerId,
         maxAttempts: maxAttempts,
         availableAt: _now + (delaySeconds < 0 ? 0 : delaySeconds * 1000),
+        createdAt: _now,
+        updatedAt: _now,
       ));
       return id;
     }
@@ -438,14 +536,15 @@ class LynQueue {
   static List<Map<String, dynamic>> recentProgress([int limit = 20]) =>
       _store.list(limit: limit).map((j) => j.toProgress()).toList();
 
-  /// Runs up to [maxJobs] due jobs on [queue] (or all queues if null), one after another, the most urgent first. Jobs that this
-  /// process has no handler for are left to another one.
+  /// Runs up to [maxJobs] due jobs on [queue] (or several, `mail,default`: the first ones first; or all if null), one after
+  /// another, the most urgent first. Jobs that this process has no handler for are left to another one.
   static Future<int> work({String? queue, int maxJobs = 50}) async {
     var processed = 0;
+    final queues = queue?.split(',').map((q) => q.trim()).where((q) => q.isNotEmpty).toList() ?? const <String?>[null];
     while (processed < maxJobs) {
       await Db.whenIdle();
       final now = _now;
-      final job = _store.claim(_handlers.keys, queue, now, now - leaseSeconds * 1000);
+      final job = queues.map((q) => _store.claim(_handlers.keys, q, now, now - leaseSeconds * 1000)).nonNulls.firstOrNull;
       if (job == null) break;
       processed++;
       await _run(job);
@@ -468,6 +567,7 @@ class LynQueue {
     StackTrace trace = StackTrace.empty;
     dynamic result;
     try {
+      if (claimed.unreadable != null) throw const FormatException("The job's payload can't be read: it isn't a JSON object");
       result = await _handlers[claimed.name]!(JobContext(
         id: claimed.id,
         name: claimed.name,
@@ -504,14 +604,16 @@ class LynQueue {
       job
         ..status = 'failed'
         ..error = '$failure'
-        ..message = failure is RpcError ? failure.message : (Env.isProduction() ? 'The job failed' : '$failure');
+        ..message = failure is RpcError ? failure.message : 'The job failed';
       if (store is _DatabaseJobs) {
         Db.table(failedTable).upsert({
           'job_id': job.id,
           'queue': job.queue,
           'name': job.name,
-          'payload': jsonEncode(job.payload),
+          'payload': job.payloadText,
           'error': job.error,
+          'exception_class': '${failure.runtimeType}',
+          'trace': '$trace',
           'failed_at': DateTime.now().toUtc().toIso8601String(),
         }, ['job_id']);
       }
@@ -554,29 +656,70 @@ class LynQueue {
     };
   }
 
+  /// At most [limit] jobs of each of these [states] (null: whatever theirs is), the newest first.
+  static List<Map<String, dynamic>> jobs(List<String>? states, int limit) =>
+      [for (final status in states ?? [null]) ..._store.list(status: status, limit: limit)].take(limit).map((j) => j.toMap()).toList();
+
   static List<Map<String, dynamic>> failed() => _store.list(status: 'failed').map((j) => j.toMap()).toList();
 
-  static bool retry(String jobId) {
-    final store = _store;
-    final job = store.find(jobId);
-    if (job == null || job.status != 'failed') return false;
-    store.save(job
-      ..status = 'pending'
-      ..attempts = 0
-      ..error = null
-      ..message = 'Queued'
-      ..availableAt = _now);
-    if (store is _DatabaseJobs) Db.table(failedTable).where('job_id', '=', jobId).delete();
-    _tell(job);
-    return true;
+  /// The jobs that failed for good, the last ones first, with the class and the trace of what went wrong.
+  static List<Map<String, dynamic>> failures([int limit = 50]) {
+    final jobs = _store.failed(limit);
+    final told = {
+      if (_store is _DatabaseJobs && jobs.isNotEmpty && Schema.hasTable(failedTable))
+        for (final r in Db.table(failedTable).whereIn('job_id', [for (final j in jobs) j.id]).get()) r['job_id']: r,
+    };
+    return [
+      for (final j in jobs)
+        {...j.toMap(), 'exception': '${told[j.id]?['exception_class'] ?? ''}', 'trace': told[j.id]?['trace'], 'failedAt': j.updatedAt},
+    ];
   }
 
-  static bool forget(String jobId) {
+  /// Puts a job that failed into the queue again, once, however often and by how many it is asked.
+  static bool retry(String jobId) {
     final store = _store;
-    final found = store.find(jobId) != null;
-    store.remove(jobId);
-    _told.remove(jobId);
+    final job = _change(store, () {
+      final job = store.find(jobId);
+      if (job == null || job.status != 'failed') return null;
+      store.save(job
+        ..status = 'pending'
+        ..attempts = 0
+        ..error = null
+        ..message = 'Queued'
+        ..availableAt = _now);
+      if (store is _DatabaseJobs) Db.table(failedTable).where('job_id', '=', jobId).delete();
+      return job;
+    });
+    if (job != null) _tell(job);
+    return job != null;
+  }
+
+  /// Removes a job. With [failed], only one that failed.
+  static bool forget(String jobId, {bool failed = false}) {
+    final store = _store;
+    final found = _change(store, () {
+      final job = store.find(jobId);
+      if (job == null || (failed && job.status != 'failed')) return false;
+      store.remove(jobId);
+      return true;
+    });
+    if (found) _told.remove(jobId);
     return found;
+  }
+
+  static T _change<T>(_JobStore store, T Function() change) =>
+      store is _DatabaseJobs ? Db.transaction(change, immediate: true) : change();
+
+  /// How many jobs wait, wait for their time, run and failed, and how many there are in each queue. (No list, unlike [stats].)
+  static Map<String, dynamic> totals() {
+    final store = _store;
+    final queues = <String, int>{};
+    var pending = 0, delayed = 0, reserved = 0;
+    for (final (queue, status, later, count) in store.active(_now)) {
+      queues[queue] = (queues[queue] ?? 0) + count;
+      status == 'running' ? reserved += count : (later ? delayed += count : pending += count);
+    }
+    return {'pending': pending, 'delayed': delayed, 'reserved': reserved, 'failed': store.counts()['failed'] ?? 0, 'queues': queues};
   }
 
   static void reset() {

@@ -3,17 +3,20 @@
 # total, and fails when a test fails or the total is under the floor given (a whole percent; none: no floor).
 #
 #   dart pub global activate coverage    (once)
-#   tool/coverage.sh 80
+#   tool/coverage.sh 93
 #
-# What runs in another program (the tests that start `lynd` or a compiled app) isn't counted.
+# The commands that tests start with bin/lynd are counted too (covered_lynd.dart), but not an app that `lynd build --exe` made,
+# nor what an app did before `lynd serve` compiled it again.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 floor="${1:-0}"
 mkdir -p coverage
-rm -f coverage/coverage.json coverage/lcov.info
+rm -rf coverage/parts coverage/lcov.info
+mkdir coverage/parts
 log=coverage/test.log
 
-dart run --pause-isolates-on-exit --disable-service-auth-codes --enable-vm-service=0 test/run_all.dart > "$log" 2>&1 &
+COVERAGE_PARTS="$PWD/coverage/parts" DART_BIN="$PWD/tool/covered-dart.sh" \
+  dart run --pause-isolates-on-exit --disable-service-auth-codes --enable-vm-service=0 test/run_all.dart > "$log" 2>&1 &
 tests=$!
 uri=""
 for _ in $(seq 1 300); do
@@ -26,14 +29,14 @@ if [ -z "$uri" ]; then
   cat "$log"; echo "coverage: the Dart VM service didn't start"; exit 1
 fi
 dart pub global run coverage:collect_coverage --wait-paused --resume-isolates --uri="$uri" \
-  --scope-output=lyn_dart -o coverage/coverage.json
+  --scope-output=lyn_dart -o coverage/parts/tests.json
 wait "$tests"
 status=$?
 grep -a -v 'The Dart VM service is listening\|The Dart DevTools debugger' "$log"
 if [ "$status" -ne 0 ]; then
   echo "coverage: the tests failed"; exit 1
 fi
-dart pub global run coverage:format_coverage --lcov --in=coverage/coverage.json --out=coverage/lcov.info \
+dart pub global run coverage:format_coverage --lcov --in=coverage/parts --out=coverage/lcov.info \
   --report-on=lib --package=.
 awk -F: -v floor="$floor" '
   /^LF:/ { lines += $2 } /^LH:/ { hit += $2 }

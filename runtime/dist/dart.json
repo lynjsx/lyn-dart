@@ -74,7 +74,8 @@
   "zIndexNext": "zIndexNext(l){const a=global.__lynZ||(global.__lynZ={}),d=dart.str(l||\"modal\"),n=(void 0!==a[d]?a[d]:dart.zIndex(d,0))+1;return a[d]=n,n}",
   "zIndexRelease": "zIndexRelease(l,a){const n=global.__lynZ||(global.__lynZ={}),e=dart.str(l||\"modal\");return n[e]===a&&(n[e]=Math.max(dart.zIndex(e,0),a-1)),null}",
   "fmt": "fmt(r){const e=dart.formatNumber(r,3);return e.includes(\".\")?e.replace(/0+$/,\"\").replace(/\\.$/,\"\"):e}",
-  "x_text": "x_text:t=>null==t?\"null\":Array.isArray(t)?\"[\"+t.map(dart.x_text).join(\", \")+\"]\":isMap(t)&&Object.getPrototypeOf(t)===Object.prototype?\"{\"+Object.keys(t).map(e=>e+\": \"+dart.x_text(t[e])).join(\", \")+\"}\":String(t)",
+  "x_text": "x_text:t=>null==t?\"null\":Array.isArray(t)?\"[\"+t.map(dart.x_text).join(\", \")+\"]\":isMap(t)&&Object.getPrototypeOf(t)===Object.prototype?\"{\"+php.ownKeys(t).map(r=>r+\": \"+dart.x_text(t[r])).join(\", \")+\"}\":String(t)",
+  "x_shown": "x_shown:t=>null===t||\"object\"!=typeof t?t:Array.isArray(t)?t.some(t=>null!==t&&\"object\"==typeof t)?t.map(dart.x_shown):t:Object.getPrototypeOf(t)===Object.prototype?dart.x_text(t):t",
   "x_double": "x_double:e=>\"number\"==typeof e&&Number.isInteger(e)&&Math.abs(e)<1e21?e.toFixed(1):e",
   "x_mod": "x_mod(a,o){const r=a%o;return r<0?r+Math.abs(o):r+0}",
   "x_round": "x_round:o=>o<0?-Math.round(-o):Math.round(o)",
@@ -303,6 +304,9 @@
   ],
   "x_text": [
    "isMap"
+  ],
+  "x_shown": [
+   "x_text"
   ],
   "x_double": [],
   "x_mod": [],

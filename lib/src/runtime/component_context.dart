@@ -180,10 +180,16 @@ class ComponentContext {
     }
   }
 
+  List<IslandRecord> _shown(String html) => islands.where((i) => html.contains('data-pe-state="${Html.escape(i.id)}"')).toList();
+
+  /// Whether the browser code of what is in [html] asks what the visitor may do. Only then does the page carry the list of
+  /// permissions, which takes the database.
+  bool asksForPermissions(String html) => _shown(html).any((i) => i.dartHelpers.any(const {'isAllowed', 'is_allowed'}.contains));
+
   /// The runtime and the code for [html]: only for what is in it, so that markup which was rendered and then left out leaves
   /// nothing behind.
   String scriptsFor(String html, {String assetBase = '/_lyn/assets', bool dev = false, bool spa = false, String? nonce}) {
-    final shown = islands.where((i) => html.contains('data-pe-state="${Html.escape(i.id)}"')).toList();
+    final shown = _shown(html);
     return BrowserRuntime.runtimeTags(
       modules: SplayTreeSet.of(shown.expand((i) => i.modules)),
       usedDart: SplayTreeSet.of(shown.expand((i) => i.dartHelpers)),
@@ -201,7 +207,8 @@ class ComponentContext {
     for (final comp in names) {
       final js = componentJsMap[comp];
       if (js != null && js.isNotEmpty) {
-        sb.write(js);
+        // (each on its own: one that throws is reported by its name, and the others still start)
+        sb.write('__lyn.guard(${LynJson.quote(comp)}, () => {\n$js});\n');
       }
     }
     return sb.toString();

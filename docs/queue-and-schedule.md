@@ -5,7 +5,7 @@
 A job runs after the answer has been sent, so the visitor doesn't wait. Register the jobs and run the queue in the bootstrap file:
 
 ```dart
-// bootstrap.dart
+// app/boot.dart
 import 'package:lyn_dart/lyn_dart.dart';
 
 void bootstrap(LynApp app) {
@@ -83,7 +83,7 @@ code shares one thread: a job that computes for seconds without `await` holds up
 A job that throws is tried again after 2 seconds, then 4. After the last attempt its status is `failed`, which is written to the terminal and told
 to the pages that watch it. `LynQueue.failed()` lists those, `LynQueue.retry(id)` runs one again, and `LynQueue.forget(id)` drops it.
 
-The page gets the text of the exception as `message`, in production only `The job failed`, because such a text can hold a path or SQL. Throw
+The page gets `The job failed` as `message`, because the text of an exception can hold a path or SQL: that is in the terminal and in [Studio](studio.md). Throw
 `RpcError('The file has no rows')` for a message that the visitor should see.
 
 ### Progress
@@ -110,7 +110,7 @@ In the page, `LynQueue.isOwner(id, userId)` answers the same question.
 ## Schedules
 
 ```dart
-// lib/schedule.dart
+// app/schedule.dart
 import 'package:lyn_dart/lyn_dart.dart';
 
 void startSchedule() {
@@ -150,11 +150,16 @@ The fields are minute, hour, day of the month, month and weekday (0 and 7 are Su
 are the server's local time.
 
 Tasks of the same minute run one after another. One that throws doesn't keep the others from running: the error is written to the terminal and
-kept in `LynSchedule.lastErrors`, and `lynd schedule:run` ends with status 1. `withoutOverlapping: true` skips a task that is still running. Between
-processes of one machine that needs a folder: `LynSchedule.setLockDirectory('/srv/shop/locks')`. A process that was killed leaves no lock behind.
+kept in `LynSchedule.lastErrors`, and `lynd schedule:run` ends with status 1. `withoutOverlapping: true` skips a task that is still running. It
+counts between the processes of one app on one machine: their locks are in `.lyn-cache/schedule`, or in the folder of
+`LynSchedule.setLockDirectory('/srv/shop/locks')`. A process that was killed leaves no lock behind, and a lock that can't be opened fails the task instead
+of running it.
+
+An expression that can't be read fails its task each time the schedule runs, and no other: `lynd schedule:list` and [Studio](studio.md#schedules) say what is
+wrong with it.
 
 `LynSchedule.call(name, expression, function)` runs a function, `job(name, expression)` dispatches a job, and
-`command('pg_dump', ['shop'], expression)` starts a program.
+`command('pg_dump', ['shop'], expression)` starts a program, and fails when that ends with another status than 0.
 
 With several processes of the app, each one runs the schedule. Start it in one only: `lynd schedule:work`, once.
 

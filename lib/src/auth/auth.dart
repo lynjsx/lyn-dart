@@ -245,6 +245,9 @@ class Auth {
   /// Whether [attempt] can find accounts: `Auth.configure(credentialsResolver: ...)` was called.
   static bool get canAttempt => _credentialsResolver != null;
 
+  /// What the app's `credentialsResolver` finds for [credentials], with the password's hash. Null for none.
+  static dynamic lookup(Map<String, dynamic> credentials) => _credentialsResolver?.call(credentials);
+
   static bool attempt(
     Map<String, dynamic> credentials, {
     void Function(dynamic user, String newHash)? onRehash,
@@ -331,6 +334,13 @@ class Auth {
       if (orig != null) Session.put(_sessionUserKey, orig);
     }
     Permissions.clearCache();
+  }
+
+  /// The id of who acts as someone else now, null when nobody does or nobody was signed in before.
+  static Object? get impersonatorId {
+    final original = isImpersonating ? originalUser() : null;
+    final id = original is Map ? original['id'] ?? original['sub'] : null;
+    return id is int || id == null ? id : '$id';
   }
 
   static bool get isImpersonating => Session.has(_sessionImpersonateKey);

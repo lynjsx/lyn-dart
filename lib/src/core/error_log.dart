@@ -3,6 +3,7 @@ library;
 
 import 'dart:io';
 import '../config/env.dart';
+import '../dev/mask.dart';
 import '../runtime/source_map.dart';
 
 class ErrorLog {
@@ -58,7 +59,7 @@ class ErrorLog {
   /// [message] on lines that can't be taken for ones of their own, without the secrets of the environment and what looks
   /// like a password or a token.
   static String clean(String message) {
-    var text = message.length > 2000 ? '${message.substring(0, 2000)}…' : message;
+    var text = Mask.secrets(message.length > 2000 ? '${message.substring(0, 2000)}…' : message);
     for (final secret in Env.secretValues()) {
       text = text.replaceAll(secret, _hidden);
     }

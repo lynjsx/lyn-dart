@@ -69,6 +69,15 @@ class Admin {
   final bool exportCsv;
   final String doc;
 
+  /// For what deletes or can't be undone: a red button, and a question first. With `view: 'auto'` the name tells.
+  final bool danger;
+
+  /// Whether it runs when its tab opens. By default what only reads, and needs no value first.
+  final bool? autoLoad;
+
+  /// The place of its tab, when `AdminRegistry.group()` says nothing.
+  final int? groupOrder;
+
   const Admin({
     this.group = 'General',
     this.label = '',
@@ -85,6 +94,9 @@ class Admin {
     this.submitLabel = 'Run',
     this.exportCsv = true,
     this.doc = '',
+    this.danger = false,
+    this.autoLoad,
+    this.groupOrder,
   });
 }
 
@@ -98,6 +110,14 @@ class AdminField {
   final List<String> options;
   final dynamic defaultValue;
 
+  /// Of a number or a date.
+  final Object? min;
+  final Object? max;
+  final Object? step;
+
+  /// The height of a textarea.
+  final int rows;
+
   const AdminField(
     this.name, {
     this.label = '',
@@ -107,5 +127,9 @@ class AdminField {
     this.required = false,
     this.options = const [],
     this.defaultValue,
+    this.min,
+    this.max,
+    this.step,
+    this.rows = 3,
   });
 }

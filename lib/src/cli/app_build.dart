@@ -3,9 +3,12 @@ library;
 
 import 'dart:io';
 import '../config/env.dart';
+import '../dev/activity_store.dart';
+import '../dev/task_runs.dart';
 import '../http/app.dart';
 import '../project.dart';
 import '../runtime/browser_runtime.dart';
+import '../schedule/schedule.dart';
 import 'app_tasks.dart';
 
 class AppBuild {
@@ -42,9 +45,11 @@ class AppBuild {
     File(made).renameSync(program); // (a program that runs can't be written to)
 
     _copy(Directory(dist), '${out.path}/runtime/dist');
-    final resources = Directory('${Directory(dist).parent.parent.path}/lib/src/admin/resources');
-    // Always: the bootstrap file may turn the console on
-    if (resources.existsSync()) _copy(resources, '${out.path}/lib/src/admin/resources');
+    // The pages of the admin console, always: the bootstrap file may turn it on
+    final framework = '${Directory(dist).parent.parent.path}/lib/src';
+    _copy(Directory('$framework/dev/ui'), '${out.path}/lib/src/dev/ui');
+    Directory('${out.path}/lib/src/admin').createSync(recursive: true);
+    File('$framework/admin/admin-docs.json').copySync('${out.path}/lib/src/admin/admin-docs.json');
     if (Directory(cfg.publicDir).existsSync()) {
       _copy(Directory(cfg.publicDir), '${out.path}/${_inside(cfg.root, cfg.publicDir, 'public')}');
     }
@@ -95,24 +100,30 @@ Future<void> main(List<String> args) => runBuiltApp(args, buildLynApp);
 
 /// The program of a built app: serves it, or runs one of its commands (`./server migrate`). It works in its own folder, and
 /// in production mode unless `APP_ENV` or `LYN_ENV` says otherwise.
-Future<void> runBuiltApp(List<String> args, LynApp Function(LynConfig) build) async {
+Future<void> runBuiltApp(List<String> given, LynApp Function(LynConfig) build) async {
+  final args = TaskRuns.withTask(given);
   final home = File(Platform.resolvedExecutable).parent.path;
   Directory.current = home;
   Env.load(home);
   if ((Env.get('APP_ENV') ?? '').isEmpty && (Env.get('LYN_ENV') ?? '').isEmpty) Env.set('APP_ENV', 'production');
   try {
-    final app = build(LynConfig.load(home));
+    final config = LynConfig.load(home);
+    TaskRuns.program = [Platform.resolvedExecutable, 'schedule:run'];
+    ActivityStore.keepIn(config.cacheDir);
+    LynSchedule.defaultLockDirectory = '${config.cacheDir}/schedule';
+    final app = build(config);
     if (args.isNotEmpty && args.first != 'serve') {
       exit(await runAppTask(app, args, out: stdout.writeln, err: stderr.writeln));
     }
     final host = Env.get('HOST', '127.0.0.1')!;
-    final server = await app.listen(host: host, port: int.parse(Env.get('PORT', '8080')!));
+    final server = await app.listen(host: host, port: int.parse(Env.get('PORT', '${config.port}')!));
     stdout.writeln('Listening on http://$host:${server.port}');
   } on SocketException catch (e) {
-    stderr.writeln("Can't listen on ${Env.get('HOST', '127.0.0.1')}:${Env.get('PORT', '8080')}: ${e.osError?.message ?? e.message}");
+    stderr.writeln("Can't listen on ${Env.get('HOST', '127.0.0.1')}:${Env.get('PORT') ?? 'the port of lyn.json'}: ${e.osError?.message ?? e.message}");
     exit(1);
   } catch (e, st) {
     stderr.writeln('The app failed while starting: $e\n$st');
+    TaskRuns.appFailed(args, e);
     exit(1);
   }
 }

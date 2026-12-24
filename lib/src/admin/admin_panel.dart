@@ -1,18 +1,14 @@
-/// Application Admin Console (`/_lyn/admin`) with Granular RBAC & CSV Import/Export.
+/// The Admin Console (`/_lyn/admin`): the app's administration, in development and in production.
 ///
-/// Security:
-/// - Works in dev AND production; FAIL-CLOSED in production unless `guard`, `ability`,
-///   `authenticate`, or `LYN_ADMIN_PASSWORD*` is configured (H-02)
-/// - Built-in rate-limited Login with timing-safe dummy hash (H-15)
-/// - Dev-only localhost Quick Admin Sign-In (`POST /api/dev-login` — disabled in production!)
-/// - Every `/api/*` endpoint enforces `X-Lyn-Admin: 1` + same-origin / `Sec-Fetch-Site` checks (H-07)
-/// - Auto-discovers `@Admin` endpoints, RPCs, and programmatic `AdminRegistry` items into
-///   grouped tabbed workspaces supporting all 9 typed renderers (`table`, `stats`, `chart`, `log`,
-///   `detail`, `form`, `import`, `action`, `custom`) + full Granular RBAC management.
+/// The page is the same file in every Lyn port (`dev/ui/`); this answers its API, whose shapes and guards are those of
+/// docs/studio-api.md in lyn-php. Without a rule of the app (`guard`, `ability`, `authenticate`) or `LYN_ADMIN_PASSWORD`,
+/// it is only for whoever sits at this computer ([LocalVisitor]), and for the administrators of its `users` table; in
+/// production it doesn't start without one. Who may come in still needs each item's own guards.
 library;
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show InternetAddress, Platform;
 import '../auth/auth.dart';
 import '../auth/permissions.dart';
 import '../auth/rate_limiter.dart';
@@ -24,10 +20,16 @@ import '../core/errors.dart';
 import '../core/resources.dart';
 import '../db/db.dart';
 import '../db/schema.dart';
+import '../dev/mask.dart';
+import '../dev/port_info.dart';
 import '../dev/profiler.dart';
+import '../dev/studio.dart';
+import '../http/json_body.dart';
+import '../http/local_visitor.dart';
 import '../http/request.dart';
 import '../http/response.dart';
 import '../http/router.dart';
+import '../runtime/argument_types.dart';
 import '../runtime/server_registry.dart';
 import 'admin_access.dart';
 import 'admin_items.dart';
@@ -62,6 +64,66 @@ class _RbacAccess {
   }
 }
 
+/// Whether the app has accounts can't be told, or who somebody is, so nobody gets in until its database answers. For a page of
+/// the console this is a 403 with the reason. What the driver said is in the log only.
+class _AccountsUnreachable extends RpcError {
+  const _AccountsUnreachable()
+      : super("The database can't be reached, so Lyn can't check who may use this console. The server's terminal or log has the details.", 503);
+
+  /// What [read] finds of the accounts. "No such table" is an answer; an error isn't.
+  static T check<T>(T Function() read) {
+    try {
+      return read();
+    } on _AccountsUnreachable {
+      rethrow;
+    } catch (e, st) {
+      ErrorLog.report('Admin Console, looking for its accounts', e, st);
+      throw const _AccountsUnreachable();
+    }
+  }
+}
+
+/// A request to the console, and who makes it.
+class _Visit {
+  final AdminPanel panel;
+  final LynRequest request;
+  _Visit(this.panel, this.request);
+
+  /// Who signed in to the console. Null when nobody did, or what they signed in with doesn't hold any more.
+  late final Map<String, dynamic>? admin = panel._sessionUser(this);
+
+  /// ... or else to the app.
+  Map<String, dynamic>? get user => admin ?? AdminPanel._mapOf(Auth.user());
+
+  /// At this computer, in the console that asks nobody to sign in.
+  late final bool open = panel._opensLocally && !panel._needsLogin && LocalVisitor.isLocal(request.remoteAddress, request.headers);
+
+  /// May do everything the console has: who owns the computer, the password of `LYN_ADMIN_PASSWORD`, or an administrator's
+  /// account where the role is all that is asked.
+  bool get isOwner =>
+      open || (admin != null && (admin!['id'] == AdminPanel._envId || admin!['isSuperAdmin'] == true || panel._asksForAdministrator));
+
+  /// Throws [_AccountsUnreachable] when that can't be told, and doesn't ask again in this request.
+  bool can(String? ability) {
+    if (isOwner) return true;
+    if (ability == null) return user != null;
+    if (_isUnreachable) throw const _AccountsUnreachable();
+    try {
+      return _AccountsUnreachable.check(() =>
+          Auth.can(ability) ||
+          Permissions.allowed(ability) ||
+          admin != null && (Auth.can(ability, const [], admin) || Permissions.allowed(ability, user: admin)));
+    } on _AccountsUnreachable {
+      _isUnreachable = true;
+      rethrow;
+    }
+  }
+
+  bool _isUnreachable = false;
+
+  bool get mayManageAll => isOwner || AdminPanel._isAdministrator(user) || can('*') || can('admin');
+}
+
 class AdminPanel {
   /// Lets somebody without full access manage roles and groups, within the permissions they hold.
   static const String rbacAbility = 'admin.rbac';
@@ -70,7 +132,13 @@ class AdminPanel {
   static const String sessionKey = '_lyn_admin_auth';
   static const String hostsEnv = 'LYN_ADMIN_HOSTS';
 
-  static String? _dummyHash;
+  /// What an account's `role` must be, when nothing but the `users` table says who is an administrator.
+  static const List<String> adminRoles = ['admin', 'super', 'superadmin', 'super_admin', 'owner'];
+
+  static const String _envId = 'env-admin';
+  static const String _markKey = '_lyn_admin_mark';
+  static const String _identityKey = '_lyn_admin_identity';
+  static const String _quick = 'quick:';
 
   final String prefix;
   final String title;
@@ -80,9 +148,24 @@ class AdminPanel {
   final String? ability;
   final AdminAuthenticator? authenticate;
   final bool builtInLogin;
+
+  /// Whether to sign in is needed at this computer too. By default when there is something to sign in with.
+  final bool? requireLogin;
+
+  /// Shows endpoints and functions that look like an administrator's ([AdminItem.looksLikeAdmin]) without `@Admin`.
+  final bool autoDiscover;
+
+  /// Shows every endpoint and public function.
+  final bool includeAll;
   final bool allowLoopbackDev;
   final List<String> allowedHosts;
-  final String? studioUrl;
+  final String? Function()? studioUrl;
+
+  /// Whether the app runs in development, for the quick sign-in and the host names.
+  final bool Function() isDevelopment;
+
+  /// The accounts of the quick sign-in, instead of those of the `users` table.
+  final List<Map<String, dynamic>>? Function()? devAccounts;
 
   AdminPanel({
     required this.router,
@@ -90,29 +173,38 @@ class AdminPanel {
     String prefix = defaultPrefix,
     this.title = 'Lyn Admin',
     this.guard,
-    this.ability,
+    String? ability,
     this.authenticate,
     this.builtInLogin = true,
+    this.requireLogin,
+    this.autoDiscover = true,
+    this.includeAll = false,
     this.allowLoopbackDev = false,
     this.allowedHosts = const [],
     this.studioUrl,
-  }) : prefix = _normalizePrefix(prefix) {
+    this.isDevelopment = _never,
+    this.devAccounts,
+  })  : prefix = _normalizePrefix(prefix),
+        ability = ability == null || ability.isEmpty ? null : ability {
     // H-02: Fail-closed in production without an explicit authentication/authorization mechanism
-    if (Env.isProduction() &&
-        guard == null &&
-        (ability == null || ability!.isEmpty) &&
-        authenticate == null &&
-        !hasEnvCredentials()) {
+    if (Env.isProduction() && !_hasExplicitAccess) {
       throw StateError(
         'Admin Console cannot be enabled in production without guard, ability, authenticate, or LYN_ADMIN_PASSWORD* (H-02)',
       );
     }
   }
 
+  static bool _never() => false;
+
   /// The console's rule for `@Admin` functions and endpoints called from elsewhere.
   AdminAccess get access => AdminAccess(
-        console: (request) => _hostError(request)?.status ?? _checkAccess(request, true)?.status,
-        hasAbility: _hasAbility,
+        console: (request) => _hostError(request)?.status ?? _notLocalError(request)?.status ?? _accessError(_Visit(this, request), true)?.status,
+        hasAbility: (request, ability) => _Visit(this, request).can(ability),
+        session: (request) {
+          if (request.isCrossSite() || _hostError(request) != null || _notLocalError(request) != null) return null;
+          final visit = _Visit(this, request);
+          return visit.admin != null && _accessError(visit, true) == null ? visit.can : null;
+        },
       );
 
   static String _normalizePrefix(String raw) {
@@ -120,640 +212,801 @@ class AdminPanel {
     return clean == '/' ? defaultPrefix : clean;
   }
 
-  static bool hasEnvCredentials() {
-    for (final k in const ['LYN_ADMIN_PASSWORD_HASH', 'LYN_ADMIN_PASSWORD']) {
-      final v = Env.get(k);
-      if (v != null && v.trim().isNotEmpty) return true;
-    }
-    return false;
+  static String? _env(String key) {
+    final value = Env.get(key)?.trim() ?? '';
+    return value.isEmpty ? null : value;
   }
+
+  static bool hasEnvCredentials() => _env('LYN_ADMIN_PASSWORD_HASH') != null || _env('LYN_ADMIN_PASSWORD') != null;
 
   bool handles(String path) => path == prefix || path.startsWith('$prefix/');
 
-  Future<LynResponse> handle(LynRequest request) async {
-    final sub = request.path.substring(prefix.length);
-    final isApi = sub.startsWith('/api/');
+  // ---- What is set, and what that asks for ----
 
-    // Host allow-list check
-    final hErr = _hostError(request);
-    if (hErr != null) return _withAdminSecurityHeaders(hErr);
+  bool get _hasOwnRule => guard != null || ability != null || authenticate != null;
+  bool get _hasExplicitAccess => _hasOwnRule || hasEnvCredentials();
+  bool get _inDevelopment => !Env.isProduction() && (allowLoopbackDev || isDevelopment());
 
-    if (allowLoopbackDev &&
-        guard == null &&
-        ability == null &&
-        authenticate == null &&
-        !hasEnvCredentials() &&
-        !request.isLocal()) {
-      return _withAdminSecurityHeaders(LynResponse.json(
-        {'ok': false, 'error': 'Lyn Admin is restricted to localhost in dev mode'},
-        status: 403,
-      ));
+  /// Nothing says who may come in, so whoever is at this computer may.
+  bool get _opensLocally => allowLoopbackDev && !_hasExplicitAccess && !Env.isProduction();
+
+  /// Throws when the database can't be reached: whether to sign in is needed isn't known then, so nobody comes in.
+  static bool get _hasUsersTable => Db.hasConnection && _AccountsUnreachable.check(() => Schema.hasTable('users'));
+
+  /// `Auth.configure(credentialsResolver: ...)` finds the accounts, for an app that has some to find.
+  bool get _asksResolver => Auth.canAttempt && (ability != null || _hasUsersTable);
+  bool get _hasBackend {
+    try {
+      return authenticate != null || hasEnvCredentials() || _asksResolver || _hasUsersTable;
+    } on _AccountsUnreachable {
+      return false; // (in a console that somebody got into without them)
     }
-
-    // Login page & auth endpoints
-    if (sub == '/login') {
-      if (request.method != 'GET' && request.method != 'HEAD') {
-        return _withAdminSecurityHeaders(LynResponse.json(
-          {'error': 'Method Not Allowed'},
-          status: 405,
-          headers: {'Allow': 'GET, HEAD'},
-        ));
-      }
-      return _withAdminSecurityHeaders(_canSignIn(request)
-          ? LynResponse.html(_loginPage(request))
-          : LynResponse.html(_forbidden('Sign in to the app with an account that may use this console, then come back.'), status: 403));
-    }
-
-    if (sub == '/api/login' || sub == '/api/dev-login' || sub == '/api/logout') {
-      final callErr = _requireAdminCall(request);
-      if (callErr != null) return _withAdminSecurityHeaders(callErr);
-      if (sub == '/api/login') return _withAdminSecurityHeaders(await _apiLogin(request));
-      if (sub == '/api/dev-login') return _withAdminSecurityHeaders(_apiDevLogin(request));
-      return _withAdminSecurityHeaders(_apiLogout());
-    }
-
-    // Check access for main console & APIs
-    final accessErr = _checkAccess(request, isApi);
-    if (accessErr != null) return _withAdminSecurityHeaders(accessErr);
-
-    if (sub.isEmpty || sub == '/') {
-      return _withAdminSecurityHeaders(LynResponse.html(_page()));
-    }
-
-    if (isApi) {
-      final callErr = _requireAdminCall(request);
-      if (callErr != null) return _withAdminSecurityHeaders(callErr);
-      return _withAdminSecurityHeaders(await _handleApi(sub.substring(5), request));
-    }
-
-    return _withAdminSecurityHeaders(LynResponse.text('Not Found', status: 404));
   }
 
-  LynResponse? _requireAdminCall(LynRequest request) {
-    if (request.header(headerName) != '1') {
-      return LynResponse.json({'ok': false, 'error': 'Missing $headerName header'}, status: 403);
+  bool get _needsLogin => requireLogin ?? (_hasExplicitAccess || _hasUsersTable);
+
+  /// Any account of the app could sign in here, so it asks for an administrator's.
+  bool get _asksForAdministrator => !_hasExplicitAccess && _hasUsersTable;
+
+  static bool _isAdministrator(Map<dynamic, dynamic>? user) => adminRoles.contains('${user?['role'] ?? ''}'.trim().toLowerCase());
+
+  static Map<String, dynamic>? _mapOf(dynamic user) => user is Map ? Map<String, dynamic>.from(user) : null;
+
+  /// What the page may know of an account.
+  static Map<String, dynamic>? _shown(Map<String, dynamic>? user) => user == null
+      ? null
+      : {
+          'id': user['id'] is int ? jsonCell(user['id']) : user['id']?.toString(),
+          'name': (user['name'] ?? user['username'] ?? user['email'])?.toString(),
+          'email': user['email']?.toString(),
+          'role': user['role']?.toString(),
+        };
+
+  // ---- Requests ----
+
+  Future<LynResponse> handle(LynRequest request) async {
+    final answer = await _answer(request);
+    return answer
+        .withHeaderIfAbsent('Cache-Control', 'no-store')
+        .withHeaderIfAbsent('X-Content-Type-Options', 'nosniff')
+        .withHeaderIfAbsent('X-Frame-Options', 'DENY')
+        .withHeaderIfAbsent('Content-Security-Policy', "frame-ancestors 'none'")
+        .withHeaderIfAbsent('Cross-Origin-Resource-Policy', 'same-origin')
+        .withHeaderIfAbsent('Referrer-Policy', 'no-referrer');
+  }
+
+  static LynResponse _refused(String error, [int status = 403, Map<String, String> headers = const {}]) =>
+      LynResponse.json({'ok': false, 'error': Mask.message(error)}, status: status, headers: headers);
+
+  static LynResponse? _only(LynRequest request, List<String> methods) =>
+      methods.contains(request.method) ? null : _refused('Method Not Allowed', 405, {'Allow': methods.join(', ')});
+
+  Future<LynResponse> _answer(LynRequest request) => _guarded(request, () => _route(request));
+
+  /// What went wrong, for the developer's own computer; others hear only that something did, as everywhere.
+  static String _detail(LynRequest request, Object error) =>
+      !Env.isProduction() && LocalVisitor.isLocal(request.remoteAddress, request.headers) ? Mask.error(error) : 'Internal Server Error';
+
+  Future<LynResponse> _route(LynRequest request) async {
+    final refused = _hostError(request) ?? _notLocalError(request);
+    if (refused != null) return refused;
+    final sub = request.path.substring(prefix.length);
+    final isApi = sub.startsWith('/api/');
+    final visit = _Visit(this, request);
+    const read = ['GET', 'HEAD'];
+
+    if (!isApi) {
+      try {
+        if (sub == '/login') return _only(request, read) ?? _signInPage(visit);
+        final denied = _accessError(visit, false);
+        if (denied != null) return denied;
+      } on _AccountsUnreachable catch (e) {
+        return _forbidden(e.message);
+      }
+      if (sub.isEmpty || sub == '/') return _only(request, read) ?? LynResponse.html(Resources.page('dev/ui/admin.html', _places));
+      return LynResponse.text('Not Found', status: 404);
     }
-    if (request.isCrossSite()) {
-      return LynResponse.json({'ok': false, 'error': 'Cross-site Admin API call forbidden'}, status: 403);
+    if (const {'/api/login', '/api/logout', '/api/dev-login'}.contains(sub)) {
+      return _callError(request) ??
+          _only(request, const ['POST']) ??
+          await switch (sub) {
+            '/api/login' => _login(visit),
+            '/api/dev-login' => _devLogin(visit),
+            _ => _logout(),
+          };
+    }
+    return _accessError(visit, true) ?? _callError(request) ?? await _api(sub.substring(5), visit);
+  }
+
+  LynResponse _forbidden(String reason) =>
+      LynResponse.html(Resources.page('dev/ui/admin-forbidden.html', {..._places, '__REASON__': _html.convert(reason)}), status: 403);
+
+  /// Where the accounts are those of the `users` table, it doesn't open while that can't be read: nobody could sign in.
+  LynResponse _signInPage(_Visit visit) {
+    if (!_hasExplicitAccess && requireLogin != false) _hasUsersTable;
+    return LynResponse.html(_loginPage(visit));
+  }
+
+  static Future<LynResponse> _guarded(LynRequest request, FutureOr<LynResponse> Function() act) async {
+    try {
+      return await act();
+    } on RpcError catch (e) {
+      return _refused(e.message, e.status, e.responseHeaders);
+    } on ArgumentError catch (e) {
+      return _refused('${e.message}', 422);
+    } catch (e, st) {
+      ErrorLog.report('Admin Console', e, st);
+      return _refused(_detail(request, e), 500);
+    }
+  }
+
+  /// DNS rebinding: a page on attacker.example points its own name at 127.0.0.1, and its requests then come from this
+  /// computer and are same-origin. While the app is developed a password doesn't change that; on a server that asks who
+  /// comes in, any name will do unless there is a list.
+  LynResponse? _hostError(LynRequest request) {
+    final allowed = {
+      for (final h in [...allowedHosts, ...?Env.get(hostsEnv)?.split(','), ...?Platform.environment[hostsEnv]?.split(',')]) LocalVisitor.hostName(h),
+    }..remove(null);
+    final local = !_hasOwnRule && (!hasEnvCredentials() || _inDevelopment);
+    final raw = request.header('host') ?? '';
+    if ((!local && allowed.isEmpty) || raw.trim().isEmpty) return null; // (every browser sends one)
+    final name = LocalVisitor.hostName(raw);
+    if (name != null) {
+      if (allowed.contains(name)) return null;
+      if (local && (LocalVisitor.isLocalHost(raw) || InternetAddress.tryParse(name) != null)) return null;
+    }
+    final shown = name ?? raw.trim();
+    return _refused("Lyn Admin does not answer to Host '$shown'. Add $hostsEnv=$shown to .env, or pass allowedHosts to app.admin().");
+  }
+
+  LynResponse? _notLocalError(LynRequest request) => !_opensLocally || LocalVisitor.isLocal(request.remoteAddress, request.headers)
+      ? null
+      : _refused('Lyn Admin is restricted to localhost in dev mode unless an ability, authenticator, or guard is configured'
+          '${LocalVisitor.reason(request.headers)}');
+
+  /// A call of the console's own page: with a header that another site can't add without asking first, which it may never.
+  static LynResponse? _callError(LynRequest request) {
+    if (request.header(headerName) != '1') return _refused('Missing $headerName header');
+    final site = (request.header('sec-fetch-site') ?? '').trim().toLowerCase();
+    if (!const {'', 'same-origin', 'none'}.contains(site) || !LynStudio.isOwnOrigin(request)) return _refused('Cross-site requests to Lyn Admin are not allowed');
+    return null;
+  }
+
+  LynResponse? _accessError(_Visit visit, bool isApi) {
+    LynResponse forbidden(String reason) => isApi ? _refused('Forbidden') : _forbidden(reason);
+    LynResponse signIn() => isApi
+        ? _refused('Unauthenticated', 401)
+        : builtInLogin
+            ? _signInPage(visit)
+            : LynResponse.redirect('/login', status: 302);
+
+    if (guard != null) {
+      // Only true lets a request in, and not whatever the guard found
+      final Object? answer;
+      try {
+        answer = guard!(visit.request);
+      } on RpcError {
+        rethrow; // (what it says to the visitor)
+      } catch (e, st) {
+        // (it may ask a database that is down)
+        ErrorLog.report('Admin Console, its guard', e, st);
+        const reason = "The app's guard for this console failed, so nobody gets in. The server's terminal or log has the details.";
+        return isApi ? _refused(reason, 503) : _forbidden(reason);
+      }
+      return answer == true ? null : forbidden('Your request was rejected by the configured admin guard.');
+    }
+    if (ability != null) {
+      if (visit.user == null) return signIn();
+      return visit.can(ability) ? null : forbidden("Signed-in account lacks the required '$ability' permission.");
+    }
+    if (_needsLogin) return visit.admin == null ? signIn() : null;
+    return visit.open ? null : forbidden('Nothing says who may use this console: see the guide "The Admin Console".');
+  }
+
+  // ---- Sign-in ----
+
+  static LynResponse _tooMany(int seconds) =>
+      _refused('Too many login attempts. Try again in ${seconds}s.', 429, {'Retry-After': '$seconds'});
+
+  Future<LynResponse> _login(_Visit visit) async {
+    final request = visit.request;
+    final from = request.clientNetwork;
+    final byAddress = RateLimiter.hit('admin:login:$from', maxAttempts: 10, decaySeconds: 60);
+    if (!byAddress.allowed) return _tooMany(byAddress.retryAfterSeconds);
+
+    final body = JsonBody.of(request);
+    final identity = body.text(body.has('email') ? 'email' : 'username').trim();
+    final password = body.text('password');
+    if (identity.isEmpty || password.isEmpty) return _refused('Email/username and password are required.', 422);
+
+    // Per account too, or many addresses could guess one password between them. An address that has signed in to the
+    // account isn't held up by the others, so they can't lock its owner out
+    final account = sha256Hex(identity.toLowerCase());
+    final byAccount = 'admin:login:account:$account', known = 'admin:login:known:$account:$from';
+    if (RateLimiter.waitFor(known, max: 1) == 0) {
+      final result = RateLimiter.hit(byAccount, maxAttempts: 20, decaySeconds: 300);
+      if (!result.allowed) return _tooMany(result.retryAfterSeconds);
+    }
+
+    Map<String, dynamic>? user;
+    if (authenticate != null) {
+      user = await authenticate!(identity, password, request);
+      if (user != null) user = {...user, 'username': identity};
+    } else if (hasEnvCredentials()) {
+      user = _envUser(identity, password);
+    } else if (_asksResolver || _hasUsersTable) {
+      user = _findAccount(identity);
+      final hash = _hashOf(user);
+      if (hash.isEmpty) {
+        Auth.verifyDummyPassword(password); // (as slow as a wrong password: the time doesn't tell which accounts exist)
+        user = null;
+      } else if (!Auth.verifyPassword(password, hash)) {
+        user = null;
+      }
+    } else {
+      return _refused('No authentication backend configured. Connect a database with a users table, set LYN_ADMIN_PASSWORD, or pass '
+          'authenticate: to app.admin().', 400);
+    }
+    if (user == null) return _refused('Invalid email/username or password.', 401);
+
+    if (_asksForAdministrator && !_isAdministrator(user)) {
+      return _refused("This account isn't an administrator's (a `role` of ${adminRoles.join(', ')}). To let others in, pass ability: to app.admin().");
+    }
+    final safe = _signIn(user, identity, quick: false);
+    if (ability != null && !_Visit(this, request).can(ability)) {
+      Auth.logout();
+      return _refused("Account does not have the required '$ability' permission.");
+    }
+    // (the address's count stays: signing in to an account of one's own must not buy more guesses at another)
+    RateLimiter.clear(byAccount);
+    RateLimiter.hit(known, maxAttempts: 1, decaySeconds: 30 * 86400);
+    return LynResponse.json({'ok': true, 'user': _shown(safe)});
+  }
+
+  static String get _envName => _env('LYN_ADMIN_EMAIL') ?? _env('LYN_ADMIN_USER') ?? 'admin';
+
+  static Map<String, dynamic>? _envUser(String identity, String password) {
+    final hash = _env('LYN_ADMIN_PASSWORD_HASH');
+    final right = hash != null ? Auth.verifyPassword(password, hash) : timingSafeEquals(password, _env('LYN_ADMIN_PASSWORD')!);
+    return timingSafeEquals(identity.toLowerCase(), _envName.toLowerCase()) && right
+        ? {'id': _envId, 'name': _envName, 'email': _envName, 'role': 'admin'}
+        : null;
+  }
+
+  /// The account with this email or user name, with its password's hash.
+  Map<String, dynamic>? _findAccount(String identity) => _AccountsUnreachable.check(() => _lookUp(identity));
+
+  Map<String, dynamic>? _lookUp(String identity) {
+    if (_asksResolver) return _mapOf(Auth.lookup({'email': identity, 'username': identity}));
+    final columns = Schema.columns('users').map((c) => '${c['name']}').toSet();
+    for (final (column, value) in [('email', identity.toLowerCase()), ('email', identity), ('username', identity)]) {
+      final row = columns.contains(column) ? Db.table('users').where(column, value).first() : null;
+      if (row != null) return row;
     }
     return null;
   }
 
-  LynResponse? _checkAccess(LynRequest request, bool isApi) {
-    if (guard != null) {
-      if (guard!(request) == true) return null;
-      return isApi
-          ? LynResponse.json({'ok': false, 'error': 'Forbidden'}, status: 403)
-          : LynResponse.html(_forbidden('This request is not allowed to use the console.'), status: 403);
-    }
+  static String _hashOf(Map<String, dynamic>? user) => '${user?['password_hash'] ?? user?['password'] ?? ''}';
 
-    final adminSession = Session.get(sessionKey);
-    final user = Auth.user() ?? (adminSession is Map ? Map<String, dynamic>.from(adminSession) : null);
-
-    if (ability != null && ability!.isNotEmpty) {
-      if (_hasAbility(ability!)) return null;
-      return _denyOrRedirectLogin(isApi, authenticated: user != null);
-    }
-
-    if (authenticate != null || hasEnvCredentials()) {
-      if (adminSession is Map) return null;
-      return _denyOrRedirectLogin(isApi, authenticated: false);
-    }
-
-    // Dev loopback mode
-    if (allowLoopbackDev && !Env.isProduction() && request.isLocal()) {
-      return null;
-    }
-
-    return _denyOrRedirectLogin(isApi, authenticated: user != null);
+  /// Starts the session of [user]. Without an authenticator it holds a mark of what the account was, to end with it.
+  Map<String, dynamic> _signIn(Map<String, dynamic> user, String identity, {required bool quick}) {
+    final safe = {...user}
+      ..remove('password')
+      ..remove('password_hash');
+    // An account of the app is signed in to the app as well
+    safe['id'] != _envId && authenticate == null ? Auth.login(safe) : Session.regenerate();
+    Session.set(sessionKey, safe);
+    Session.set(_identityKey, identity);
+    authenticate == null ? Session.set(_markKey, quick ? '$_quick${_markOf(safe, identity) ?? ''}' : _markOf(safe, identity)) : Session.remove(_markKey);
+    return safe;
   }
 
-  LynResponse _denyOrRedirectLogin(bool isApi, {required bool authenticated}) {
-    if (isApi) {
-      return LynResponse.json(
-        {'ok': false, 'error': authenticated ? 'Forbidden' : 'Authentication required'},
-        status: authenticated ? 403 : 401,
-      );
+  Map<String, dynamic>? _sessionUser(_Visit visit) {
+    final user = _mapOf(Session.get(sessionKey));
+    if (user == null) return null;
+    final mark = Session.get(_markKey);
+    final identity = '${Session.get(_identityKey) ?? ''}';
+    // (without a mark: an authenticator's, or from before there were marks)
+    final holds = mark is! String
+        ? authenticate != null
+        : mark.startsWith(_quick)
+            ? _quickSignInWorks(visit.request) && timingSafeEquals(mark, '$_quick${_markOf(user, identity) ?? ''}')
+            : authenticate == null && timingSafeEquals(mark, _markOf(user, identity, mark) ?? '');
+    if (holds) return user;
+    // The password, the name in .env or the role is another one now, or a quick sign-in is used from elsewhere
+    for (final key in const [sessionKey, _markKey, _identityKey]) {
+      Session.remove(key);
     }
-    if (!authenticated && builtInLogin) {
-      return LynResponse.redirect('$prefix/login', status: 302);
-    }
-    return LynResponse.html(
-      _forbidden(authenticated ? 'This account may not use the console.' : 'Sign in to the app first, with an account that may use this console.'),
-      status: 403,
-    );
+    if (mark is String && '${_mapOf(Auth.user())?['id']}' == '${user['id']}') Auth.actingAs(null);
+    return null;
   }
 
-  Future<LynResponse> _apiLogin(LynRequest request) async {
-    if (request.method != 'POST') {
-      return LynResponse.json({'ok': false, 'error': 'POST required'}, status: 405);
-    }
-    // Rate-limit admin login attempts (H-14)
-    try {
-      RateLimiter.enforce('admin:login:${request.clientNetwork}', max: 10, perSeconds: 60);
-    } on RpcError catch (e) {
-      return LynResponse.json({'ok': false, 'error': e.message}, status: 429);
-    }
-
-    final body = request.jsonMap();
-    final username = (body['username'] ?? body['email'] ?? '').toString().trim();
-    final password = (body['password'] ?? '').toString();
-    // From however many addresses: guesses at one account
-    try {
-      RateLimiter.enforce('admin:login:account:${username.toLowerCase()}', max: 30, perSeconds: 900);
-    } on RpcError catch (e) {
-      return LynResponse.json({'ok': false, 'error': e.message}, status: 429);
-    }
-
-    if (authenticate != null) {
-      final user = await authenticate!(username, password, request);
-      if (user != null) {
-        Session.regenerate();
-        Session.set(sessionKey, {...user, 'username': username});
-        return LynResponse.json({'ok': true, 'user': user});
-      }
-      return LynResponse.json({'ok': false, 'error': 'Invalid credentials'}, status: 401);
-    }
-
-    if (_signsInWithApp && !hasEnvCredentials()) {
-      return Auth.attempt({'email': username, 'username': username, 'password': password})
-          ? LynResponse.json({'ok': true})
-          : LynResponse.json({'ok': false, 'error': 'Invalid credentials'}, status: 401);
-    }
-
-    final envHash = Env.get('LYN_ADMIN_PASSWORD_HASH')?.trim();
-    final envPlain = Env.get('LYN_ADMIN_PASSWORD')?.trim();
-    final envUser = Env.get('LYN_ADMIN_USER')?.trim() ?? 'admin';
-
-    bool ok = false;
-    if (envHash != null && envHash.isNotEmpty) {
-      final userOk = username.isEmpty || timingSafeEquals(username, envUser);
-      final passOk = Auth.verifyPassword(password, envHash);
-      ok = userOk && passOk;
-    } else if (envPlain != null && envPlain.isNotEmpty) {
-      final userOk = username.isEmpty || timingSafeEquals(username, envUser);
-      final passOk = timingSafeEquals(password, envPlain);
-      ok = userOk && passOk;
-    } else {
-      // Timing-safe dummy verification (H-15)
-      _dummyHash ??= Auth.hashPassword('__lyn_admin_dummy__', iterations: 10000);
-      Auth.verifyPassword(password, _dummyHash!);
-    }
-
-    if (!ok) {
-      return LynResponse.json({'ok': false, 'error': 'Invalid credentials'}, status: 401);
-    }
-
-    Session.regenerate();
-    final adminUser = {'id': 'admin', 'username': envUser, 'role': 'admin', 'isSuperAdmin': true};
-    Session.set(sessionKey, adminUser);
-    return LynResponse.json({'ok': true, 'user': adminUser});
+  /// Tells whether an account still is what it was: its password, its role. Null when it is gone, or no administrator's.
+  String? _markOf(Map<String, dynamic> user, String identity, [String? mark]) {
+    if (user['id'] == _envId) return hasEnvCredentials() ? _envMark(mark?.split(':').first ?? randomHex(8)) : null;
+    if (hasEnvCredentials()) return null; // (set since: that is what signs in now)
+    final account = _asksResolver
+        ? _findAccount(identity)
+        : _hasUsersTable
+            ? _AccountsUnreachable.check(() => Db.table('users').where('id', user['id']).first())
+            : null;
+    if (account == null || '${account['id']}' != '${user['id']}' || (_asksForAdministrator && !_isAdministrator(account))) return null;
+    return sha256Hex('lyn-admin|${_hashOf(account)}|${account['role'] ?? ''}').substring(0, 32);
   }
 
-  LynResponse _apiDevLogin(LynRequest request) {
-    // H-02: Localhost Quick Sign-In is STRICTLY disabled in production!
-    if (!_devLoginAllowed(request)) {
-      return LynResponse.json(
-        {'ok': false, 'error': 'Dev Quick Sign-In is disabled outside local dev mode'},
-        status: 403,
-      );
-    }
-    Session.regenerate();
-    final devAdmin = {
-      'id': 'dev-admin',
-      'username': 'admin',
-      'name': 'Local Dev Admin',
-      'role': 'admin',
-      'isSuperAdmin': true,
-    };
-    Session.set(sessionKey, devAdmin);
-    return LynResponse.json({'ok': true, 'user': devAdmin});
+  static final Map<String, String> _envMarks = {};
+
+  /// Tells one set of LYN_ADMIN_* from another. Salted and slow, for LYN_ADMIN_PASSWORD may be the password itself: whoever
+  /// reads the stored sessions must not be able to guess it quickly.
+  static String _envMark(String salt) {
+    final password = _env('LYN_ADMIN_PASSWORD_HASH') ?? _env('LYN_ADMIN_PASSWORD') ?? '';
+    final key = sha256Hex('$salt|$_envName|$password');
+    if (_envMarks.length > 100) _envMarks.clear();
+    return _envMarks[key] ??=
+        '$salt:${base64UrlEncodeNoPad(pbkdf2HmacSha256(utf8.encode('$_envName|$password'), utf8.encode(salt), 20000, 32))}';
   }
 
-  LynResponse _apiLogout() {
+  LynResponse _logout() {
     Session.remove(sessionKey);
-    Session.invalidate();
+    Auth.logout();
     return LynResponse.json({'ok': true});
   }
 
-  /// The groups, and the items marked `@Admin` or registered with [AdminRegistry], that [user] may use.
-  Map<String, dynamic> discover([ConsoleUser? user]) {
-    final items = [
-      for (final i in AdminItem.all(router, rpcRegistry))
-        if (user == null || i.needs.every(user)) i.toMap(),
-    ]..sort((a, b) => (a['order'] as int).compareTo(b['order'] as int));
-    final names = {...AdminRegistry.groups.keys, for (final i in items) i['group'] as String};
-    final groups = [
-      for (final name in names)
-        {
-          ...(AdminRegistry.groups[name] ?? AdminGroupDef(name: name)).toMap(),
-          'slug': AdminItem.slug(name),
-          'count': items.where((i) => i['group'] == name).length,
-        },
-    ]..sort((a, b) => (a['order'] as int).compareTo(b['order'] as int));
-    return {'groups': groups.where((g) => g['count'] != 0).toList(), 'items': items};
+  /// The developer at this computer, while nothing else says who may come in.
+  bool _isDeveloper(LynRequest request) =>
+      _opensLocally && isDevelopment() && LocalVisitor.isLocal(request.remoteAddress, request.headers);
+
+  /// It asks for no password, so it is for a request to a name of this computer. An allowed name may be a tunnel's.
+  bool _quickSignInWorks(LynRequest request) => _isDeveloper(request) && _asksForThisComputer(request);
+
+  static bool _asksForThisComputer(LynRequest request) {
+    final host = (request.header('host') ?? '').trim();
+    return host.isEmpty || LocalVisitor.isLocalHost(host);
   }
 
-  Future<LynResponse> _handleApi(String action, LynRequest request) async {
+  List<Map<String, dynamic>> _quickAccounts(LynRequest request) {
+    if (!_quickSignInWorks(request)) return const [];
     try {
-      switch (action) {
-        case 'schema':
-          return LynResponse.json(_schema(request));
-        case 'invoke':
-          return await _apiInvoke(request);
-        case 'export':
-          return await _apiExport(request);
-        case 'rbac':
-          _rbacAccess(request);
-          return LynResponse.json({
-            'ok': true,
-            'stored': Db.hasConnection,
-            'permissions': _permissionObjects(),
-            'roles': Permissions.listRoles(),
-            'groups': Permissions.listUserGroups(),
-            'users': _accounts(),
-          });
-        case 'rbac/permissions':
-          return _apiRbacPermissions(request);
-        case 'rbac/roles':
-          return _apiRbacRoles(request);
-        case 'rbac/groups':
-          return _apiRbacGroups(request);
-        case 'rbac/inspect':
-          return _apiRbacInspect(request);
-        default:
-          return LynResponse.json({'ok': false, 'error': 'Unknown Admin API "$action"'}, status: 404);
-      }
-    } on ArgumentError catch (e) {
-      return LynResponse.json({'ok': false, 'error': '${e.message}'}, status: 422);
-    } on RpcError catch (e) {
-      return LynResponse.json({'ok': false, 'error': e.message}, status: e.status);
+      final all = devAccounts?.call() ?? (_hasUsersTable ? Db.table('users').orderBy('id').limit(1000).get() : const <Map<String, dynamic>>[]);
+      return all.where(_isAdministrator).take(50).toList();
+    } catch (_) {
+      return const []; // (a table without ids, a database that went away: the sign-in page still opens)
     }
   }
 
-  Map<String, dynamic> _schema(LynRequest request) {
-    final found = discover(_consoleUser(request));
-    final mayManage = _hasFullAccess(request) || _hasAbility(rbacAbility);
+  LynResponse _devLogin(_Visit visit) {
+    if (!_quickSignInWorks(visit.request)) return _refused('Quick admin picker is only available on localhost in development');
+    final id = JsonBody.of(visit.request).id();
+    if (id == null) return _refused('Specify an admin account id', 422);
+    if (devAccounts?.call() == null) _hasUsersTable; // (throws while it can't be read)
+    final picked = _quickAccounts(visit.request).where((a) => '${a['id']}' == '$id').firstOrNull;
+    if (picked == null) return _refused('Admin account not found or does not have an admin role');
+    return LynResponse.json({'ok': true, 'user': _shown(_signIn(picked, '${picked['email'] ?? picked['username'] ?? ''}', quick: true))});
+  }
+
+  // ---- What it shows ----
+
+  List<AdminItem> get _items => AdminItem.all(router, rpcRegistry, autoDiscover: autoDiscover, includeAll: includeAll);
+
+  /// The groups, and the items marked `@Admin`, found by their name or registered with [AdminRegistry], that [user] may use.
+  Map<String, dynamic> discover([ConsoleUser? user]) {
+    final items = [
+      for (final i in _items)
+        if (user == null || i.needs.every(user)) i.toMap(),
+    ];
+    int by(Map<String, dynamic> a, Map<String, dynamic> b, String name) {
+      final order = (a['order'] as int).compareTo(b['order'] as int);
+      if (order != 0) return order;
+      final names = '${a[name]}'.toLowerCase().compareTo('${b[name]}'.toLowerCase());
+      return names != 0 ? names : '${a['id']}'.compareTo('${b['id']}');
+    }
+
+    items.sort((a, b) => by(a, b, 'title'));
+
+    final registered = {for (final g in AdminRegistry.groups.values) g.name.toLowerCase(): g};
+    final found = <String, Map<String, dynamic>>{};
+    for (final item in items) {
+      final key = '${item['group']}'.toLowerCase();
+      final known = registered[key];
+      final order = item['groupOrder'] as int?;
+      final group = found[key] ??= {
+        'name': known?.label ?? item['group'],
+        'slug': AdminItem.slug(known?.name ?? '${item['group']}'),
+        'icon': known?.icon ?? '',
+        'order': known?.order ?? order ?? item['order'],
+        'description': known?.description ?? '',
+        'count': 0,
+        'types': <String, int>{},
+      };
+      if (known == null && order != null && order < (group['order'] as int)) group['order'] = order;
+      group['count'] = (group['count'] as int) + 1;
+      (group['types'] as Map<String, int>).update('${item['type']}', (n) => n + 1, ifAbsent: () => 1);
+    }
+    final groups = found.values.toList()..sort((a, b) => by(a, b, 'name'));
+    // Two groups never share a tab, and none takes the place of the console's own: "R&D" and "R D", or two names without a
+    // Latin letter, would come to the same slug
+    final taken = {'overview', 'rbac', 'docs'};
+    for (final group in groups) {
+      final base = group['slug'] as String;
+      for (var n = 2; !taken.add(group['slug'] as String); n++) {
+        group['slug'] = '$base-$n';
+      }
+    }
+    for (final item in items) {
+      item['groupSlug'] = found['${item['group']}'.toLowerCase()]!['slug'];
+    }
+    return {'groups': groups, 'items': items};
+  }
+
+  FutureOr<LynResponse> _api(String action, _Visit visit) {
+    final request = visit.request;
+    LynResponse read(Map<String, dynamic> Function() answer) => _only(request, const ['GET', 'HEAD']) ?? LynResponse.json(jsonSafe(answer()));
+    LynResponse change(Map<String, dynamic> Function(JsonBody body, _RbacAccess access) save, Map<String, dynamic> Function(JsonBody body, _RbacAccess access) delete) {
+      final refused = _only(request, const ['POST', 'DELETE']);
+      if (refused != null) return refused;
+      final access = _rbacAccess(visit);
+      final body = JsonBody.of(request);
+      if (request.method == 'POST') return LynResponse.json(save(body, access));
+      return LynResponse.json(delete(request.body.trim().isEmpty ? JsonBody(request.query) : body, access));
+    }
+
+    return switch (action) {
+      'schema' => read(() => _schema(visit)),
+      'docs' => read(() => {'ok': true, ...PortInfo.adminDocs()}),
+      'invoke' => _only(request, const ['POST']) ?? _invoke(visit).then((r) => LynResponse.json(jsonSafe(r), status: r['status'] as int)),
+      'export' => _only(request, const ['POST']) ?? _export(visit),
+      'rbac' => read(() => _rbac(_rbacAccess(visit))),
+      'rbac/inspect' => read(() => _inspect(_rbacAccess(visit), request.query)),
+      'rbac/permissions' => change(_savePermission, _deletePermission),
+      'rbac/roles' => change(_saveRole, _deleteRole),
+      'rbac/groups' => change(_saveGroup, _deleteGroup),
+      _ => _refused('Unknown admin endpoint', 404),
+    };
+  }
+
+  Map<String, dynamic> _schema(_Visit visit) {
+    // Who got in without the accounts sees the console also while the database is down: without what only that knows
+    T known<T>(T Function() read, T unknown) {
+      try {
+        return read();
+      } on _AccountsUnreachable {
+        return unknown; // (it is in the log)
+      } catch (e, st) {
+        ErrorLog.report('Admin Console, its overview', e, st);
+        return unknown;
+      }
+    }
+
+    final found = discover((ability) => known(() => visit.can(ability), false));
     final items = found['items'] as List<Map<String, dynamic>>;
     final byType = <String, int>{};
     for (final i in items) {
       byType.update(i['type'] as String, (n) => n + 1, ifAbsent: () => 1);
     }
-    final session = Session.get(sessionKey);
-    final user = session is Map ? session : Auth.user();
+    int kind(String kind) => items.where((i) => i['kind'] == kind).length;
+    final manages = known(() => visit.mayManageAll || visit.can(rbacAbility), false);
     return {
       'ok': true,
       'title': title,
       'prefix': prefix,
-      'framework': 'lyn-dart',
-      'studioUrl': studioUrl,
-      'user': user is Map ? {for (final k in const ['id', 'name', 'username', 'email', 'role']) if (user[k] != null) k: user[k]} : null,
-      'loggedIn': user != null,
-      'loginAvailable': _canSignIn(request),
-      'open': _isOpenHere(request),
+      'framework': PortInfo.framework(),
+      'features': PortInfo.adminFeatures,
+      'text': PortInfo.adminText,
+      'rpcPath': '/_lyn/rpc',
+      'studioUrl': studioUrl?.call(),
+      'mode': _hasExplicitAccess ? 'guarded' : 'dev-loopback',
+      'loggedIn': visit.user != null,
+      'loginAvailable': guard == null && _hasBackend,
+      'user': _shown(visit.user),
+      'rbacSummary': {
+        'permissions': manages ? known(() => Permissions.catalog().length, 0) : 0,
+        'roles': manages ? known(() => Permissions.listRoles().length, 0) : 0,
+        'groups': manages ? known(() => Permissions.listUserGroups().length, 0) : 0,
+      },
       'counts': {
         'total': items.length,
         'groups': (found['groups'] as List).length,
-        'endpoints': items.where((i) => i['kind'] == 'endpoint').length,
-        'functions': items.where((i) => i['kind'] != 'endpoint').length,
+        'endpoints': kind('endpoint'),
+        'rpcs': kind('rpc'),
+        'adminRpcs': kind('admin_rpc'),
         'byType': byType,
       },
-      'rbacSummary': {'roles': mayManage ? Permissions.listRoles().length : 0},
-      'groups': found['groups'],
-      'items': items,
-      'canManageRbac': mayManage,
+      ...found,
     };
   }
 
-  Future<LynResponse> _apiInvoke(LynRequest request) async {
-    final (status, answer) = await _invoke(request);
-    return LynResponse.json(answer, status: status);
-  }
-
   /// Runs an item with its own guards, which ask for the console's user.
-  Future<(int, Map<String, dynamic>)> _invoke(LynRequest request) async {
-    final body = request.jsonMap();
-    final id = body['id']?.toString() ?? '';
-    final args = body['args'] is Map ? Map<String, dynamic>.from(body['args'] as Map) : <String, dynamic>{};
-    final csv = body['csv'] is String && (body['csv'] as String).trim().isNotEmpty ? body['csv'] as String : null;
-    (int, Map<String, dynamic>) refuse(int status, String error, [Object? errors]) =>
-        (status, {'ok': false, 'status': status, 'error': error, if (errors != null) 'errors': errors});
+  Future<Map<String, dynamic>> _invoke(_Visit visit) async {
+    final request = visit.request;
+    final body = JsonBody.of(request);
+    final id = body.text('id');
+    if (id.isEmpty) throw const RpcError('Missing id', 400);
+    final given = body['args'] ?? const <String, dynamic>{};
+    if (given is! Map && !(given is List && given.isEmpty)) throw const RpcError('"args" must be an object', 422);
+    final args = given is Map ? Map<String, dynamic>.from(given) : <String, dynamic>{};
+    final csv = body.text('csv').trim().isEmpty ? null : body.text('csv');
 
-    final item = AdminItem.all(router, rpcRegistry).where((i) => i.id == id).firstOrNull;
-    if (item == null) return refuse(404, 'Admin item "$id" not found');
-    final may = _consoleUser(request);
-    if (item.meta.ability.isNotEmpty && !may(item.meta.ability)) return refuse(403, 'Forbidden');
+    final item = _items.where((i) => i.id == id).firstOrNull;
+    if (item == null) throw RpcError('Unknown admin item "$id"', 404);
+    if (item.meta.ability.isNotEmpty && !visit.can(item.meta.ability)) throw const RpcError('Forbidden', 403);
 
     // A CSV file arrives as the parameters `rows` and `csv`, whichever the function has. Registered items get both
     if (csv != null) {
       final names = item.params.map((p) => p.name).toSet();
-      if (item.kind == 'registered' || names.contains('rows')) args['rows'] = parseCsv(csv);
-      if (item.kind == 'registered' || names.contains('csv')) args['csv'] = csv;
+      if (item.discovery == 'registered' || names.contains('rows')) args['rows'] = parseCsv(csv);
+      if (item.discovery == 'registered' || names.contains('csv')) args['csv'] = csv;
+    }
+
+    final watch = Stopwatch()..start();
+    double ms() => double.parse((watch.elapsedMicroseconds / 1000).toStringAsFixed(2));
+    Map<String, dynamic> done(Object? result) => {'ok': true, 'status': 200, 'result': result, 'durationMs': ms()};
+    Map<String, dynamic> refuse(int status, String error, [Object? data]) {
+      final errors = data is Map ? data['errors'] : null;
+      return {
+        'ok': false,
+        'status': status,
+        'error': Mask.message(error),
+        if (errors != null) 'errors': errors,
+        if (data != null) 'data': data,
+        'durationMs': ms(),
+      };
     }
 
     try {
-      if (item.kind == 'registered') {
-        return (200, <String, dynamic>{'ok': true, 'data': await AdminRegistry.items[id]!.handler(args, request)});
+      if (item.discovery == 'registered') {
+        final entry = AdminRegistry.items[item.name]!;
+        for (final p in entry.params) {
+          if (args[p.name] != null) {
+            args[p.name] = ArgumentTypes.convert(p.name, p.type, args[p.name]);
+          } else if (p.isRequired) {
+            throw ValidationError({p.name: ['${AdminItem.humanize(p.name)} is required']});
+          }
+        }
+        return done(await entry.handler(args, request));
       }
-      if (item.kind == 'rpc') {
-        final res = await rpcRegistry.invokeForConsole(item.name, args, request, may);
-        if (res['ok'] == true) return (200, <String, dynamic>{'ok': true, 'data': res['result']});
-        final data = res['data'];
-        return refuse(res['status'] as int, '${res['error']}', data is Map ? data['errors'] : null);
+      if (item.endpoint == null) {
+        final res = await rpcRegistry.invokeForConsole(item.name, args, request, visit.can);
+        return res['ok'] == true ? done(res['result']) : refuse(res['status'] as int, '${res['error']}', res['data']);
       }
-      final ep = item.endpoint!;
-      final method = ep.methods.contains('GET') ? 'GET' : ep.methods.first;
-      final inPath = {for (final n in ep.paramNames) n: '${args.remove(n) ?? ''}'};
-      final res = await router.dispatchEndpoint(
-        RouteMatch(ep, inPath),
-        LynRequest(
-          method: method,
-          rawUri: ep.paramNames.fold(ep.pattern, (path, n) => path.replaceFirst('{$n}', Uri.encodeComponent(inPath[n]!))),
-          headers: {...request.headers, 'content-type': 'application/json'},
-          cookies: request.cookies,
-          rawBody: utf8.encode(jsonEncode(args)),
-          remoteAddr: request.remoteAddr,
-          isSecure: request.isSecure,
-        ),
-        console: may,
-      );
+      final res = await _callEndpoint(item.endpoint!, args, visit);
       Object? data = res.body;
       try {
         data = jsonDecode(res.body);
       } on FormatException {
         // An answer in another format is shown as text
       }
-      if (res.status < 400) return (200, <String, dynamic>{'ok': true, 'data': data});
-      return refuse(res.status, data is Map && data['error'] != null ? '${data['error']}' : 'HTTP ${res.status}', data is Map ? data['errors'] : null);
+      return res.status < 400
+          ? done(data)
+          : refuse(res.status, data is Map && data['error'] != null ? '${data['error']}' : 'HTTP ${res.status}', data is Map ? data : null);
     } on ValidationError catch (e) {
-      return refuse(422, e.message, e.errors);
+      return refuse(422, e.message, {'errors': e.errors});
     } on RpcError catch (e) {
-      return refuse(e.status, e.message);
+      return refuse(e.status, e.message, e.data);
     } on HttpException catch (e) {
       return refuse(e.status, e.message);
     } catch (e, st) {
       Profiler.noteError(e);
       ErrorLog.report('Admin item $id', e, st);
-      return refuse(500, Env.isProduction() ? 'Internal server error' : '$e');
+      return refuse(500, _detail(request, e));
     }
   }
 
-  Future<LynResponse> _apiExport(LynRequest request) async {
-    final (status, answer) = await _invoke(request);
-    if (status >= 400) return LynResponse.json(answer, status: status);
-    final data = jsonDecode(jsonEncode(answer['data']));
-    final rows = data is List ? data : (data is Map && data['rows'] is List ? data['rows'] as List : const []);
+  Future<LynResponse> _callEndpoint(EndpointRoute ep, Map<String, dynamic> args, _Visit visit) {
+    final inPath = {for (final n in ep.paramNames) n: '${args.remove(n) ?? ''}'};
+    final request = visit.request;
+    return router.dispatchEndpoint(
+      RouteMatch(ep, inPath),
+      LynRequest(
+        method: ep.methods.contains('GET') ? 'GET' : ep.methods.first,
+        rawUri: ep.paramNames.fold(ep.pattern, (path, n) => path.replaceFirst('{$n}', Uri.encodeComponent(inPath[n]!))),
+        headers: {...request.headers, 'content-type': 'application/json'},
+        cookies: request.cookies,
+        rawBody: utf8.encode(jsonEncode(args)),
+        remoteAddr: request.remoteAddress,
+        isSecure: request.isSecure,
+      ),
+      console: visit.can,
+    );
+  }
+
+  Future<LynResponse> _export(_Visit visit) async {
+    final answer = await _invoke(visit);
+    if (answer['ok'] != true) return LynResponse.json(jsonSafe(answer), status: answer['status'] as int);
+    final data = jsonDecode(LynResponse.json(jsonSafe(answer['result'])).body);
+    final rows = data is Map ? ['items', 'rows', 'data'].map((k) => data[k]).whereType<List<dynamic>>().firstOrNull : data;
     return LynResponse(
       status: 200,
-      headers: {
+      headers: const {
         'Content-Type': 'text/csv; charset=utf-8',
         'Content-Disposition': 'attachment; filename="export.csv"',
       },
-      body: toCsv(rows),
+      body: toCsv(rows is List ? rows : const []),
     );
   }
 
-  List<Map<String, dynamic>> _permissionObjects() => [
-        for (final p in Permissions.catalog())
-          {
-            ...p.toMap(),
-            'isCustom': p.source == Permissions.customSource,
-            'definedIn': switch (p.source) {
-              Permissions.customSource => 'this console',
-              'programmatic' => 'Permissions.define()',
-              final file => file,
-            },
-          },
-      ];
-
-  /// Accounts of the app's `users` table, for groups and the inspector.
-  static List<Map<String, dynamic>> _accounts([dynamic id]) {
-    if (!Db.hasConnection || !Schema.hasTable('users')) return const [];
-    final has = Schema.columns('users').map((c) => '${c['name']}').toSet();
-    if (!has.contains('id')) return const [];
-    final shown = const ['id', 'name', 'email', 'role'].where(has.contains).toList();
-    final query = Db.table('users').select(id == null ? shown : ['*']);
-    final rows = id == null ? query.orderBy('id').limit(200).get() : query.where('id', id).limit(1).get();
-    return [
-      for (final r in rows)
-        {
-          ...r,
-          'name': r['name'] ?? r['email'] ?? '#${r['id']}',
-        }
-          ..remove('password')
-          ..remove('password_hash'),
-    ];
-  }
-
-  LynResponse _apiRbacInspect(LynRequest request) {
-    _rbacAccess(request);
-    final body = request.method == 'POST' ? request.jsonMap() : request.query;
-    final id = body['user'] ?? body['userId'] ?? body['id'] ?? '';
-    if ('$id'.isEmpty) throw ArgumentError('Say which user: {"user": 7}');
-    final user = _accounts(id).firstOrNull ?? {'id': id};
-    final inspection = Permissions.inspectUser(user);
-    final check = '${body['check'] ?? ''}'.trim();
-    return LynResponse.json({
-      'ok': true,
-      'inspection': inspection,
-      'groups': inspection['groups'],
-      'roles': inspection['roles'],
-      'permissions': inspection['permissions'],
-      if (check.isNotEmpty) 'check': {'key': check, 'allowed': Permissions.allowed(check, user: user)},
-    });
-  }
-
-  static List<String> _strings(Object? list) => [for (final e in list is List ? list : const []) '$e'];
-  static List<int> _ids(Object? list) =>
-      [for (final e in _strings(list)) int.tryParse(e) ?? (throw ArgumentError('"$e" is no id'))];
-
-  static int _id(Map<String, dynamic> body, [String key = 'id']) =>
-      int.tryParse('${body[key]}') ?? (throw ArgumentError('"$key" must be a number'));
-
-  /// `create`, `update` (an `id` is given), `delete` (also as the method), or the name in `op`.
-  static String _op(LynRequest request, Map<String, dynamic> body) {
-    if (request.method == 'DELETE') return 'delete';
-    if (request.method != 'POST') throw const RpcError('POST required', 405);
-    return (body['op'] ?? body['action'] ?? (body['id'] == null ? 'create' : 'update')).toString().toLowerCase();
-  }
-
-  static String _name(Map<String, dynamic> body) {
-    final name = '${body['name'] ?? ''}'.trim();
-    return name.isEmpty ? throw ArgumentError('A name is required') : name;
-  }
-
-  static String _slugOf(Map<String, dynamic> body, List<Map<String, dynamic>> others, String what) {
-    final given = '${body['slug'] ?? ''}'.trim();
-    final slug = Permissions.normalizeSlug(given.isEmpty ? _name(body) : given);
-    if (others.any((o) => o['slug'] == slug)) throw ArgumentError('There is a $what "$slug" already');
-    return slug;
-  }
+  // ---- Access control ----
 
   /// Getting into the console isn't enough: whoever answers tickets there could make themselves an administrator.
-  _RbacAccess _rbacAccess(LynRequest request) {
-    final full = _hasFullAccess(request);
-    if (!full && !_hasAbility(rbacAbility)) {
-      throw const RpcError("Access Control needs full access ('*') or the permission '$rbacAbility'", 403);
+  _RbacAccess _rbacAccess(_Visit visit) {
+    final full = visit.mayManageAll;
+    if (!full && !visit.can(rbacAbility)) {
+      throw const RpcError("Access Control is for administrators and accounts with the permission '$rbacAbility'", 403);
     }
-    return _RbacAccess(full, _hasAbility);
+    return _RbacAccess(full, visit.can);
   }
 
-  bool _hasFullAccess(LynRequest request) => _isOpenHere(request) || _hasAbility('*');
-
-  LynResponse _apiRbacPermissions(LynRequest request) {
-    final access = _rbacAccess(request);
-    final body = request.jsonMap();
-    final key = '${body['key'] ?? ''}';
-    if (_op(request, body) == 'delete') {
-      access.permissions([key]);
-      Permissions.deleteCustom(key);
-      return LynResponse.json({'ok': true, 'permissions': _permissionObjects()});
-    }
-    final saved = Permissions.saveCustom(
-      key,
-      label: '${body['label'] ?? ''}',
-      category: '${body['category'] ?? ''}',
-      description: '${body['description'] ?? ''}',
-    );
-    return LynResponse.json({'ok': true, 'permission': saved.toMap(), 'permissions': _permissionObjects()});
+  static Map<String, dynamic> _roleView(Map<String, dynamic> role, List<Map<String, dynamic>> groups) {
+    final ids = [for (final g in groups) if ((g['role_ids'] as List).contains(role['id'])) g['id']];
+    final permissions = role['permissions'] as List;
+    return {
+      'id': role['id'],
+      'slug': '${role['slug']}',
+      'name': '${role['name']}',
+      'description': '${role['description'] ?? ''}',
+      'isSystem': false,
+      'permissions': permissions,
+      'permissionCount': permissions.length,
+      'groupIds': ids,
+      'groupCount': ids.length,
+    };
   }
 
-  LynResponse _apiRbacRoles(LynRequest request) {
-    final access = _rbacAccess(request);
-    final body = request.jsonMap();
-    Map<String, dynamic>? role;
-    final op = _op(request, body);
-    if (op != 'create') access.role(_id(body));
-    access.permissions(_strings(body['permissions']));
-    switch (op) {
-      case 'delete':
-        Permissions.deleteRole(_id(body));
-      case 'permissions':
-        Permissions.setRolePermissions(_id(body), _strings(body['permissions']));
-      case 'update':
-        role = Permissions.updateRole(
-          _id(body),
-          name: body.containsKey('name') ? _name(body) : null,
-          description: body['description']?.toString(),
-          permissions: body['permissions'] is List ? _strings(body['permissions']) : null,
-        );
-      case 'create':
-        role = Permissions.createRole(
-          _slugOf(body, Permissions.listRoles(), 'role'),
-          _name(body),
-          description: '${body['description'] ?? ''}',
-          permissions: _strings(body['permissions']),
-        );
-      default:
-        throw ArgumentError('Unknown "op"');
-    }
-    return LynResponse.json({'ok': true, if (role != null) 'role': role, 'roles': Permissions.listRoles()});
+  static Map<String, dynamic> _groupView(Map<String, dynamic> group, List<Map<String, dynamic>> roles) {
+    final own = roles.where((r) => (group['role_ids'] as List).contains(r['id'])).toList();
+    final members = group['members'] as List;
+    return {
+      'id': group['id'],
+      'slug': '${group['slug']}',
+      'name': '${group['name']}',
+      'description': '${group['description'] ?? ''}',
+      'roleIds': [for (final r in own) r['id']],
+      'roles': [
+        for (final r in own)
+          {'id': r['id'], 'slug': '${r['slug']}', 'name': '${r['name']}', 'permissionCount': (r['permissions'] as List).length},
+      ],
+      'memberIds': members,
+      'memberCount': members.length,
+      'effectivePermissions': Permissions.normalizeList([for (final r in own) ...(r['permissions'] as List).cast<String>()]),
+    };
   }
 
-  LynResponse _apiRbacGroups(LynRequest request) {
-    final access = _rbacAccess(request);
-    final body = request.jsonMap();
-    int? changed;
-    void members(int group) {
-      if (body['roleIds'] is List) Permissions.setGroupRoles(group, _ids(body['roleIds']));
-      if (body['memberIds'] is List) Permissions.setGroupMembers(group, _strings(body['memberIds']));
-      changed = group;
-    }
-
-    final op = _op(request, body);
-    if (op == 'update' || op == 'delete') access.group(_id(body));
-    if (body['groupId'] != null) access.group(_id(body, 'groupId'));
-    if (body['roleId'] != null) access.role(_id(body, 'roleId'));
-    _ids(body['roleIds']).forEach(access.role);
-    switch (op) {
-      case 'delete':
-        Permissions.deleteUserGroup(_id(body));
-      case 'assign_role':
-        Permissions.assignRoleToGroup(_id(body, 'groupId'), _id(body, 'roleId'));
-      case 'remove_role':
-        Permissions.removeRoleFromGroup(_id(body, 'groupId'), _id(body, 'roleId'));
-      case 'add_member':
-        Permissions.addUserToGroup(_id(body, 'groupId'), body['userId']);
-      case 'remove_member':
-        Permissions.removeUserFromGroup(_id(body, 'groupId'), body['userId']);
-      case 'assign_user_role':
-        Permissions.assignRoleToUser(body['userId'], _id(body, 'roleId'));
-      case 'update':
-        Permissions.updateUserGroup(
-          _id(body),
-          name: body.containsKey('name') ? _name(body) : null,
-          description: body['description']?.toString(),
-        );
-        members(_id(body));
-      case 'create':
-        members(Permissions.createUserGroup(
-          _slugOf(body, Permissions.listUserGroups(), 'group'),
-          _name(body),
-          description: '${body['description'] ?? ''}',
-        )['id'] as int);
-      default:
-        throw ArgumentError('Unknown "op"');
-    }
-    final groups = Permissions.listUserGroups();
-    return LynResponse.json({
+  Map<String, dynamic> _rbac(_RbacAccess _) {
+    final roles = Permissions.listRoles(), groups = Permissions.listUserGroups();
+    return {
       'ok': true,
-      if (changed != null) 'group': groups.firstWhere((g) => g['id'] == changed),
-      'groups': groups,
+      'dbAvailable': Db.hasConnection,
+      'permissions': [for (final p in Permissions.catalog()) p.toMap()],
+      'roles': [for (final r in roles) _roleView(r, groups)],
+      'groups': [for (final g in groups) _groupView(g, roles)],
+      'users': [
+        for (final u in _accounts())
+          {'id': '${u['id']}', 'name': '${u['name'] ?? u['email'] ?? '#${u['id']}'}', 'email': '${u['email'] ?? ''}', 'role': '${u['role'] ?? ''}'},
+      ],
+    };
+  }
+
+  /// Accounts of the app's `users` table: the first 200, or the one with [id], whole.
+  static List<Map<String, dynamic>> _accounts([Object? id]) {
+    if (!_hasUsersTable) return const [];
+    final columns = Schema.columns('users');
+    final has = {for (final c in columns) '${c['name']}'};
+    if (!has.contains('id')) return const [];
+    if (id != null) {
+      // (compared as what the column holds: some databases refuse a text there, and MySQL reads "7x" as 7)
+      final number = '${columns.firstWhere((c) => c['name'] == 'id')['type']}'.toLowerCase().contains(RegExp('int|serial'));
+      final value = number ? int.tryParse('$id') : id;
+      return value == null ? const [] : Db.table('users').where('id', value).limit(1).get();
+    }
+    return Db.table('users').select(const ['id', 'name', 'email', 'role'].where(has.contains).toList()).orderBy('id').limit(200).get();
+  }
+
+  static Map<String, dynamic> _inspect(_RbacAccess _, Map<String, dynamic> query) {
+    final id = '${query['userId'] ?? ''}'.trim();
+    if (id.isEmpty) throw const RpcError('Missing userId', 400);
+    final account = _accounts(id).firstOrNull;
+    final found = Permissions.inspectUser(account ?? {'id': id});
+    if (account == null && (_hasUsersTable || ((found['roles'] as List).isEmpty && (found['groups'] as List).isEmpty))) {
+      throw RpcError('There is no user with the id "$id"', 404);
+    }
+    final check = '${query['check'] ?? ''}'.trim();
+    return {
+      'ok': true,
+      // (no more of the row, which may hold secrets)
+      'user': account == null ? {'id': id} : _shown(account),
+      'groups': found['groups'],
+      'roles': [
+        for (final r in found['roles'] as List)
+          {for (final k in const ['id', 'slug', 'name', 'sources', 'permissions']) k: (r as Map)[k]},
+      ],
+      'permissions': found['permissions'],
+      if (check.isNotEmpty) 'check': {'key': check, 'allowed': Permissions.allowed(check, user: account ?? {'id': id})},
+    };
+  }
+
+  static int _idToDelete(JsonBody body) => body.rowId() ?? (throw const RpcError('Missing id', 400));
+
+  /// The name and the slug to save: the given ones, or a slug of the name, which no other role or group has.
+  static (String, String?) _named(JsonBody body, int? id, List<Map<String, dynamic>> all, String what) {
+    if (id != null && !all.any((o) => o['id'] == id)) throw ArgumentError('${what == 'role' ? 'Role' : 'User group'} #$id not found.');
+    final name = body.text('name').trim();
+    if (name.isEmpty) throw ArgumentError('A name is required');
+    final given = body.text('slug').trim();
+    if (given.isEmpty && id != null) return (name, null);
+    var slug = Permissions.normalizeSlug(given.isEmpty ? name : given);
+    if (slug.isEmpty) slug = '$what-${sha256Hex(name).substring(0, 8)}'; // (a name without Latin letters)
+    if (all.any((o) => o['slug'] == slug && o['id'] != id)) throw ArgumentError('There is a $what "$slug" already');
+    return (name, slug);
+  }
+
+  static Map<String, dynamic> _savePermission(JsonBody body, _RbacAccess _) => {
+        'ok': true,
+        'permission': Permissions.saveCustom(
+          body.text('key'),
+          label: body.text('label'),
+          category: body.text('category'),
+          description: body.text('description'),
+        ).toMap(),
+      };
+
+  static Map<String, dynamic> _deletePermission(JsonBody body, _RbacAccess access) {
+    final key = body.text('key').trim();
+    if (key.isEmpty) throw const RpcError('Missing key', 400);
+    access.permissions([key]);
+    return {'ok': true, 'deleted': Permissions.deleteCustom(key)};
+  }
+
+  // (What is asked and what is changed belong together: else a role could get a permission between the two.)
+
+  static Map<String, dynamic> _saveRole(JsonBody body, _RbacAccess access) {
+    final id = body.rowId();
+    final permissions = body.has('permissions') ? body.texts('permissions') : null;
+    return Permissions.atomically(() {
+      if (id != null) access.role(id);
+      access.permissions(permissions ?? const []);
+      final (name, slug) = _named(body, id, Permissions.listRoles(), 'role');
+      final role = id == null
+          ? Permissions.createRole(slug!, name, description: body.text('description'), permissions: permissions ?? const [])
+          : Permissions.updateRole(id,
+              name: name, slug: slug, description: body.has('description') ? body.text('description') : null, permissions: permissions);
+      return {'ok': true, 'role': _roleView(role, Permissions.listUserGroups())};
     });
   }
 
-  /// No password, rule or ability is set, and this is the developer's own computer.
-  bool _isOpenHere(LynRequest request) =>
-      allowLoopbackDev &&
-      guard == null &&
-      (ability == null || ability!.isEmpty) &&
-      authenticate == null &&
-      !hasEnvCredentials() &&
-      !Env.isProduction() &&
-      request.isLocal();
-
-  bool _canSignIn(LynRequest request) =>
-      guard == null && (authenticate != null || hasEnvCredentials() || _signsInWithApp || _devLoginAllowed(request));
-
-  /// With `ability:` alone, the console's sign-in page takes the accounts of the app.
-  bool get _signsInWithApp => ability != null && ability!.isNotEmpty && Auth.canAttempt;
-
-  bool _devLoginAllowed(LynRequest request) => !Env.isProduction() && allowLoopbackDev && request.isLocal();
-
-  ConsoleUser _consoleUser(LynRequest request) {
-    final open = _isOpenHere(request);
-    return (ability) => open || (ability == null ? Auth.check() || Session.get(sessionKey) is Map : _hasAbility(ability));
+  static Map<String, dynamic> _deleteRole(JsonBody body, _RbacAccess access) {
+    final id = _idToDelete(body);
+    return Permissions.atomically(() {
+      access.role(id);
+      return {'ok': true, 'deleted': Permissions.deleteRole(id)};
+    });
   }
 
-  /// The ability of the app's user, or of who signed in to the console.
-  bool _hasAbility(String ab) {
-    if (Auth.can(ab) || Permissions.allowed(ab)) return true;
-    final session = Session.get(sessionKey);
-    if (session is! Map) return false;
-    return session['isSuperAdmin'] == true || Auth.can(ab, const [], session) || Permissions.allowed(ab, user: session);
+  static Map<String, dynamic> _saveGroup(JsonBody body, _RbacAccess access) {
+    final given = body.rowId();
+    final roles = body.has('roleIds') ? body.rowIds('roleIds') : null;
+    final members = body.has('memberIds') ? body.texts('memberIds') : null;
+    final description = body.has('description') ? body.text('description') : null;
+    return Permissions.atomically(() {
+      if (given != null) access.group(given);
+      roles?.forEach(access.role);
+      final (name, slug) = _named(body, given, Permissions.listUserGroups(), 'group');
+      Permissions.requireRoles(roles ?? const []);
+      final id = given ?? Permissions.createUserGroup(slug!, name, description: description ?? '')['id'] as int;
+      if (given != null) Permissions.updateUserGroup(id, name: name, slug: slug, description: description);
+      if (roles != null) Permissions.setGroupRoles(id, roles);
+      if (members != null) Permissions.setGroupMembers(id, members);
+      return {'ok': true, 'group': _groupView(Permissions.listUserGroups().firstWhere((g) => g['id'] == id), Permissions.listRoles())};
+    });
   }
 
-  LynResponse? _hostError(LynRequest request) {
-    if (allowedHosts.isEmpty && (Env.get(hostsEnv)?.trim().isEmpty ?? true)) return null;
-    final allowed = <String>{
-      ...allowedHosts.map((e) => e.trim().toLowerCase()),
-      ...(Env.get(hostsEnv) ?? '').split(',').map((e) => e.trim().toLowerCase()).where((e) => e.isNotEmpty),
-    };
-    final raw = request.header('host')?.trim().toLowerCase() ?? '';
-    if (raw.isEmpty) return null;
-    final colon = raw.indexOf(':');
-    final host = colon > 0 && !raw.startsWith('[') ? raw.substring(0, colon) : raw;
-    if (!allowed.contains(host)) {
-      return LynResponse.json({'ok': false, 'error': 'Admin host "$host" not allowed'}, status: 403);
-    }
-    return null;
+  static Map<String, dynamic> _deleteGroup(JsonBody body, _RbacAccess access) {
+    final id = _idToDelete(body);
+    return Permissions.atomically(() {
+      access.group(id);
+      return {'ok': true, 'deleted': Permissions.deleteUserGroup(id)};
+    });
   }
 
-  static LynResponse _withAdminSecurityHeaders(LynResponse res) => res
-      .withHeaderIfAbsent('Cache-Control', 'no-store')
-      .withHeaderIfAbsent('X-Content-Type-Options', 'nosniff')
-      .withHeaderIfAbsent('X-Frame-Options', 'DENY')
-      .withHeaderIfAbsent('Referrer-Policy', 'no-referrer');
+  // ---- CSV ----
 
   /// The rows of a CSV file (RFC 4180) by column name, all values as text. A value in quotes may hold commas and line breaks.
   static List<Map<String, String>> parseCsv(String csv) {
@@ -823,24 +1076,30 @@ class AdminPanel {
     return sb.toString();
   }
 
+  // ---- Pages ----
+
+  static const _html = HtmlEscape(HtmlEscapeMode(escapeLtGt: true, escapeQuot: true, escapeApos: true));
+
+  /// JSON inside a script: nothing in it can end the script, or be read as markup.
+  static String _scriptJson(Object? value) => jsonEncode(value)
+      .replaceAllMapped(RegExp("[<>&'\u2028\u2029]"), (m) => '\\u${m[0]!.codeUnitAt(0).toRadixString(16).toUpperCase().padLeft(4, '0')}');
+
   Map<String, String> get _places => {
-        // Inside a script: no `</script>` can end it
-        '__BASE_JSON__': jsonEncode(prefix).replaceAll('<', r'\u003c'),
-        '__ADMIN_TITLE__': htmlEscape.convert(title),
-        '__ADMIN_PREFIX__': htmlEscape.convert(prefix),
+        '__BASE_JSON__': _scriptJson(prefix),
+        '__ADMIN_TITLE__': _html.convert(title),
+        '__ADMIN_PREFIX__': _html.convert(prefix),
       };
 
-  String _page() => Resources.page('admin/resources/admin.html', _places);
-
-  String _forbidden(String reason) =>
-      Resources.page('admin/resources/forbidden.html', {..._places, '__FORBIDDEN_REASON__': htmlEscape.convert(reason)});
-
-  String _loginPage(LynRequest request) => Resources.page('admin/resources/login.html', {
+  String _loginPage(_Visit visit) => Resources.page('dev/ui/admin-login.html', {
         ..._places,
-        '__STUDIO_LINK__': studioUrl == null ? '' : '<a class="pill" href="${htmlEscape.convert(studioUrl!)}"><span>Studio</span></a>',
-        '__DEV_PICKER__': _devLoginAllowed(request)
-            ? '<div class="field" style="margin-top:16px"><p class="sub">On your own computer, while developing:</p>'
-                '<button type="button" class="btn" data-dev-id="dev-admin">Continue as local admin</button></div>'
-            : '',
+        '__LOGIN_JSON__': _scriptJson({
+          'studioUrl': studioUrl?.call(),
+          'devAccounts': [
+            for (final a in _quickAccounts(visit.request))
+              {'id': '${a['id']}', for (final k in const ['name', 'email', 'role']) k: a[k]?.toString()},
+          ],
+          // The developer, at a name such as myapp.test
+          if (_isDeveloper(visit.request) && !_asksForThisComputer(visit.request) && _hasBackend) 'openAtLocalhost': true,
+        }),
       });
 }

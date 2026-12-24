@@ -37,7 +37,7 @@ Functions that start with a small letter are [server functions](#server-function
 
 | Write | For |
 | --- | --- |
-| `<p>{name}</p>` | A value. Text is escaped. `null`, `true` and `false` show nothing |
+| `<p>{name}</p>` | A value. Text is escaped. `null`, `true` and `false` show nothing, a list its values one after the other, a map `{a: 1}` |
 | `<img src={url} alt="Photo" />` | Attributes: a Dart expression in braces, or a string in quotes. `"…"` doesn't interpolate `$name`: use `title={'Hi $name'}` |
 | `<>…</>` | Several elements without one around them |
 | `<input disabled />` | An attribute that is `true`. A `false` or `null` attribute is left out |
@@ -48,6 +48,9 @@ Functions that start with a small letter are [server functions](#server-function
 | `<textarea value={text}></textarea>`, `<select value={chosen}>` | Work like `<input value={…}>` |
 | `<!-- note -->`, `{/* note */}` | Comments, left out of the page |
 | `className`, `htmlFor` | Accepted as `class` and `for` |
+
+What a visitor typed or chose in an `<input>` or `<textarea>` before the page's JavaScript ran stays when it starts. The next re-render of that markup shows
+the state again, so give the field a handler that stores what it holds. A `<select>` shows the state from the start.
 
 Tags must be closed. Mistakes are reported with their place:
 

@@ -34,6 +34,7 @@ export 'src/runtime/zindex.dart';
 // HTTP, Routing & Security
 export 'src/http/app.dart';
 export 'src/http/cors.dart';
+export 'src/http/local_visitor.dart';
 export 'src/http/middleware.dart';
 export 'src/http/outbound.dart';
 export 'src/http/request.dart';

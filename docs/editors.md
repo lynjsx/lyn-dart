@@ -66,7 +66,7 @@ at once, run this in a terminal, or as a task of your editor:
 lynd check && dart analyze .lyn-cache/gen/b1
 ```
 
-Files in `lib/` and `bootstrap.dart` get normal Dart support once the app has a `pubspec.yaml`:
+Files in `app/` get normal Dart support once the app has a `pubspec.yaml`:
 see [Getting Started](getting-started.md#checking-the-code). Keeping larger pieces of Dart there, and markup in `.lynd`, gives you the most
 help from the editor.
 
@@ -76,5 +76,5 @@ help from the editor.
 printf 'Content-Length: 58\r\n\r\n{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' | lynd lsp
 # Content-Length: …
 #
-# {"jsonrpc":"2.0","id":1,"result":{"capabilities":{…},"serverInfo":{"name":"lyn-dart-lsp","version":"0.5.3"}}}
+# {"jsonrpc":"2.0","id":1,"result":{"capabilities":{…},"serverInfo":{"name":"lyn-dart-lsp","version":"0.6.0"}}}
 ```
