@@ -21,3 +21,4 @@ coverage/
 *.sqlite-shm
 *.db
 /storage/
+/examples/*/storage/

@@ -7,23 +7,7 @@ import 'dart:io';
 import 'dart:math' as math;
 
 bool _coopBooted = false;
-String _coopDataDir = '';
 Map<String, dynamic>? _coopDbCache;
-
-String coopDataDir() {
-  if (_coopDataDir.isEmpty) {
-    final envDir = Env.get('COOP_DATA_DIR')?.trim();
-    if (envDir != null && envDir.isNotEmpty) {
-      _coopDataDir = envDir;
-    } else if (Directory('${Directory.current.path}/examples/coop').existsSync()) {
-      _coopDataDir = '${Directory.current.path}/examples/coop/data';
-    } else {
-      _coopDataDir = '${Directory.current.path}/data';
-    }
-    Directory(_coopDataDir).createSync(recursive: true);
-  }
-  return _coopDataDir;
-}
 
 double _r2(dynamic n) {
   final v = n is num ? n.toDouble() : (double.tryParse(n?.toString() ?? '') ?? 0.0);
@@ -956,10 +940,11 @@ Map<String, dynamic> _createSeedData() {
 
 void ensureCoopBoot() {
   if (_coopBooted && Db.hasConnection && Schema.hasTable('coop_state')) return;
-  final dir = coopDataDir();
   // The database of lyn.json, or one of its own in COOP_DATA_DIR
-  if (!Db.hasConnection || (Env.get('COOP_DATA_DIR') ?? '').trim().isNotEmpty) {
-    Db.connect('sqlite:$dir/coop.sqlite');
+  final own = (Env.get('COOP_DATA_DIR') ?? '').trim();
+  if (own.isNotEmpty) {
+    Directory(own).createSync(recursive: true);
+    Db.connect('sqlite:$own/coop.sqlite');
   }
   Schema.create('coop_state', (t) {
     t.string('key', 64).unique();

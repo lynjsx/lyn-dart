@@ -163,6 +163,70 @@ void registerBatteriesAndE2eTests() {
   });
 
   group('End-to-End Live Worker & Real Browser Hydration', () {
+    // A copy, so that what the apps write can be looked at. This process works in another folder than the app
+    for (final (example, signIn, calls, written) in [
+      (
+        'roster',
+        null,
+        [
+          ('save_shift', [0, 0, 1, '2031-03-04', '09:00', '17:00', 30, 'morning', 'draft', '']),
+          ('create_time_off', ['2031-03-04', '2031-03-05', 'pto', 'A family visit']),
+          ('dispatch_payroll_export', ['']),
+          ('process_queued_jobs', [5]),
+        ],
+        'storage/exports/payroll-',
+      ),
+      ('kanban', ('signInUser', ['maya@sprintflow.io', 'demo1234']), [('sendSprintDigest', ['maya@sprintflow.io'])], 'storage/mail.log'),
+      ('coop', ('signIn', ['elena@coop.local', 'coop1234']), <(String, List<Object?>)>[], ''),
+    ]) {
+      test('examples/$example keeps its files in storage/ and its database in database/, and its forms are accepted', () async {
+        final from = Directory('examples/$example').absolute;
+        final dir = Directory.systemTemp.createTempSync('lyn_example_');
+        const own = ['.lyn-cache', 'database', 'storage', 'data'];
+        for (final e in from.listSync(recursive: true).whereType<File>()) {
+          final rel = e.path.substring(from.path.length + 1);
+          if (own.contains(rel.split('/').first)) continue;
+          File('${dir.path}/$rel').parent.createSync(recursive: true);
+          e.copySync('${dir.path}/$rel');
+        }
+        // With the empty folders
+        List<String> all(Directory at) => [
+              for (final e in at.listSync(recursive: true))
+                if (!e.path.substring(at.path.length).startsWith('/.lyn-cache')) e.path.substring(at.path.length + 1),
+            ]..sort();
+        final before = all(dir);
+        final repository = all(from);
+        final proj = LynProject(LynConfig.load(dir.path, dev: true));
+        try {
+          final rep = proj.compileAll(writeToCache: true);
+          expectTrue(rep.ok, '${rep.diagnostics}');
+          await proj.startWorker();
+          var cookie = '';
+          for (final (fn, args) in [if (signIn != null) signIn, ...calls]) {
+            final res = await proj.handleInWorker(LynRequest(
+              method: 'POST',
+              rawUri: '/_lyn/rpc',
+              headers: {
+                'content-type': 'application/json', 'x-lyn-rpc': '1', 'host': 'localhost:8080', 'origin': 'http://localhost:8080', //
+                if (cookie.isNotEmpty) 'cookie': cookie,
+              },
+              rawBody: Uint8List.fromList(utf8.encode(jsonEncode({'fn': fn, 'args': args}))),
+            ));
+            expect(res.status, 200, '$fn: ${res.body}');
+            if (res.setCookies.isNotEmpty) cookie = res.setCookies.map((c) => c.split(';').first).join('; ');
+          }
+          final made = all(dir).where((f) => !before.contains(f)).toList();
+          expectTrue(made.any((f) => f == 'database/app.sqlite'), '$made');
+          expectTrue(made.any((f) => f.startsWith(written)), '$made');
+          expect(made.map((f) => f.split('/').first).toSet().difference({'database', 'storage'}), <String>{});
+          expect(all(from), repository, 'nothing in the folder that the process works in');
+        } finally {
+          proj.dispose();
+          dir.deleteSync(recursive: true);
+        }
+      });
+    }
+
     test('examples/site (Tea shop) runs end-to-end in live Isolate worker (SSR, 0-byte About, query sort/filter, redirect, 404)', () async {
       final siteDir = '${Directory.current.path}/examples/site';
       final cfg = LynConfig.load(siteDir, dev: true, studio: true, admin: true);
@@ -244,8 +308,6 @@ void registerBatteriesAndE2eTests() {
         expectContains(metrics.body, 'SFL');
       } finally {
         proj.dispose();
-        final dataDir = Directory('$dir/data');
-        if (dataDir.existsSync()) dataDir.deleteSync(recursive: true);
       }
     });
 
@@ -285,8 +347,6 @@ void registerBatteriesAndE2eTests() {
         expectContains(holidays.body, 'Independence Day');
       } finally {
         proj.dispose();
-        final dataDir = Directory('$dir/data');
-        if (dataDir.existsSync()) dataDir.deleteSync(recursive: true);
       }
     });
 
@@ -375,8 +435,6 @@ void registerBatteriesAndE2eTests() {
         }
       } finally {
         proj.dispose();
-        final dataDir = Directory('$dir/data');
-        if (dataDir.existsSync()) dataDir.deleteSync(recursive: true);
       }
     });
 

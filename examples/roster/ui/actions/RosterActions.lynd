@@ -5,29 +5,17 @@ library roster.ui.actions;
 /// Durable Queue Auto-Scheduler & Payroll CSV Exporter, Built-In US/PH/GB Holidays,
 /// Auth/Persona Impersonation, Live Channels, Admin Views & RPC Actions.
 import 'dart:io';
+import '../../../app/boot.dart';
 
 const double kMinRestHours = 10.0;
 const double kOvertimeMultiplier = 1.5;
 
 bool _rosterBooted = false;
-String _rosterDataDir = '';
 
-String rosterDataDir() {
-  if (_rosterDataDir.isEmpty) {
-    final envDir = Env.get('ROSTER_DATA_DIR')?.trim();
-    if (envDir != null && envDir.isNotEmpty) {
-      _rosterDataDir = envDir;
-    } else if (Directory('${Directory.current.path}/examples/roster').existsSync()) {
-      _rosterDataDir = '${Directory.current.path}/examples/roster/data';
-    } else {
-      _rosterDataDir = '${Directory.current.path}/data';
-    }
-    Directory('$_rosterDataDir/exports').createSync(recursive: true);
-  }
-  return _rosterDataDir;
-}
+/// ROSTER_DATA_DIR: one folder for all that the app writes, the database too. Empty without it.
+String _rosterOwnDir() => (Env.get('ROSTER_DATA_DIR') ?? '').trim();
 
-String rosterExportDir() => '${rosterDataDir()}/exports';
+String rosterExportDir() => '${_rosterOwnDir().isEmpty ? storageDir : _rosterOwnDir()}/exports';
 
 String _isoDate(DateTime dt) =>
     '${dt.year.toString().padLeft(4, '0')}-${dt.month.toString().padLeft(2, '0')}-${dt.day.toString().padLeft(2, '0')}';
@@ -503,10 +491,11 @@ Map<String, dynamic> _runPayrollExportJob(JobContext job) {
 
 void ensureRosterBoot() {
   if (_rosterBooted && Db.hasConnection && Schema.hasTable('shifts')) return;
-  final dir = rosterDataDir();
   // The database of lyn.json, or one of its own in ROSTER_DATA_DIR
-  if (!Db.hasConnection || (Env.get('ROSTER_DATA_DIR') ?? '').trim().isNotEmpty) {
-    Db.connect('sqlite:$dir/roster.sqlite');
+  final own = _rosterOwnDir();
+  if (own.isNotEmpty) {
+    Directory(own).createSync(recursive: true);
+    Db.connect('sqlite:$own/roster.sqlite');
   }
 
   Schema.create('departments', (t) {
@@ -1136,9 +1125,9 @@ Map<String, dynamic> save_shift(
     },
     {
       'department_id': 'required|integer|min:1',
-      'work_date': r'required|regex:/^\d{4}-\d{2}-\d{2}$/',
-      'start_time': r'required|regex:/^\d{2}:\d{2}$/',
-      'end_time': r'required|regex:/^\d{2}:\d{2}$/',
+      'work_date': r'required|regex:^\d{4}-\d{2}-\d{2}$',
+      'start_time': r'required|regex:^\d{2}:\d{2}$',
+      'end_time': r'required|regex:^\d{2}:\d{2}$',
       'break_mins': 'integer|min:0|max:180',
       'shift_type': 'required|in:morning,afternoon,night,on_call',
       'status': 'required|in:draft,published,open,completed',
@@ -1452,8 +1441,8 @@ int create_time_off(String startDate, String endDate, String type, String reason
       'reason': reason.trim(),
     },
     {
-      'start_date': r'required|regex:/^\d{4}-\d{2}-\d{2}$/',
-      'end_date': r'required|regex:/^\d{4}-\d{2}-\d{2}$/',
+      'start_date': r'required|regex:^\d{4}-\d{2}-\d{2}$',
+      'end_date': r'required|regex:^\d{4}-\d{2}-\d{2}$',
       'type': 'required|in:pto,sick,unpaid',
       'reason': 'required|min:3|max:240',
     },
