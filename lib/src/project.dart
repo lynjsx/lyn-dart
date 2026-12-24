@@ -760,7 +760,8 @@ class LynProject {
     // (those of commands that were killed)
     final old = DateTime.now().subtract(const Duration(days: 1));
     for (final dir in gen.listSync(followLinks: false).whereType<Directory>()) {
-      if (dir.uri.pathSegments.lastWhere((s) => s.isNotEmpty).startsWith('task') && dir.statSync().modified.isBefore(old)) _remove(dir);
+      final name = dir.uri.pathSegments.lastWhere((s) => s.isNotEmpty);
+      if (RegExp(r'^task\d+-\d+$').hasMatch(name) && dir.statSync().modified.isBefore(old)) _remove(dir);
     }
   }
 
@@ -768,7 +769,13 @@ class LynProject {
     if (lastBundlePath != null) _remove(File(lastBundlePath!).parent);
   }
 
+  /// Whether a folder in `gen/` was written by [_writeGeneratedBundle]. The cache folder of lyn.json can have other things in
+  /// it, and `"cache": "."` makes `gen/` one of the app's own folders: what Lyn didn't make isn't deleted.
+  static bool _isBuild(Directory dir) =>
+      !FileSystemEntity.isLinkSync(dir.path) && ['lyn_shared.dart', 'lyn_bundle.dart'].any((name) => File('${dir.path}/$name').existsSync());
+
   static void _remove(Directory dir) {
+    if (!_isBuild(dir)) return;
     try {
       dir.deleteSync(recursive: true);
     } on FileSystemException {
@@ -779,10 +786,10 @@ class LynProject {
   /// Writes compiled `.dart` modules + `lyn_bundle.dart` + `lyn_worker.dart` + `package_config.json`.
   String _writeGeneratedBundle(int buildId) {
     final genDir = Directory('${config.cacheDir}/gen/$_build$buildId');
-    if (genDir.existsSync()) genDir.deleteSync(recursive: true); // (of an earlier run)
+    if (_isBuild(genDir)) genDir.deleteSync(recursive: true); // (of an earlier run)
     genDir.createSync(recursive: true);
     final outdated = Directory('${config.cacheDir}/gen/$_build${buildId - 3}');
-    if (buildId > 3 && outdated.existsSync()) outdated.deleteSync(recursive: true);
+    if (buildId > 3 && _isBuild(outdated)) outdated.deleteSync(recursive: true);
 
     final modFiles = <String>[];
     for (final cf in compiledFiles.values) {

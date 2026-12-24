@@ -70,7 +70,7 @@ start at the folder of `lyn.json`; absolute ones work too.
 | `components` | Where `lynd make`, `ui:add`, Studio and the [remote components](ui-components.md#components-from-a-repository) put components | `components` in the first source folder |
 | `extension` | What the generators name source files: `"lynd"` or `"ldart"`. Files of both are always read | `"lynd"` |
 | `public` | Static files, served as they are, but never files whose names start with a dot. A folder of its own | `public` |
-| `cache` | Generated code, sessions while developing, the file cache | `.lyn-cache` |
+| `cache` | Generated code, sessions while developing, the file cache. Give it a folder of its own; a build deletes only what an earlier one made there | `.lyn-cache` |
 | `navigation` | `"spa"`: links swap the page in place and keep shared layouts; `"mpa"`: every link loads a whole page. See [Navigation](pages.md#navigation) | `"spa"` |
 | `bootstrap` | The Dart file that runs before the first request: connections, sign-in, jobs. See [below](#the-bootstrap-file) | `app/boot.dart` when that file exists |
 | `database` | The default SQLite database, or `":memory:"`; `sqlite:` in front of it is fine, another kind of database is refused. Used when the bootstrap file connects none. Opened by the first query | none |

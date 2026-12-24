@@ -339,11 +339,11 @@ void registerStudioActivityTests() {
           final kept = app.path('.lyn-cache/studio/mail');
           File('$kept/${DateTime.now().microsecondsSinceEpoch + 5}-00000000.json').writeAsStringSync('{"sentAt":1}');
           File('$kept/x.json').writeAsStringSync('no');
-          File('$kept/new.tmp').writeAsStringSync('of a process that writes it now');
-          final left = File('$kept/old.tmp')..writeAsStringSync('of one that died');
+          File('$kept/0123456789ab.tmp').writeAsStringSync('of a process that writes it now');
+          final left = File('$kept/ba9876543210.tmp')..writeAsStringSync('of one that died');
           left.setLastModifiedSync(DateTime.now().subtract(const Duration(minutes: 5)));
           expect((await list(app)).length, 1);
-          expect([left.existsSync(), File('$kept/new.tmp').existsSync()], [false, true]);
+          expect([left.existsSync(), File('$kept/0123456789ab.tmp').existsSync()], [false, true]);
           final before = File(app.path('.lyn-cache/studio/on.json')).statSync().modified;
           store.renew();
           expect(File(app.path('.lyn-cache/studio/on.json')).statSync().modified, before, 'not written again within the minute');
