@@ -1,4 +1,4 @@
-# Lyn Dart (.lynd · v0.6.0)
+# Lyn Dart (.lynd · v0.7.0)
 
 > Version: v0.5.1 · Repository: https://github.com/lynjsx/lyn-dart
 > Full-stack web framework for Dart 3.5+, without package dependencies. A `.lynd` file (or `.ldart`, the same) is Dart with markup. A top-level function that starts with a capital and returns `LynNode` is a component; others are plain Dart on the server. The server renders HTML; event handlers, derived values and changing markup are translated to JavaScript. A handler that calls a top-level function calls it on the server (`POST /_lyn/rpc`), without `await`.

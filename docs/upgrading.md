@@ -1,6 +1,6 @@
 # Upgrading
 
-## After 0.6.0
+## From 0.6 to 0.7
 
 - **`lynd make:crud` makes a page for who is signed in**, and that of `users` for admins. It was open to everyone. `--public` says so now; the pages that you have stay as they are.
 - **A page behind `@Auth` sends visitors to `/login`** when the app has that page. It answered 401 before. Server functions and endpoints still do.

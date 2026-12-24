@@ -32,7 +32,7 @@ git clone https://github.com/lynjsx/lyn-dart
 cd lyn-dart && dart pub get
 export PATH="$PWD/bin:$PATH"
 lynd version
-# lyn-dart 0.6.0 (.lynd)
+# lyn-dart 0.7.0 (.lynd)
 ```
 
 The `export` counts for this terminal. To keep the command, put the line with the whole path into `~/.zshrc` or `~/.bashrc`, or make a link in a folder
